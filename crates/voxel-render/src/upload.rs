@@ -64,6 +64,107 @@ mod paging_resource {
 #[derive(Resource, Default)]
 pub struct SvoUploadedThisFrame(pub bool);
 
+/// Tracks double-buffered incremental upload state so edits only upload dirty
+/// byte ranges instead of rebuilding and re-uploading the entire octree.
+#[derive(Resource, Debug)]
+pub struct SvoUploadState {
+    /// How many buffers (0, 1, or 2) still need a full upload (e.g., at startup,
+    /// after buffer resize, or after a world preset reset).
+    full_sync_remaining: u8,
+    /// Dirty byte ranges written to the previous BACK (now FRONT) buffer that
+    /// still need to be replayed onto the other buffer on the next edit.
+    prev_dirty: Vec<(usize, usize)>,
+    /// Last uploaded node count; a decrease indicates a world reset.
+    last_node_count: usize,
+    /// Last seen GPU buffer capacity; a change indicates a resize.
+    last_capacity: usize,
+}
+
+impl Default for SvoUploadState {
+    fn default() -> Self {
+        Self {
+            full_sync_remaining: 2,
+            prev_dirty: Vec::new(),
+            last_node_count: 0,
+            last_capacity: 0,
+        }
+    }
+}
+
+/// Decision produced by [`SvoUploadState::plan_upload`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum UploadPlan {
+    /// Upload the full node slice `[0..total_bytes]`.
+    Full,
+    /// Upload only the merged dirty byte ranges.
+    Incremental(Vec<(usize, usize)>),
+}
+
+impl SvoUploadState {
+    /// Mark both buffers as requiring a full upload (e.g. after resize/reset).
+    pub fn invalidate_all(&mut self) {
+        self.full_sync_remaining = 2;
+        self.prev_dirty.clear();
+    }
+
+    /// Compute whether this frame needs a full upload or can upload only the
+    /// merged `(prev_dirty ∪ curr_dirty)` byte ranges to the BACK buffer.
+    pub fn plan_upload(
+        &mut self,
+        node_count: usize,
+        buffer_capacity: usize,
+        curr_dirty: Vec<(usize, usize)>,
+    ) -> UploadPlan {
+        if buffer_capacity != self.last_capacity
+            || node_count < self.last_node_count
+        {
+            self.invalidate_all();
+        }
+        self.last_capacity = buffer_capacity;
+        self.last_node_count = node_count;
+
+        let total_bytes = node_count * std::mem::size_of::<voxel_svo::OctreeNode>();
+
+        if self.full_sync_remaining > 0 {
+            self.full_sync_remaining -= 1;
+            // After a full upload to BACK (soon FRONT), the *other* buffer
+            // still needs either its own full sync (if remaining == 1) or
+            // `curr_dirty` on the next edit (if remaining == 0).
+            self.prev_dirty = if self.full_sync_remaining == 0 {
+                curr_dirty
+            } else {
+                Vec::new()
+            };
+            return UploadPlan::Full;
+        }
+
+        let mut combined = Vec::with_capacity(
+            self.prev_dirty.len() + curr_dirty.len(),
+        );
+        combined.extend_from_slice(&self.prev_dirty);
+        combined.extend_from_slice(&curr_dirty);
+        combined.sort_by_key(|r| r.0);
+
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (start, end) in combined {
+            let clamped_end = end.min(total_bytes);
+            if start >= clamped_end {
+                continue;
+            }
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1 {
+                    last.1 = last.1.max(clamped_end);
+                    continue;
+                }
+            }
+            merged.push((start, clamped_end));
+        }
+
+        self.prev_dirty = curr_dirty;
+        UploadPlan::Incremental(merged)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Bevy Plugin
 // ---------------------------------------------------------------------------
@@ -78,6 +179,7 @@ impl Plugin for SvoUploadPlugin {
     ) {
         app.init_resource::<SvoUploadedThisFrame>();
         app.init_resource::<SvoPageManagerResource>();
+        app.init_resource::<SvoUploadState>();
         app.add_systems(
             PostUpdate,
             (
@@ -149,16 +251,11 @@ pub fn svo_resize_system(
     }
 }
 
-/// Rebuild the packed GPU buffer + page table and upload both.
+/// Upload modified SVO data to the GPU BACK buffer.
 ///
-/// Phase 4a paged upload:
-/// 1. If color propagation is needed (voxel modified), run `propagate_lod_colors`.
-/// 2. Build compact packed GPU nodes + page table via `PageManager`.
-/// 3. Upload packed nodes to the BACK buffer of `SvoDoubleBuffer`.
-/// 4. Upload page table to `SvoPageTableBuffer`.
-///
-/// If no voxels are dirty and color propagation is not pending, nothing
-/// is uploaded and the swap is skipped.
+/// Uses incremental dirty-range writes (`render_queue.write_buffer` at exact
+/// byte offsets) once both double-buffers have been synced, avoiding full-tree
+/// copies and multi-megabyte uploads on single-voxel edits.
 pub fn svo_paged_upload_system(
     mut voxel_world: ResMut<VoxelWorld>,
     svo_buffer: Option<Res<SvoDoubleBuffer>>,
@@ -166,58 +263,71 @@ pub fn svo_paged_upload_system(
     render_queue: Res<RenderQueue>,
     device: Res<RenderDevice>,
     mut uploaded_flag: ResMut<SvoUploadedThisFrame>,
+    mut upload_state: ResMut<SvoUploadState>,
     mut page_manager: ResMut<SvoPageManagerResource>,
     mut commands: Commands,
 ) {
-    // Drain dirty ranges to check if anything changed.
-    let dirty = voxel_world.take_dirty_ranges();
-    let color_propagation_needed = voxel_world.needs_color_propagation;
-
-    if dirty.is_empty() && !color_propagation_needed {
-        return; // nothing to do
+    // Check whether anything changed before doing any work.
+    if voxel_world.dirty_ranges.is_empty() && !voxel_world.needs_color_propagation
+    {
+        return;
     }
 
     // Step 1: propagate average colors up the tree for LOD rendering.
-    if color_propagation_needed {
+    // Modified internal nodes are marked dirty by `propagate_lod_colors`.
+    if voxel_world.needs_color_propagation {
         voxel_svo::world::svo_lod::propagate_lod_colors(&mut voxel_world);
         voxel_world.needs_color_propagation = false;
     }
 
-    // Step 2: build packed GPU buffer + page table (no frustum culling for
-    // correctness; Phase 4a frustum culling is applied here when camera data
-    // is available — for now all pages are always resident).
-    let (gpu_nodes, page_table_data) = page_manager.0.build(&voxel_world, None);
-    let packed_bytes: &[u8] = cast_slice(&gpu_nodes);
-
-    // Step 3: upload packed nodes to BACK buffer.
+    let dirty = voxel_world.take_dirty_ranges();
     let Some(svo_buffer) = svo_buffer else { return };
-    let target = svo_buffer.write_target();
 
-    // Ensure the buffer is large enough for the packed nodes.
-    let packed_node_count = gpu_nodes.len();
-    if packed_node_count > svo_buffer.capacity_nodes {
-        // This shouldn't happen (packed ≤ flat), but handle gracefully.
+    let node_count = voxel_world.nodes.len();
+    if node_count > svo_buffer.capacity_nodes {
         return;
     }
 
-    render_queue.write_buffer(target, 0, packed_bytes);
+    let target = svo_buffer.write_target();
+    let all_bytes: &[u8] = cast_slice(&voxel_world.nodes);
 
-    // Step 4: upload page table.  Recreate the buffer if the page count grew.
-    let need_new_pt_buf = page_table_buf
-        .as_ref()
-        .map(|b| b.capacity < page_table_data.len())
-        .unwrap_or(true);
+    match upload_state.plan_upload(
+        node_count,
+        svo_buffer.capacity_nodes,
+        dirty,
+    ) {
+        UploadPlan::Full => {
+            render_queue.write_buffer(target, 0, all_bytes);
 
-    let pt_size = page_table_data.len();
-    if need_new_pt_buf && pt_size > 0 {
-        commands.insert_resource(SvoPageTableBuffer::new(&device, pt_size));
-    }
-
-    if !page_table_data.is_empty() {
-        if let Some(pt_buf) = page_table_buf {
-            let pt_bytes: &[u8] = cast_slice(&page_table_data);
-            render_queue.write_buffer(&pt_buf.buffer, 0, pt_bytes);
-        }
+            // Refresh page table on full syncs.
+            let (_gpu_nodes, page_table_data) =
+                page_manager.0.build(&voxel_world, None);
+            let need_new_pt_buf = page_table_buf
+                .as_ref()
+                .map(|b| b.capacity < page_table_data.len())
+                .unwrap_or(true);
+            let pt_size = page_table_data.len();
+            if need_new_pt_buf && pt_size > 0 {
+                commands.insert_resource(SvoPageTableBuffer::new(
+                    &device, pt_size,
+                ));
+            }
+            if !page_table_data.is_empty() {
+                if let Some(pt_buf) = page_table_buf {
+                    let pt_bytes: &[u8] = cast_slice(&page_table_data);
+                    render_queue.write_buffer(&pt_buf.buffer, 0, pt_bytes);
+                }
+            }
+        },
+        UploadPlan::Incremental(ranges) => {
+            for (start, end) in ranges {
+                render_queue.write_buffer(
+                    target,
+                    start as u64,
+                    &all_bytes[start..end],
+                );
+            }
+        },
     }
 
     uploaded_flag.0 = true;
@@ -289,5 +399,47 @@ mod tests {
         assert!(!world.needs_color_propagation);
         world.set_voxel(IVec3::ZERO, VoxelMaterial::new(255, 0, 0, 16));
         assert!(world.needs_color_propagation);
+    }
+
+    #[test]
+    fn double_buffer_upload_plan_transitions_full_to_incremental_and_resets() {
+        use super::{
+            SvoUploadState,
+            UploadPlan,
+        };
+
+        let mut state = SvoUploadState::default();
+
+        // Frame 1: initial full upload to buffer A.
+        assert_eq!(state.plan_upload(100, 1024, vec![(0, 80)]), UploadPlan::Full);
+        // Frame 2: full upload to buffer B, recording curr_dirty = (16, 24).
+        assert_eq!(
+            state.plan_upload(100, 1024, vec![(16, 24)]),
+            UploadPlan::Full
+        );
+        // Frame 3: incremental — merges prev_dirty (16, 24) with curr_dirty (24, 32) → (16, 32).
+        assert_eq!(
+            state.plan_upload(100, 1024, vec![(24, 32)]),
+            UploadPlan::Incremental(vec![(16, 32)])
+        );
+        // Frame 4: incremental — merges prev_dirty (24, 32) with curr_dirty (80, 88).
+        assert_eq!(
+            state.plan_upload(100, 1024, vec![(80, 88)]),
+            UploadPlan::Incremental(vec![(24, 32), (80, 88)])
+        );
+        // World reset (node count shrinks) invalidates both buffers.
+        assert_eq!(
+            state.plan_upload(10, 1024, vec![(0, 80)]),
+            UploadPlan::Full
+        );
+        assert_eq!(
+            state.plan_upload(10, 1024, vec![(0, 8)]),
+            UploadPlan::Full
+        );
+        // Capacity resize invalidates both buffers.
+        assert_eq!(
+            state.plan_upload(10, 2048, vec![(0, 8)]),
+            UploadPlan::Full
+        );
     }
 }

@@ -102,7 +102,7 @@ struct SvoTransform {
 // Constants
 // ---------------------------------------------------------------------------
 
-const MAX_STACK_DEPTH: u32  = 12u;
+const MAX_STACK_DEPTH: u32  = 16u;
 const INTERIOR_FLAG:   u32  = 0x80000000u;
 const OPAQUE_THRESHOLD: f32 = 0.99;
 const BACKGROUND_R: f32 = 0.12;
@@ -413,7 +413,7 @@ fn sd_box(p: vec3f, half: vec3f) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// Stack entry for the DDA traversal
+// Stack entry & helpers for parametric 3D octree DDA traversal
 // ---------------------------------------------------------------------------
 
 struct StackEntry {
@@ -421,7 +421,63 @@ struct StackEntry {
     depth:     u32,    // current octree depth (0 = root)
     aabb_min:  vec3f,
     aabb_size: f32,
-    t_enter:   f32,
+    t0:        vec3f,  // mirrored-space entry planes for this node
+    t1:        vec3f,  // mirrored-space exit planes for this node
+    next_oct:  u32,    // next mirrored child octant (0..7, or 8 = done)
+}
+
+struct DdaRoot {
+    mirror_mask: u32,
+    t0:          vec3f,
+    t1:          vec3f,
+}
+
+fn dda_setup_mirrored(ro_svo: vec3f, rd_svo: vec3f) -> DdaRoot {
+    var mirror_mask = 0u;
+    var ro_m = ro_svo;
+    var rd_m = rd_svo;
+    if rd_m.x < 0.0 {
+        mirror_mask |= 1u;
+        ro_m.x = 1.0 - ro_m.x;
+        rd_m.x = -rd_m.x;
+    }
+    if rd_m.y < 0.0 {
+        mirror_mask |= 2u;
+        ro_m.y = 1.0 - ro_m.y;
+        rd_m.y = -rd_m.y;
+    }
+    if rd_m.z < 0.0 {
+        mirror_mask |= 4u;
+        ro_m.z = 1.0 - ro_m.z;
+        rd_m.z = -rd_m.z;
+    }
+    let inv_d = vec3f(
+        1.0 / max(rd_m.x, 1e-12),
+        1.0 / max(rd_m.y, 1e-12),
+        1.0 / max(rd_m.z, 1e-12),
+    );
+    return DdaRoot(mirror_mask, -ro_m * inv_d, (vec3f(1.0) - ro_m) * inv_d);
+}
+
+fn dda_first_octant(t0: vec3f, tm: vec3f) -> u32 {
+    let t_enter = max(max(max(t0.x, t0.y), t0.z), 0.0);
+    var oct = 0u;
+    if t_enter >= tm.x { oct |= 1u; }
+    if t_enter >= tm.y { oct |= 2u; }
+    if t_enter >= tm.z { oct |= 4u; }
+    return oct;
+}
+
+fn dda_advance_octant(oct: u32, tm: vec3f, t1: vec3f) -> u32 {
+    let cx = select(tm.x, t1.x, (oct & 1u) != 0u);
+    let cy = select(tm.y, t1.y, (oct & 2u) != 0u);
+    let cz = select(tm.z, t1.z, (oct & 4u) != 0u);
+    if cx <= cy && cx <= cz {
+        return select(oct | 1u, 8u, (oct & 1u) != 0u);
+    } else if cy <= cz {
+        return select(oct | 2u, 8u, (oct & 2u) != 0u);
+    }
+    return select(oct | 4u, 8u, (oct & 4u) != 0u);
 }
 
 // ---------------------------------------------------------------------------
@@ -484,18 +540,27 @@ fn traverse_svo(
     fw_coeff:   f32,    // pixel footprint coefficient: fw = fw_coeff * t_world
     pixel_xy:   vec2u,  // Phase 4b: pixel coordinates for LOD noise seed
 ) -> TraversalResult {
-    // Root AABB is [0,1]³ in SVO space.
-    let root_hit = ray_aabb_slab(ro_svo, inv_rd, vec3f(0.0), vec3f(1.0));
-    if root_hit.x >= root_hit.y || root_hit.y <= 0.0 {
+    // Parametric mirrored-space DDA setup for root AABB [0,1]³.
+    let root       = dda_setup_mirrored(ro_svo, rd_svo);
+    let root_enter = max(max(root.t0.x, root.t0.y), root.t0.z);
+    let root_exit  = min(min(root.t1.x, root.t1.y), root.t1.z);
+    if root_enter >= root_exit || root_exit <= 0.0 {
         return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0);
     }
 
-    // Fixed-size stack (depth-limited to MAX_STACK_DEPTH).
-    var stack: array<StackEntry, 12>;
-    var sp: u32 = 0u;
-
-    stack[0] = StackEntry(0u, 0u, vec3f(0.0), 1.0, max(root_hit.x, 0.0));
-    sp = 1u;
+    // 1 stack slot per octree level (depth 0..15) — never overflows.
+    var stack: array<StackEntry, 16>;
+    let root_tm = (root.t0 + root.t1) * 0.5;
+    stack[0] = StackEntry(
+        0u,
+        0u,
+        vec3f(0.0),
+        1.0,
+        root.t0,
+        root.t1,
+        dda_first_octant(root.t0, root_tm),
+    );
+    var sp: u32 = 1u;
 
     var accum_color = vec3f(0.0);
     var accum_alpha = 0.0;
@@ -505,130 +570,86 @@ fn traverse_svo(
     var best_metallic  = 0.0;
 
     let neighbor_blend = (uniforms.feature_flags & FEAT_NEIGHBOR_BLEND) != 0u;
+    let lod_en         = (uniforms.feature_flags & FEAT_LOD) != 0u;
+    let mirror_mask    = root.mirror_mask;
 
     while sp > 0u && accum_alpha < OPAQUE_THRESHOLD {
-        sp -= 1u;
-        let entry     = stack[sp];
-        let node_idx  = entry.node_idx;
+        let top        = sp - 1u;
+        let entry      = stack[top];
+        let node_idx   = entry.node_idx;
         let node_depth = entry.depth;
-        let n_min     = entry.aabb_min;
-        let n_size    = entry.aabb_size;
-        let n_max     = n_min + vec3f(n_size);
-        let t_enter   = entry.t_enter;
+        let n_min      = entry.aabb_min;
+        let n_size     = entry.aabb_size;
+        let n_max      = n_min + vec3f(n_size);
+        let t0         = entry.t0;
+        let t1         = entry.t1;
+        let t_enter    = max(max(max(t0.x, t0.y), t0.z), 0.0);
+        let t_exit     = min(min(t1.x, t1.y), t1.z);
 
         // Prune: already have a closer opaque hit
         if t_enter >= best_t / t_scale {
+            sp -= 1u;
             continue;
         }
 
-        let node  = octree[node_idx];
-        let cp    = node.x;   // child_pointer
-        let cd    = node.y;   // color_data
-
-        let cmask = svo_child_mask(cp);
+        let node    = octree[node_idx];
+        let cp      = node.x;
+        let cd      = node.y;
+        let cmask   = svo_child_mask(cp);
         let is_leaf = cmask == 0u;
 
         if is_leaf {
-            if cd == 0u {
-                continue; // empty leaf
-            }
-            // Interior leaves are fully surrounded — skip SDF, front-to-back
-            // early termination handles occlusion naturally.
-            if svo_is_interior(cp) {
+            sp -= 1u;
+            if cd == 0u || svo_is_interior(cp) {
                 continue;
             }
 
-            // Phase 2a: type-dispatched SDF evaluation.
             let sdf_type = unpack_sdf_type(cd);
             let half     = n_size * 0.5;
             let center   = n_min + vec3f(half);
 
-            // Ray–AABB intersection for this leaf.
-            let aabb_hit = ray_aabb_slab(ro_svo, inv_rd, n_min, n_max);
+            var t_entry  = t_enter;
+            var t_sample = clamp((t_enter + t_exit) * 0.5, t_entry, t_exit);
 
-            // t_entry: first surface contact with the voxel.
-            //   Used for: hit depth, shadow/reflect ray origin, surface normal.
-            //   Placing the shadow origin here (+ normal bias) avoids self-intersection.
-            // t_sample: AABB interior midpoint (used only for SDF d evaluation).
-            //   Using t_entry for d would give d ≈ 0 → alpha ≈ 0.5 (translucent).
-            //   The midpoint gives d << 0 → alpha ≈ 1.0 (opaque solid).
-            var t_entry  = max(aabb_hit.x, 0.0);
-            var t_sample = clamp(
-                (aabb_hit.x + aabb_hit.y) * 0.5,
-                t_entry,
-                aabb_hit.y,
-            );
-            // Torus: the AABB midpoint is always at the voxel centre, which is
-            // the hole of the torus (d ≈ major_r – minor_r >> fw).  Sphere-trace
-            // along the ray inside the AABB to find the tube surface.
-            // rd_svo = rd_world * inv_world_size  →  |rd_svo| = inv_world_size
-            // step_t = d_svo / |rd_svo| converts SVO-space SDF steps to t units.
             if sdf_type == 3u {
-                let rd_inv_len = 1.0 / length(rd_svo); // ≈ world_size
+                let rd_inv_len = 1.0 / length(rd_svo);
                 var t_st = t_entry;
                 for (var _i = 0; _i < 8; _i++) {
                     let d_st = sd_torus(ro_svo + rd_svo * t_st - center,
                                         half * 0.7, half * 0.3);
                     if abs(d_st) < half * 5e-3 { break; }
                     t_st += d_st * rd_inv_len;
-                    if t_st >= aabb_hit.y { break; }
+                    if t_st >= t_exit { break; }
                 }
-                t_sample = clamp(t_st, t_entry, aabb_hit.y);
-                // For torus the sphere-traced point IS the surface, so entry = sample.
+                t_sample = clamp(t_st, t_entry, t_exit);
                 t_entry  = t_sample;
             }
             let hit_p   = ro_svo + rd_svo * t_sample;
             let p_local = hit_p - center;
             var d       = eval_voxel_sdf(p_local, half, sdf_type);
 
-            // Phase 2a: optional smooth-min neighbor blending.
             if neighbor_blend {
                 let blend_k = half * 0.25;
                 d = blend_with_neighbors(d, hit_p, center, half, blend_k);
             }
 
-            // Pixel footprint at the surface entry distance (not the interior midpoint).
             let t_world = t_entry * t_scale;
             let fw      = fw_coeff * max(t_world, 1e-4);
             let alpha   = 1.0 - smoothstep(-fw, fw, d);
 
             if alpha > 0.001 {
-                // Evaluate normal at the ray entry point, not the AABB midpoint.
-                // At the midpoint all position components are ≈ 0 → degenerate
-                // gradient for every SDF type (was the root cause of the
-                // "hard centre point" artifact fixed in the previous pass).
                 let p_entry_local = (ro_svo + rd_svo * t_entry) - center;
 
-                // Box types: use the slab-derived entry-face normal, which is
-                // unambiguous at edges/corners (see box_entry_normal above).
-                //
-                // Gridline seam suppression (requires FEAT_NEIGHBOR_BLEND):
-                //   At shallow viewing angles, rays enter flat ground voxels
-                //   through SIDE faces (Z or X) instead of the TOP face.  Side
-                //   faces have lower dot(normal, light_dir) → darker pixels →
-                //   visible grid.  When the entry face is INTERIOR (covered by
-                //   an adjacent voxel), the camera can only see the voxel because
-                //   it approached from a grazing angle: the physically correct
-                //   visible surface is the nearest EXPOSED face.  We prefer +Y
-                //   (up) first — it eliminates grass/terrain gridlines — then
-                //   -Y, then fall back to the entry face for fully interior
-                //   voxels (stone cores etc.).  Cost: 1–3 svo_lookup calls,
-                //   same order as the per-leaf SDF blend already under this flag.
-                //
-                // Sphere / torus: use the SDF gradient at the AABB entry point
-                // (directionally correct; exact surface normal requires an
-                // additional ray–sphere solve, deferred to a later phase).
                 var normal: vec3f;
                 if sdf_type == 0u || sdf_type == 2u {
                     let entry_n = box_entry_normal(ro_svo, inv_rd, n_min, n_max);
                     if neighbor_blend && svo_lookup(center + entry_n * n_size) != 0u {
-                        // Entry face is interior — find the nearest exposed face.
                         if svo_lookup(center + vec3f(0.0, n_size, 0.0)) == 0u {
-                            normal = vec3f(0.0, 1.0, 0.0);  // +Y exposed
+                            normal = vec3f(0.0, 1.0, 0.0);
                         } else if svo_lookup(center - vec3f(0.0, n_size, 0.0)) == 0u {
-                            normal = vec3f(0.0, -1.0, 0.0); // -Y exposed
+                            normal = vec3f(0.0, -1.0, 0.0);
                         } else {
-                            normal = entry_n; // fully interior voxel, no better option
+                            normal = entry_n;
                         }
                     } else {
                         normal = entry_n;
@@ -637,7 +658,6 @@ fn traverse_svo(
                     normal = eval_voxel_normal(p_entry_local, half, sdf_type);
                 }
 
-                // Front-to-back alpha compositing.
                 let contribution = alpha * (1.0 - accum_alpha);
                 accum_color += unpack_base_color(cd) * contribution;
                 accum_alpha += contribution;
@@ -649,33 +669,26 @@ fn traverse_svo(
                     best_metallic  = unpack_metallic(cd);
                 }
             }
-            continue; // leaf processed
+            continue;
         }
 
-        // Internal node: sort children front-to-back and push onto the stack.
-        let child_size = n_size * 0.5;
-        let fc         = svo_first_child(cp);
-
-        // Phase 4b: stochastic LOD cutoff.
-        // If the node is small enough in screen-space, treat it as a leaf using
-        // its propagated colour (cd) instead of descending further.
-        let lod_en = (uniforms.feature_flags & FEAT_LOD) != 0u;
-        if lod_en && cd != 0u && !svo_is_interior(cp) {
-            let t_world_lod  = t_enter * t_scale;
-            let size_world   = n_size * svo_tf.world_size;
-            let blend        = lod_blend_factor(size_world, t_world_lod, fw_coeff);
-            // Hash pixel position + depth + frame_index for temporal stability.
-            let pixel_seed   = pixel_xy.y * uniforms.screen_width + pixel_xy.x;
-            let noise_raw    = pcg_hash(pcg_hash(pixel_seed + node_depth * 1000u) ^ uniforms.frame_index);
-            let noise_f      = f32(noise_raw) / 4294967295.0; // [0, 1)
+        // Phase 4b: stochastic LOD cutoff (only check once on first visit to internal node).
+        let tm = (t0 + t1) * 0.5;
+        if lod_en && cd != 0u && !svo_is_interior(cp) && entry.next_oct == dda_first_octant(t0, tm) {
+            let t_world_lod = t_enter * t_scale;
+            let size_world  = n_size * svo_tf.world_size;
+            let blend       = lod_blend_factor(size_world, t_world_lod, fw_coeff);
+            let pixel_seed  = pixel_xy.y * uniforms.screen_width + pixel_xy.x;
+            let noise_raw   = pcg_hash(pcg_hash(pixel_seed + node_depth * 1000u) ^ uniforms.frame_index);
+            let noise_f     = f32(noise_raw) / 4294967295.0;
             if noise_f < blend {
-                // Render aggregate colour as opaque leaf.
+                sp -= 1u;
                 let contribution = 1.0 * (1.0 - accum_alpha);
                 accum_color += unpack_base_color(cd) * contribution;
                 accum_alpha += contribution;
-                if t_enter * t_scale < best_t {
-                    best_t         = t_enter * t_scale;
-                    best_normal    = vec3f(0.0, 1.0, 0.0); // default up normal for LOD surrogates
+                if t_world_lod < best_t {
+                    best_t         = t_world_lod;
+                    best_normal    = vec3f(0.0, 1.0, 0.0);
                     best_roughness = 1.0;
                     best_metallic  = 0.0;
                 }
@@ -683,64 +696,56 @@ fn traverse_svo(
             }
         }
 
-        // Collect visible children and their entry t values.
-        var child_t:    array<f32,   8>;
-        var child_ni:   array<u32,   8>;
-        var child_min:  array<vec3f, 8>;
-        var child_cnt:  u32 = 0u;
+        // Advance front-to-back through occupied children using parametric DDA.
+        let child_size = n_size * 0.5;
+        let fc         = svo_first_child(cp);
+        var oct        = entry.next_oct;
+        var descended  = false;
 
-        for (var ci = 0u; ci < 8u; ci++) {
-            let bit = 1u << ci;
-            if (cmask & bit) == 0u {
-                continue;
+        while oct < 8u {
+            let next    = dda_advance_octant(oct, tm, t1);
+            let real_ci = oct ^ mirror_mask;
+            if (cmask & (1u << real_ci)) != 0u {
+                let ct0 = vec3f(
+                    select(t0.x, tm.x, (oct & 1u) != 0u),
+                    select(t0.y, tm.y, (oct & 2u) != 0u),
+                    select(t0.z, tm.z, (oct & 4u) != 0u),
+                );
+                let ct1 = vec3f(
+                    select(tm.x, t1.x, (oct & 1u) != 0u),
+                    select(tm.y, t1.y, (oct & 2u) != 0u),
+                    select(tm.z, t1.z, (oct & 4u) != 0u),
+                );
+                let c_enter = max(max(ct0.x, ct0.y), ct0.z);
+                let c_exit  = min(min(ct1.x, ct1.y), ct1.z);
+                if c_enter < c_exit && c_exit > 0.0 && max(c_enter, 0.0) < best_t / t_scale {
+                    stack[top].next_oct = next;
+                    if sp < MAX_STACK_DEPTH {
+                        let ox    = f32(real_ci & 1u);
+                        let oy    = f32((real_ci >> 1u) & 1u);
+                        let oz    = f32((real_ci >> 2u) & 1u);
+                        let c_min = n_min + vec3f(ox, oy, oz) * child_size;
+                        let ctm   = (ct0 + ct1) * 0.5;
+                        stack[sp] = StackEntry(
+                            fc + real_ci,
+                            node_depth + 1u,
+                            c_min,
+                            child_size,
+                            ct0,
+                            ct1,
+                            dda_first_octant(ct0, ctm),
+                        );
+                        sp += 1u;
+                    }
+                    descended = true;
+                    break;
+                }
             }
-            let ox   = f32((ci     ) & 1u);
-            let oy   = f32((ci >> 1u) & 1u);
-            let oz   = f32((ci >> 2u) & 1u);
-            let c_min = n_min + vec3f(ox, oy, oz) * child_size;
-            let c_max = c_min + child_size;
-
-            let chit = ray_aabb_slab(ro_svo, inv_rd, c_min, c_max);
-            if chit.x >= chit.y || chit.y <= 0.0 {
-                continue;
-            }
-            let t_child = max(chit.x, 0.0);
-            if t_child >= best_t / t_scale {
-                continue;
-            }
-
-            // VoxelWorld allocates a full 8-node block per parent; child ci
-            // lives at first_child + ci (direct slot index, NOT packed).
-            child_t[child_cnt]   = t_child;
-            child_ni[child_cnt]  = fc + ci;
-            child_min[child_cnt] = c_min;
-            child_cnt += 1u;
+            oct = next;
         }
 
-        // Insertion-sort the collected children descending by t_enter, so the
-        // stack pops them in ascending (front-to-back) order.
-        for (var i = 1u; i < child_cnt; i++) {
-            let kt  = child_t[i];
-            let kni = child_ni[i];
-            let km  = child_min[i];
-            var j   = i;
-            while j > 0u && child_t[j - 1u] < kt {
-                child_t[j]   = child_t[j - 1u];
-                child_ni[j]  = child_ni[j - 1u];
-                child_min[j] = child_min[j - 1u];
-                j -= 1u;
-            }
-            child_t[j]   = kt;
-            child_ni[j]  = kni;
-            child_min[j] = km;
-        }
-
-        // Push sorted children (farthest first → closest will be on top).
-        for (var i = 0u; i < child_cnt; i++) {
-            if sp < MAX_STACK_DEPTH {
-                stack[sp] = StackEntry(child_ni[i], node_depth + 1u, child_min[i], child_size, child_t[i]);
-                sp += 1u;
-            }
+        if !descended {
+            sp -= 1u;
         }
     }
 
@@ -751,7 +756,7 @@ fn traverse_svo(
 }
 
 // ---------------------------------------------------------------------------
-// Shadow occlusion traversal (Phase 2b)
+// Shadow occlusion traversal (Phase 2b — parametric 3D octree DDA)
 //
 // Simplified SVO traversal — only detects the first occupied leaf hit.
 // No SDF evaluation, no alpha compositing.  Returns true if any leaf blocks
@@ -761,22 +766,41 @@ fn traverse_svo(
 fn svo_trace_occlusion(
     ro_svo:    vec3f,  // ray origin in SVO space
     rd_svo:    vec3f,  // ray direction in SVO space
-    inv_rd:    vec3f,  // element-wise 1 / rd_svo
+    inv_rd:    vec3f,  // unused by parametric DDA (kept for signature stability)
     max_t_raw: f32,    // max SVO-space t to search (= world-space distance for this parameterisation)
 ) -> bool {
-    let root_hit = ray_aabb_slab(ro_svo, inv_rd, vec3f(0.0), vec3f(1.0));
-    if root_hit.x >= root_hit.y || root_hit.y <= 0.0 { return false; }
-    if root_hit.x > max_t_raw { return false; }
+    let _unused_inv = inv_rd;
+    let root       = dda_setup_mirrored(ro_svo, rd_svo);
+    let root_enter = max(max(root.t0.x, root.t0.y), root.t0.z);
+    let root_exit  = min(min(root.t1.x, root.t1.y), root.t1.z);
+    if root_enter >= root_exit || root_exit <= 0.0 || root_enter > max_t_raw {
+        return false;
+    }
 
-    var stack: array<StackEntry, 12>;
-    var sp: u32 = 0u;
-    stack[0] = StackEntry(0u, 0u, vec3f(0.0), 1.0, max(root_hit.x, 0.0));  // occlusion: depth unused
-    sp = 1u;
+    var stack: array<StackEntry, 16>;
+    let root_tm = (root.t0 + root.t1) * 0.5;
+    stack[0] = StackEntry(
+        0u,
+        0u,
+        vec3f(0.0),
+        1.0,
+        root.t0,
+        root.t1,
+        dda_first_octant(root.t0, root_tm),
+    );
+    var sp: u32 = 1u;
+    let mirror_mask = root.mirror_mask;
 
     while sp > 0u {
-        sp -= 1u;
-        let entry = stack[sp];
-        if entry.t_enter > max_t_raw { continue; }
+        let top   = sp - 1u;
+        let entry = stack[top];
+        let t0    = entry.t0;
+        let t1    = entry.t1;
+        let t_enter = max(max(max(t0.x, t0.y), t0.z), 0.0);
+        if t_enter > max_t_raw {
+            sp -= 1u;
+            continue;
+        }
 
         let node  = octree[entry.node_idx];
         let cp    = node.x;
@@ -784,30 +808,58 @@ fn svo_trace_occlusion(
         let cmask = svo_child_mask(cp);
 
         if cmask == 0u {
-            // Leaf: occupied if cd != 0 and not an interior-only node.
-            if cd != 0u && !svo_is_interior(cp) { return true; }
+            sp -= 1u;
+            if cd != 0u && !svo_is_interior(cp) {
+                return true;
+            }
             continue;
         }
 
-        let child_size = entry.aabb_size * 0.5;
-        let fc         = svo_first_child(cp);
+        let tm        = (t0 + t1) * 0.5;
+        let fc        = svo_first_child(cp);
+        var oct       = entry.next_oct;
+        var descended = false;
 
-        for (var ci = 0u; ci < 8u; ci++) {
-            let bit = 1u << ci;
-            if (cmask & bit) == 0u { continue; }
-            let ox    = f32((ci     ) & 1u);
-            let oy    = f32((ci >> 1u) & 1u);
-            let oz    = f32((ci >> 2u) & 1u);
-            let c_min = entry.aabb_min + vec3f(ox, oy, oz) * child_size;
-            let c_max = c_min + child_size;
-            let chit  = ray_aabb_slab(ro_svo, inv_rd, c_min, c_max);
-            if chit.x >= chit.y || chit.y <= 0.0 { continue; }
-            let t_child = max(chit.x, 0.0);
-            if t_child > max_t_raw { continue; }
-            if sp < MAX_STACK_DEPTH {
-                stack[sp] = StackEntry(fc + ci, 0u, c_min, child_size, t_child);  // depth unused in occlusion
-                sp += 1u;
+        while oct < 8u {
+            let next    = dda_advance_octant(oct, tm, t1);
+            let real_ci = oct ^ mirror_mask;
+            if (cmask & (1u << real_ci)) != 0u {
+                let ct0 = vec3f(
+                    select(t0.x, tm.x, (oct & 1u) != 0u),
+                    select(t0.y, tm.y, (oct & 2u) != 0u),
+                    select(t0.z, tm.z, (oct & 4u) != 0u),
+                );
+                let ct1 = vec3f(
+                    select(tm.x, t1.x, (oct & 1u) != 0u),
+                    select(tm.y, t1.y, (oct & 2u) != 0u),
+                    select(tm.z, t1.z, (oct & 4u) != 0u),
+                );
+                let c_enter = max(max(ct0.x, ct0.y), ct0.z);
+                let c_exit  = min(min(ct1.x, ct1.y), ct1.z);
+                if c_enter < c_exit && c_exit > 0.0 && c_enter <= max_t_raw {
+                    stack[top].next_oct = next;
+                    if sp < MAX_STACK_DEPTH {
+                        let ctm = (ct0 + ct1) * 0.5;
+                        stack[sp] = StackEntry(
+                            fc + real_ci,
+                            0u,
+                            vec3f(0.0),
+                            0.0,
+                            ct0,
+                            ct1,
+                            dda_first_octant(ct0, ctm),
+                        );
+                        sp += 1u;
+                    }
+                    descended = true;
+                    break;
+                }
             }
+            oct = next;
+        }
+
+        if !descended {
+            sp -= 1u;
         }
     }
     return false;

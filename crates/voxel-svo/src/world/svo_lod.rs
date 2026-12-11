@@ -148,7 +148,10 @@ fn propagate_node(
     }
 
     let avg = compute_avg_color(&child_colors);
-    world.nodes[idx].color_data = avg;
+    if world.nodes[idx].color_data != avg {
+        world.nodes[idx].color_data = avg;
+        world.mark_dirty(idx);
+    }
     avg
 }
 
