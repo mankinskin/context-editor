@@ -1,0 +1,14 @@
+[package]
+name = "voxel-svo"
+version = "0.1.0"
+edition = "2021"
+description = "CPU Sparse Voxel Octree, paging, LOD propagation, theming, procedural world gen, and optional Rapier chunk colliders"
+
+[features]
+default = ["rapier"]
+rapier = ["dep:bevy_rapier3d"]
+
+[dependencies]
+bevy = { version = "0.18", default-features = false }
+bevy_rapier3d = { version = "0.33", default-features = false, features = ["dim3"], optional = true }
+bytemuck = { version = "1", features = ["derive"] }

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+  "crates/ui-shell",
+  "crates/voxel-svo",
   "kernel",
   "sandbox-app",
 ]

@@ -3,32 +3,24 @@
 //! # Pipeline
 //!
 //! ```text
-//! BufferSwap → ParticleCompute → SvoRayMarch → DepthBridge
-//!           → UiComposite → WireframeOverlay
+//! EndMainPass → SvoRayMarch → DepthBridge → WireframeOverlay → Tonemapping
 //! ```
 //!
 //! | Stage | Purpose |
 //! |---|---|
-//! | `BufferSwap` | Flip the SVO double-buffer pointer |
-//! | `ParticleCompute` | Simulate voxel particle dynamics |
 //! | `SvoRayMarch` | Direct SVO ray march — per-pixel colour + NDC depth |
 //! | `DepthBridge` | Copy NDC depth from storage buffer to hardware depth attachment |
-//! | `UiComposite` | Composite 2D UI panels over scene colour |
 //! | `WireframeOverlay` | Draw SVO wireframe lines with depth testing |
-
-mod canvas;
 
 pub mod depth_bridge;
 pub mod glass;
-pub mod particle_inject;
 pub mod runtime_params;
 pub mod svo_ray_march;
-pub mod ui_composite;
 pub mod wireframe_overlay;
 
-pub use canvas::canvas_window_plugin;
+pub use ui_shell::canvas_window_plugin;
 #[cfg(target_arch = "wasm32")]
-pub use canvas::sync_canvas_resolution;
+pub use ui_shell::sync_canvas_resolution;
 
 use bevy::{
     core_pipeline::core_3d::graph::{
@@ -39,13 +31,9 @@ use bevy::{
     render::{
         extract_resource::ExtractResourcePlugin,
         render_graph::{
-            Node,
-            NodeRunError,
             RenderGraph,
-            RenderGraphContext,
             RenderLabel,
         },
-        renderer::RenderContext,
         Render,
         RenderApp,
         RenderSystems,
@@ -53,9 +41,7 @@ use bevy::{
 };
 
 use depth_bridge::DepthBridgeNode;
-use particle_inject::ParticleComputeNode;
 use svo_ray_march::SvoRayMarchNode;
-use ui_composite::UiCompositeNode;
 use wireframe_overlay::WireframeOverlayNode;
 
 // ---------------------------------------------------------------------------
@@ -65,79 +51,19 @@ use wireframe_overlay::WireframeOverlayNode;
 /// Type-safe labels for every node in the context-editor render graph.
 #[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
 pub enum ContextEditorLabel {
-    /// Flip the SVO double-buffer pointer so the GPU can read the newly
-    /// uploaded octree data without stalling.
-    BufferSwap,
-    /// Compute voxel particle dynamics (spawn / destroy / move splats).
-    ParticleCompute,
     /// SVO direct ray march — per-pixel colour and NDC depth output.
     SvoRayMarch,
     /// Copy NDC depth from storage buffer to hardware Depth32Float attachment.
     DepthBridge,
-    /// Composite 2D UI panels over the scene colour output.
-    UiComposite,
     /// Draw SVO wireframe lines on top of scene with depth testing.
     WireframeOverlay,
-}
-
-// ---------------------------------------------------------------------------
-// Stub node impls
-// ---------------------------------------------------------------------------
-
-macro_rules! stub_node {
-    ($name:ident) => {
-        /// Stub render-graph node — runs `Ok(())` until the WGSL shader is
-        /// loaded in a later ticket.
-        #[derive(Default)]
-        pub struct $name;
-
-        impl Node for $name {
-            fn run(
-                &self,
-                _graph: &mut RenderGraphContext,
-                _render_context: &mut RenderContext,
-                _world: &World,
-            ) -> Result<(), NodeRunError> {
-                Ok(())
-            }
-        }
-    };
-}
-
-stub_node!(BufferSwapNode);
-// ParticleComputeNode lives in render::particle_inject (real implementation)
-// SvoRayMarchNode lives in render::svo_ray_march (Phase 1b)
-// DepthBridgeNode lives in render::depth_bridge (Phase 3a)
-
-// ---------------------------------------------------------------------------
-// Mipmap helper (stub)
-// ---------------------------------------------------------------------------
-
-/// Generate mipmaps for a GPU texture by blitting each level from the one above.
-///
-/// **Stub** — currently a no-op. Will be implemented when the tiled rasteriser
-/// writes to an intermediate RGBA16F target that requires mip-maps for TAA.
-///
-/// # Parameters
-/// * `encoder` — active command encoder (mip blits require separate passes)
-/// * `texture` — texture to generate mipmaps for
-/// * `mip_levels` — number of mip levels to generate (>= 2 to do any work)
-pub fn generate_mipmaps(
-    _encoder: &mut bevy::render::render_resource::CommandEncoder,
-    _texture: &bevy::render::render_resource::Texture,
-    _mip_levels: u32,
-) {
-    // Mip-blit render pipeline will be filled in with the TiledRaster shader.
 }
 
 // ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
 
-/// Registers the 7-node context-editor render graph.
-///
-/// Adds nodes to Bevy's top-level [`RenderGraph`] in the correct execution
-/// order. Also registers init and per-frame systems for pipeline setup.
+/// Registers the context-editor render graph inside Bevy's `Core3d` sub-graph.
 pub struct ContextEditorRenderPlugin;
 
 impl Plugin for ContextEditorRenderPlugin {
@@ -149,8 +75,6 @@ impl Plugin for ContextEditorRenderPlugin {
         // without a filesystem or asset-serving HTTP path.
         bevy::asset::embedded_asset!(app, "depth_bridge.wgsl");
         bevy::asset::embedded_asset!(app, "wireframe_overlay.wgsl");
-        bevy::asset::embedded_asset!(app, "particle_inject.wgsl");
-        bevy::asset::embedded_asset!(app, "svo_common.wgsl");
         bevy::asset::embedded_asset!(app, "svo_ray_march.wgsl");
 
         // On WASM, force-sync the Window resolution from the actual canvas
@@ -159,26 +83,6 @@ impl Plugin for ContextEditorRenderPlugin {
         app.add_systems(PreUpdate, sync_canvas_resolution);
 
         // Main world: resource init + per-frame uniform updates.
-        // Only systems that use main-world resources (RenderDevice, RenderQueue,
-        // AssetServer) belong here.  Pipeline and bind-group systems need
-        // PipelineCache which lives in the render sub-app — they are registered
-        // below on the render sub-app.
-        app.add_systems(
-            PostUpdate,
-            (
-                glass::init_glass_resources,
-                glass::update_glass_panel_buffer,
-            )
-                .chain(),
-        );
-        app.add_systems(
-            PostUpdate,
-            (
-                ui_composite::init_ui_composite_resources,
-                ui_composite::update_ui_composite_uniforms,
-            )
-                .chain(),
-        );
         app.add_systems(
             PostUpdate,
             (
@@ -188,7 +92,6 @@ impl Plugin for ContextEditorRenderPlugin {
                 .chain(),
         );
 
-        // Phase 1a: SVO transform uniform (world-to-SVO coordinate mapping).
         app.add_systems(
             PostUpdate,
             (
@@ -198,7 +101,6 @@ impl Plugin for ContextEditorRenderPlugin {
                 .chain(),
         );
 
-        // Phase 1b: SVO ray march — output buffers and per-frame uniforms.
         app.add_systems(
             PostUpdate,
             (
@@ -209,7 +111,6 @@ impl Plugin for ContextEditorRenderPlugin {
                 .chain(),
         );
 
-        // Phase 3a: Depth bridge — depth texture and bridge uniforms.
         app.add_systems(
             PostUpdate,
             (
@@ -221,17 +122,11 @@ impl Plugin for ContextEditorRenderPlugin {
         );
 
         // Extract main-world resources into the render sub-app each frame.
-        // ExtractResourcePlugin must be added to the MAIN app (not render_app)
-        // because its build() internally accesses app.get_sub_app_mut(RenderApp).
         app.add_plugins(ExtractResourcePlugin::<crate::gpu::SvoDoubleBuffer>::default())
-            .add_plugins(ExtractResourcePlugin::<crate::particle_splat::ParticleSplatBuffer>::default())
-            .add_plugins(ExtractResourcePlugin::<glass::GlassPanelBuffer>::default())
             .add_plugins(ExtractResourcePlugin::<wireframe_overlay::WireframeOverlayBuffers>::default())
-            // Phase 1a + 1b extractions
             .add_plugins(ExtractResourcePlugin::<crate::gpu::SvoTransformBuffer>::default())
             .add_plugins(ExtractResourcePlugin::<svo_ray_march::SvoRayMarchBuffers>::default())
             .add_plugins(ExtractResourcePlugin::<svo_ray_march::SvoRayMarchUniformBuffer>::default())
-            // Phase 3a: depth bridge extractions
             .add_plugins(ExtractResourcePlugin::<depth_bridge::SvoDepthTexture>::default())
             .add_plugins(ExtractResourcePlugin::<depth_bridge::DepthBridgeUniformBuffer>::default());
 
@@ -241,18 +136,6 @@ impl Plugin for ContextEditorRenderPlugin {
         };
 
         // Render-world systems: pipeline queueing and bind group rebuild.
-        // These need PipelineCache / AssetServer which live in the render
-        // sub-app, so they must run here.
-        render_app.add_systems(
-            Render,
-            (
-                particle_inject::queue_particle_inject_pipeline,
-                particle_inject::rebuild_particle_inject_bind_group,
-            )
-                .chain()
-                .in_set(RenderSystems::Queue),
-        );
-
         render_app.add_systems(
             Render,
             (
@@ -263,7 +146,6 @@ impl Plugin for ContextEditorRenderPlugin {
                 .in_set(RenderSystems::Queue),
         );
 
-        // Phase 1b: SVO ray march pipeline and bind group setup
         render_app.add_systems(
             Render,
             (
@@ -274,7 +156,6 @@ impl Plugin for ContextEditorRenderPlugin {
                 .in_set(RenderSystems::Queue),
         );
 
-        // Phase 3a: Depth bridge pipeline and bind group setup
         render_app.add_systems(
             Render,
             (
@@ -295,56 +176,31 @@ impl Plugin for ContextEditorRenderPlugin {
 
         // Register nodes in the Core3d camera sub-graph so they execute
         // WITHIN the camera pipeline — after 3D rendering, before tonemapping
-        // and upscaling. Placing nodes in the main graph caused their output
-        // to be overwritten by Bevy's built-in upscaling pass.
+        // and upscaling.
         let core3d = graph.sub_graph_mut(Core3d);
 
-        core3d.add_node(
-            ContextEditorLabel::BufferSwap,
-            BufferSwapNode::default(),
-        );
-        core3d.add_node(
-            ContextEditorLabel::ParticleCompute,
-            ParticleComputeNode::default(),
-        );
         core3d.add_node(ContextEditorLabel::SvoRayMarch, svo_ray_march_node);
         core3d.add_node(
             ContextEditorLabel::DepthBridge,
             DepthBridgeNode::default(),
         );
-        core3d.add_node(
-            ContextEditorLabel::UiComposite,
-            UiCompositeNode::default(),
-        );
         core3d.add_node(ContextEditorLabel::WireframeOverlay, wireframe_node);
 
-        // Wire the sequential edge chain:
-        // BufferSwap → ParticleCompute → SvoRayMarch → DepthBridge → UiComposite → WireframeOverlay
-        core3d.add_node_edge(
-            ContextEditorLabel::BufferSwap,
-            ContextEditorLabel::ParticleCompute,
-        );
-        core3d.add_node_edge(
-            ContextEditorLabel::ParticleCompute,
-            ContextEditorLabel::SvoRayMarch,
-        );
         core3d.add_node_edge(
             ContextEditorLabel::SvoRayMarch,
             ContextEditorLabel::DepthBridge,
         );
         core3d.add_node_edge(
             ContextEditorLabel::DepthBridge,
-            ContextEditorLabel::UiComposite,
-        );
-        core3d.add_node_edge(
-            ContextEditorLabel::UiComposite,
             ContextEditorLabel::WireframeOverlay,
         );
 
         // Anchor into the existing Core3d sub-graph:
         //   ... → EndMainPass → [our chain] → Tonemapping → Upscaling → ...
-        core3d
-            .add_node_edge(Node3d::EndMainPass, ContextEditorLabel::BufferSwap);
+        core3d.add_node_edge(
+            Node3d::EndMainPass,
+            ContextEditorLabel::SvoRayMarch,
+        );
         core3d.add_node_edge(
             ContextEditorLabel::WireframeOverlay,
             Node3d::Tonemapping,

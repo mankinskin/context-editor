@@ -73,10 +73,6 @@ impl SandboxWorld for ContextWorld {
 
         app.insert_resource(VoxelWorld::new(12));
         app.add_plugins(super::bootstrap::BootstrapPlugin);
-        app.add_systems(
-            bevy::prelude::Startup,
-            super::bootstrap::seed_ambient_emitter,
-        );
         app.run();
     }
 }

@@ -6,17 +6,12 @@ use context_editor_kernel::{
         CharacterController,
         CharacterPlugin,
     },
-    particle_splat::{
-        ParticleEmitter,
-        ParticleSystem,
-    },
     svo::{
         VoxelMaterial,
         VoxelWorld,
     },
     theme::{
         theme_update_svo,
-        MaterialRef,
         MaterialRefMap,
         ThemePalette,
     },
@@ -42,10 +37,6 @@ pub const SVO_GROUND_Y: f32 = 1021.0;
 
 pub struct BootstrapPlugin;
 
-/// Tags a mesh whose [`StandardMaterial`] is driven by a palette slot.
-#[derive(Component)]
-struct PaletteMesh(MaterialRef);
-
 impl Plugin for BootstrapPlugin {
     fn build(
         &self,
@@ -65,7 +56,7 @@ impl Plugin for BootstrapPlugin {
         app.add_systems(Update, toggle_theme);
         app.add_systems(
             PostUpdate,
-            (theme_update_svo, sync_palette_materials, sync_clear_color),
+            (theme_update_svo, sync_clear_color),
         );
     }
 }
@@ -466,28 +457,6 @@ fn toggle_theme(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Palette → StandardMaterial sync (visual validation via Bevy's renderer)
-// ---------------------------------------------------------------------------
-
-fn sync_palette_materials(
-    palette: Res<ThemePalette>,
-    query: Query<(&PaletteMesh, &MeshMaterial3d<StandardMaterial>)>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    if !palette.is_changed() {
-        return;
-    }
-    for (pm, mat_handle) in &query {
-        let def = palette.resolve(pm.0);
-        if let Some(mat) = materials.get_mut(&mat_handle.0) {
-            mat.base_color = def.to_bevy_color();
-            mat.metallic = if def.metallic { 1.0 } else { 0.0 };
-            mat.perceptual_roughness = def.roughness;
-        }
-    }
-}
-
 fn sync_clear_color(
     palette: Res<ThemePalette>,
     mut clear_color: ResMut<ClearColor>,
@@ -507,30 +476,4 @@ fn mark_runtime_ready() {
             }
         }
     }
-}
-
-/// Seeds persistent ambient particle emitters so the particle pipeline is
-/// exercised immediately on startup. Spawns slow-drifting cyan and magenta
-/// ember particles above the scene centre.
-pub fn seed_ambient_emitter(mut system: ResMut<ParticleSystem>) {
-    // Camera settles at y≈257. Emitters at y=261, z=540 are safely in frustum.
-    // scale=1.0 matches SVO leaf-voxel size; slow upward drift + jitter spreads
-    // particles into a visible cloud rather than a single stacked pile.
-    system.emitters.push(ParticleEmitter {
-        origin: Vec3::new(512.0, 261.0, 540.0),
-        rate: 20,
-        color: [0.1, 0.9, 1.0, 1.0], // bright cyan
-        scale: 1.0,
-        initial_velocity: Vec3::new(0.0, 1.0, 0.0),
-        lifetime: 6.0,
-    });
-    // Magenta cluster slightly right for visual separation.
-    system.emitters.push(ParticleEmitter {
-        origin: Vec3::new(518.0, 261.0, 537.0),
-        rate: 15,
-        color: [1.0, 0.1, 0.8, 1.0], // bright magenta
-        scale: 1.0,
-        initial_velocity: Vec3::new(0.3, 1.2, 0.0),
-        lifetime: 6.0,
-    });
 }

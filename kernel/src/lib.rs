@@ -4,8 +4,6 @@
 
 // Core data & rendering
 pub mod gpu;
-pub mod net;
-pub mod physics;
 pub mod render;
 pub mod splat;
 pub mod svo;
@@ -15,7 +13,14 @@ pub mod editor;
 pub mod multiplayer;
 pub mod simulation;
 pub mod ui;
-pub mod world;
+
+// Re-export extracted crates
+pub use ui_shell;
+pub use voxel_svo;
+pub use voxel_svo::{
+    physics,
+    world,
+};
 
 // ---------------------------------------------------------------------------
 // Backward-compatible re-exports — keep all existing `crate::xxx` paths working
@@ -32,10 +37,7 @@ pub use world::{
 pub use render::runtime_params;
 
 // splat/
-pub use splat::{
-    force_compute,
-    particle_splat,
-};
+pub use splat::particle_splat;
 
 // multiplayer/
 pub use multiplayer::{
@@ -57,7 +59,6 @@ pub use editor::{
 
 // ui/
 pub use ui::{
-    bridge as ui_bridge,
     code_viewer,
     doc_editor,
     interaction,
@@ -80,9 +81,6 @@ use std::sync::{
     Mutex,
     OnceLock,
 };
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
-mod native_ui;
 
 // ---------------------------------------------------------------------------
 // World preset registry
@@ -229,15 +227,13 @@ pub fn build_kernel_app() -> bevy::prelude::App {
     app.add_plugins(DefaultPlugins.set(render::canvas_window_plugin()));
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
-    app.add_plugins(native_ui::NativeUiPlugin);
+    app.add_plugins(ui_shell::NativeUiPlugin::new(ui::root_app));
 
     // Kernel plugins
     app.add_plugins(crate::render::ContextEditorRenderPlugin);
     app.add_plugins(crate::physics::PhysicsPlugin);
     app.add_plugins(crate::svo::upload::SvoUploadPlugin);
-    app.add_plugins(crate::ui_bridge::UiBridgePlugin);
     app.add_plugins(crate::editor::core::EditorPlugin);
-    app.add_plugins(crate::force_compute::ForceComputePlugin);
     app.add_plugins(crate::world_panel::WorldPanelPlugin);
     app.add_plugins(crate::particle_splat::ParticleSplatPlugin);
     app.add_plugins(crate::panel_interaction::PanelInteractionPlugin);

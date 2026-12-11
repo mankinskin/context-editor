@@ -8,11 +8,11 @@
 use bevy::prelude::*;
 
 use crate::{
-    multiplayer_backend::CHUNK_SIZE,
     svo::{
         VoxelMaterial,
         VoxelWorld,
     },
+    CHUNK_SIZE,
 };
 
 mod noise;

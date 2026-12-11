@@ -53,7 +53,10 @@ use blitz_traits::{
         Viewport,
     },
 };
-use dioxus::prelude::VirtualDom;
+use dioxus::prelude::{
+    Element,
+    VirtualDom,
+};
 use dioxus_native_dom::DioxusDocument;
 use keyboard_types::{
     Code,
@@ -62,15 +65,47 @@ use keyboard_types::{
     Modifiers,
 };
 
+use crate::UiInputState;
+
 const UI_LAYER: usize = 31;
 
-pub struct NativeUiPlugin;
+/// Renders an app-supplied Dioxus root component into a transparent overlay
+/// texture inside Bevy's primary window using Blitz + Vello CPU.
+pub struct NativeUiPlugin {
+    root_ui: fn() -> Element,
+    extra_stylesheet: Option<&'static str>,
+}
+
+impl NativeUiPlugin {
+    pub fn new(root_ui: fn() -> Element) -> Self {
+        Self {
+            root_ui,
+            extra_stylesheet: None,
+        }
+    }
+
+    pub fn with_stylesheet(mut self, css: Option<&'static str>) -> Self {
+        self.extra_stylesheet = css;
+        self
+    }
+}
+
+#[derive(Resource, Clone, Copy)]
+struct NativeUiConfig {
+    root_ui: fn() -> Element,
+    extra_stylesheet: Option<&'static str>,
+}
 
 impl Plugin for NativeUiPlugin {
     fn build(
         &self,
         app: &mut App,
     ) {
+        app.init_resource::<UiInputState>();
+        app.insert_resource(NativeUiConfig {
+            root_ui: self.root_ui,
+            extra_stylesheet: self.extra_stylesheet,
+        });
         app.add_systems(Startup, setup);
         app.add_systems(
             PreUpdate,
@@ -102,19 +137,23 @@ struct UiTexture(Handle<Image>);
 struct UiOverlay;
 
 fn setup(world: &mut World) -> Result {
+    let config = *world.resource::<NativeUiConfig>();
     let window = world
         .query_filtered::<&Window, With<PrimaryWindow>>()
         .single(world)?
         .clone();
     let size = viewport_size(&window)?;
     let mut document = DioxusDocument::new(
-        VirtualDom::new(crate::ui::root_app),
+        VirtualDom::new(config.root_ui),
         DocumentConfig {
             viewport: Some(viewport(&window)),
             ..default()
         },
     );
     document.add_user_agent_stylesheet(include_str!("native_ui.css"));
+    if let Some(extra_css) = config.extra_stylesheet {
+        document.add_user_agent_stylesheet(extra_css);
+    }
     document.initial_build();
     document.resolve(0.0);
     let image = world
@@ -192,7 +231,9 @@ fn transparent_image(size: UVec2) -> Image {
     )
 }
 
-fn in_panel(
+/// Returns `true` if `id` or any ancestor is marked as an interactive UI surface
+/// (`ui-interactive`, `pointer-events-auto`, or legacy `glass-panel`).
+fn in_interactive_ui(
     document: &DioxusDocument,
     mut id: usize,
 ) -> bool {
@@ -200,7 +241,14 @@ fn in_panel(
         if node
             .attr(blitz_dom::local_name!("class"))
             .is_some_and(|classes| {
-                classes.split_whitespace().any(|c| c == "glass-panel")
+                classes.split_whitespace().any(|c| {
+                    matches!(
+                        c,
+                        "ui-interactive"
+                            | "pointer-events-auto"
+                            | "glass-panel"
+                    )
+                })
             })
         {
             return true;
@@ -256,6 +304,7 @@ fn handle_input(
     mut focus_events: MessageReader<WindowFocused>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut ui_input: ResMut<UiInputState>,
 ) -> Result {
     for event in focus_events.read() {
         if !event.focused {
@@ -269,7 +318,8 @@ fn handle_input(
     let mods = modifiers(&ui.keyboard);
     let position = window.cursor_position();
     let hit = position.and_then(|p| ui.document.hit(p.x, p.y));
-    let over_panel = hit.is_some_and(|hit| in_panel(&ui.document, hit.node_id));
+    let over_panel =
+        hit.is_some_and(|hit| in_interactive_ui(&ui.document, hit.node_id));
     if let Some(position) = position {
         let event = BlitzMouseButtonEvent {
             x: position.x,
@@ -354,7 +404,7 @@ fn handle_input(
         let ui_focused = ui
             .document
             .get_focussed_node_id()
-            .is_some_and(|id| in_panel(&ui.document, id));
+            .is_some_and(|id| in_interactive_ui(&ui.document, id));
         if !ui_focused && input.key_code != KeyCode::Tab {
             continue;
         }
@@ -393,7 +443,7 @@ fn handle_input(
     let ui_focused = ui
         .document
         .get_focussed_node_id()
-        .is_some_and(|id| in_panel(&ui.document, id));
+        .is_some_and(|id| in_interactive_ui(&ui.document, id));
     for event in ime_events.read() {
         if !ui_focused {
             continue;
@@ -408,7 +458,10 @@ fn handle_input(
         ui.document.handle_ui_event(UiEvent::Ime(event));
         ui.dirty = true;
     }
-    if over_panel || ui.mouse_captured {
+    let pointer_captured = over_panel || ui.mouse_captured;
+    ui_input.pointer_over_ui = pointer_captured;
+    ui_input.keyboard_captured = ui_focused;
+    if pointer_captured {
         mouse.reset_all();
     }
     if ui.buttons == MouseEventButtons::None {
@@ -499,7 +552,7 @@ mod tests {
     fn fixture() -> Element {
         let mut text = use_signal(String::new);
         rsx! {
-            div { class: "glass-panel", style: "width: 200px; height: 200px",
+            div { class: "ui-interactive", style: "width: 200px; height: 200px",
                 button {
                     id: "action",
                     onclick: move |_| { CLICKS.fetch_add(1, Ordering::SeqCst); },
@@ -536,7 +589,7 @@ mod tests {
             buttons: MouseEventButtons::from(MouseEventButton::Main),
             mods: Modifiers::empty(),
         };
-        assert!(in_panel(document, id));
+        assert!(in_interactive_ui(document, id));
         document.handle_ui_event(UiEvent::MouseMove(event.clone()));
         document.handle_ui_event(UiEvent::MouseDown(event.clone()));
         document.handle_ui_event(UiEvent::MouseUp(BlitzMouseButtonEvent {

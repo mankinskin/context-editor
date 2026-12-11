@@ -17,7 +17,6 @@
 //! - GPU radix sort (T6c)
 //! - Tiled rasteriser with Cook-Torrance PBR (T6d + T6e)
 
-pub mod force_compute;
 pub mod particle_splat;
 
 use bytemuck::{
