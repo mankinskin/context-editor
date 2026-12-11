@@ -84,16 +84,12 @@ use bytemuck::{
 };
 
 use crate::{
-    debug_overlay::{
-        lod_softness,
-        lod_threshold,
-        ray_march_feature_flags,
-    },
     gpu::{
         svo_transform::SvoTransformBuffer,
         SvoDoubleBuffer,
         SvoPageTableBuffer,
     },
+    VoxelRenderSettings,
 };
 
 mod node;
@@ -265,6 +261,7 @@ pub fn update_ray_march_uniforms(
     windows: Query<&Window>,
     render_queue: Option<Res<RenderQueue>>,
     uniform_buf: Option<Res<SvoRayMarchUniformBuffer>>,
+    settings: Option<Res<VoxelRenderSettings>>,
 ) {
     let Some(render_queue) = render_queue else {
         return;
@@ -276,6 +273,9 @@ pub fn update_ray_march_uniforms(
         return;
     };
     let Ok(window) = windows.single() else { return };
+    let settings = settings
+        .map(|s| *s)
+        .unwrap_or_default();
 
     let view_mat = tf.to_matrix().inverse();
     let proj_mat = proj.get_clip_from_view();
@@ -304,9 +304,9 @@ pub fn update_ray_march_uniforms(
         light_color: [1.0, 0.98, 0.95],
         max_bounces: 2,
         max_shadow_dist: 200.0,
-        feature_flags: ray_march_feature_flags(),
-        lod_threshold: lod_threshold(),
-        lod_softness: lod_softness(),
+        feature_flags: settings.feature_flags(),
+        lod_threshold: settings.lod_threshold,
+        lod_softness: settings.lod_softness,
         _pad3: [0; 4],
     };
 

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/ui-shell",
   "crates/voxel-svo",
+  "crates/voxel-render",
   "kernel",
   "sandbox-app",
 ]

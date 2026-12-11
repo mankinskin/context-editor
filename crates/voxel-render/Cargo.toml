@@ -1,0 +1,19 @@
+[package]
+name = "voxel-render"
+version = "0.1.0"
+edition = "2021"
+description = "GPU SVO double-buffering, paged upload, direct SVO ray-marcher, and hardware depth bridge"
+
+[dependencies]
+voxel-svo = { path = "../voxel-svo", default-features = false }
+wgpu = { version = "27.0.1", default-features = false, features = ["webgpu", "webgl"] }
+bytemuck = { version = "1", features = ["derive"] }
+bevy = { version = "0.18", default-features = false, features = [
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_asset",
+    "bevy_window",
+] }
+
+[dev-dependencies]
+naga = { version = "27", features = ["wgsl-in"] }

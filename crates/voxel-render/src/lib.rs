@@ -1,0 +1,253 @@
+//! `voxel-render` — GPU SVO buffers, paged upload, direct SVO ray-marcher,
+//! and hardware depth bridge for Bevy's `Core3d` render graph.
+//!
+//! Zero Dioxus, UI, or editor-tool dependencies. Render toggles are controlled
+//! via the [`VoxelRenderSettings`] Bevy resource.
+
+pub mod depth_bridge;
+pub mod gpu;
+pub mod runtime_params;
+pub mod svo_ray_march;
+pub mod upload;
+
+use bevy::{
+    core_pipeline::core_3d::graph::{
+        Core3d,
+        Node3d,
+    },
+    prelude::*,
+    render::{
+        extract_resource::ExtractResourcePlugin,
+        render_graph::{
+            RenderGraph,
+            RenderLabel,
+        },
+        Render,
+        RenderApp,
+        RenderSystems,
+    },
+};
+
+use depth_bridge::DepthBridgeNode;
+use svo_ray_march::SvoRayMarchNode;
+
+// ---------------------------------------------------------------------------
+// Render settings resource (decoupled from any UI / debug overlay)
+// ---------------------------------------------------------------------------
+
+/// Runtime rendering settings consumed by the SVO ray-marcher each frame.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct VoxelRenderSettings {
+    /// Smooth-min neighbor blending for SDF seams (bit 0).
+    pub neighbor_blend: bool,
+    /// Cast shadow rays toward the primary light (bit 1).
+    pub shadow_rays: bool,
+    /// Cast reflection rays for metallic surfaces (bit 2).
+    pub reflection_rays: bool,
+    /// Stochastic hierarchical LOD cutoff (bit 3).
+    pub lod_enabled: bool,
+    /// Screen-space pixel size below which LOD stops descending.
+    pub lod_threshold: f32,
+    /// Soft-band half-width in pixels around `lod_threshold`.
+    pub lod_softness: f32,
+}
+
+impl Default for VoxelRenderSettings {
+    fn default() -> Self {
+        Self {
+            neighbor_blend: false,
+            shadow_rays: true,
+            reflection_rays: true,
+            lod_enabled: true,
+            lod_threshold: 16.0,
+            lod_softness: 1.0,
+        }
+    }
+}
+
+impl VoxelRenderSettings {
+    /// Bitmask packed into `RayMarchUniformData::feature_flags`.
+    pub fn feature_flags(&self) -> u32 {
+        let mut flags = 0u32;
+        if self.neighbor_blend {
+            flags |= 0x1;
+        }
+        if self.shadow_rays {
+            flags |= 0x2;
+        }
+        if self.reflection_rays {
+            flags |= 0x4;
+        }
+        if self.lod_enabled {
+            flags |= 0x8;
+        }
+        flags
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Render graph node labels
+// ---------------------------------------------------------------------------
+
+/// Type-safe labels for the core voxel render-graph nodes.
+#[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
+pub enum VoxelRenderLabel {
+    /// Direct SVO ray march — per-pixel colour and NDC depth output.
+    SvoRayMarch,
+    /// Copy NDC depth from storage buffer to hardware Depth32Float attachment.
+    DepthBridge,
+}
+
+// ---------------------------------------------------------------------------
+// Plugin
+// ---------------------------------------------------------------------------
+
+/// Registers SVO GPU upload, ray-march compute + blit, and hardware depth
+/// bridge inside Bevy's `Core3d` sub-graph (`EndMainPass → SvoRayMarch → DepthBridge → Tonemapping`).
+pub struct VoxelRenderPlugin;
+
+impl Plugin for VoxelRenderPlugin {
+    fn build(
+        &self,
+        app: &mut App,
+    ) {
+        app.init_resource::<VoxelRenderSettings>();
+        app.add_plugins(upload::SvoUploadPlugin);
+
+        bevy::asset::embedded_asset!(app, "depth_bridge.wgsl");
+        bevy::asset::embedded_asset!(app, "svo_ray_march.wgsl");
+
+        app.add_systems(
+            PostUpdate,
+            (
+                gpu::svo_transform::init_svo_transform,
+                gpu::svo_transform::update_svo_transform,
+            )
+                .chain(),
+        );
+        app.add_systems(
+            PostUpdate,
+            (
+                svo_ray_march::init_ray_march_buffers,
+                svo_ray_march::init_ray_march_uniforms,
+                svo_ray_march::update_ray_march_uniforms,
+            )
+                .chain(),
+        );
+        app.add_systems(
+            PostUpdate,
+            (
+                depth_bridge::init_svo_depth_texture,
+                depth_bridge::init_depth_bridge_uniforms,
+                depth_bridge::update_depth_bridge_uniforms,
+            )
+                .chain(),
+        );
+
+        app.add_plugins(ExtractResourcePlugin::<gpu::SvoDoubleBuffer>::default())
+            .add_plugins(ExtractResourcePlugin::<gpu::SvoTransformBuffer>::default())
+            .add_plugins(ExtractResourcePlugin::<svo_ray_march::SvoRayMarchBuffers>::default())
+            .add_plugins(ExtractResourcePlugin::<svo_ray_march::SvoRayMarchUniformBuffer>::default())
+            .add_plugins(ExtractResourcePlugin::<depth_bridge::SvoDepthTexture>::default())
+            .add_plugins(ExtractResourcePlugin::<depth_bridge::DepthBridgeUniformBuffer>::default());
+
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+
+        render_app.add_systems(
+            Render,
+            (
+                svo_ray_march::queue_ray_march_pipelines,
+                svo_ray_march::rebuild_ray_march_bind_groups,
+            )
+                .chain()
+                .in_set(RenderSystems::Queue),
+        );
+        render_app.add_systems(
+            Render,
+            (
+                depth_bridge::queue_depth_bridge_pipeline,
+                depth_bridge::rebuild_depth_bridge_bind_group,
+            )
+                .chain()
+                .in_set(RenderSystems::Queue),
+        );
+
+        let svo_ray_march_node =
+            SvoRayMarchNode::from_world(render_app.world_mut());
+
+        let mut graph = render_app.world_mut().resource_mut::<RenderGraph>();
+        let core3d = graph.sub_graph_mut(Core3d);
+
+        core3d.add_node(VoxelRenderLabel::SvoRayMarch, svo_ray_march_node);
+        core3d.add_node(
+            VoxelRenderLabel::DepthBridge,
+            DepthBridgeNode::default(),
+        );
+
+        core3d.add_node_edge(
+            Node3d::EndMainPass,
+            VoxelRenderLabel::SvoRayMarch,
+        );
+        core3d.add_node_edge(
+            VoxelRenderLabel::SvoRayMarch,
+            VoxelRenderLabel::DepthBridge,
+        );
+        core3d.add_node_edge(
+            VoxelRenderLabel::DepthBridge,
+            Node3d::Tonemapping,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Static WGSL validation tests (Layer C)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod shader_validation_tests {
+    use naga::valid::{
+        Capabilities,
+        ValidationFlags,
+        Validator,
+    };
+
+    fn assert_wgsl_valid(
+        name: &str,
+        source: &str,
+    ) {
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("WGSL parse failed for {name}:\n{}", e.emit_to_string(source)));
+        let mut validator =
+            Validator::new(ValidationFlags::all(), Capabilities::all());
+        validator
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("WGSL validation failed for {name}:\n{}", e.emit_to_string(source)));
+    }
+
+    #[test]
+    fn svo_ray_march_wgsl_is_valid() {
+        assert_wgsl_valid(
+            "svo_ray_march.wgsl",
+            include_str!("svo_ray_march.wgsl"),
+        );
+    }
+
+    #[test]
+    fn depth_bridge_wgsl_is_valid() {
+        assert_wgsl_valid("depth_bridge.wgsl", include_str!("depth_bridge.wgsl"));
+    }
+
+    #[test]
+    fn render_settings_feature_flags_match_shader_bits() {
+        let s = super::VoxelRenderSettings {
+            neighbor_blend: true,
+            shadow_rays: false,
+            reflection_rays: true,
+            lod_enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(s.feature_flags(), 0x1 | 0x4 | 0x8);
+    }
+}

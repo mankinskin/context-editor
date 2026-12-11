@@ -73,7 +73,7 @@ use bytemuck::{
     Zeroable,
 };
 
-use crate::render::svo_ray_march::SvoRayMarchBuffers;
+use crate::svo_ray_march::SvoRayMarchBuffers;
 
 // ---------------------------------------------------------------------------
 // DepthBridgeUniforms — tiny uniform containing screen_width
@@ -262,7 +262,7 @@ pub fn queue_depth_bridge_pipeline(
         return;
     }
     let shader = asset_server
-        .load("embedded://context_editor_kernel/render/depth_bridge.wgsl");
+        .load("embedded://voxel_render/depth_bridge.wgsl");
     let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
         label: Some("depth_bridge_pipeline".into()),
         layout: vec![depth_bridge_bind_group_layout()],

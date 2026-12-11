@@ -129,7 +129,7 @@ pub fn queue_ray_march_pipelines(
     existing_blit: Option<Res<SvoRayMarchBlitPipeline>>,
 ) {
     let shader = asset_server
-        .load("embedded://context_editor_kernel/render/svo_ray_march.wgsl");
+        .load("embedded://voxel_render/svo_ray_march.wgsl");
 
     if existing_cmp.is_none() {
         let id =

@@ -31,6 +31,23 @@ impl Plugin for DebugOverlayPlugin {
                 .chain(),
         );
         app.add_systems(Update, (track_camera_state, track_svo_state));
-        app.add_systems(Update, apply_world_preset);
+        app.add_systems(Update, (apply_world_preset, sync_voxel_render_settings));
+    }
+}
+
+fn sync_voxel_render_settings(
+    settings: Option<ResMut<voxel_render::VoxelRenderSettings>>,
+) {
+    let Some(mut settings) = settings else { return };
+    let next = voxel_render::VoxelRenderSettings {
+        neighbor_blend: NEIGHBOR_BLEND_ENABLED.load(Ordering::Relaxed),
+        shadow_rays: SHADOW_RAYS_ENABLED.load(Ordering::Relaxed),
+        reflection_rays: REFLECTION_RAYS_ENABLED.load(Ordering::Relaxed),
+        lod_enabled: LOD_ENABLED.load(Ordering::Relaxed),
+        lod_threshold: lod_threshold(),
+        lod_softness: lod_softness(),
+    };
+    if *settings != next {
+        *settings = next;
     }
 }

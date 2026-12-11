@@ -25,15 +25,13 @@ use bevy::{
 };
 use bytemuck::cast_slice;
 
-use crate::{
-    gpu::{
-        SvoDoubleBuffer,
-        SvoPageTableBuffer,
-    },
-    svo::{
-        paging::PageManager,
-        VoxelWorld,
-    },
+use crate::gpu::{
+    SvoDoubleBuffer,
+    SvoPageTableBuffer,
+};
+use voxel_svo::svo::{
+    paging::PageManager,
+    VoxelWorld,
 };
 
 pub use paging_resource::SvoPageManagerResource;
@@ -181,7 +179,7 @@ pub fn svo_paged_upload_system(
 
     // Step 1: propagate average colors up the tree for LOD rendering.
     if color_propagation_needed {
-        crate::world::svo_lod::propagate_lod_colors(&mut voxel_world);
+        voxel_svo::world::svo_lod::propagate_lod_colors(&mut voxel_world);
         voxel_world.needs_color_propagation = false;
     }
 
@@ -242,7 +240,7 @@ pub fn double_buffer_swap_system(
 
 #[cfg(test)]
 mod tests {
-    use crate::svo::{
+    use voxel_svo::svo::{
         VoxelMaterial,
         VoxelWorld,
     };

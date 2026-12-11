@@ -2022,6 +2022,7 @@ dependencies = [
  "futures-timer",
  "spacetimedb-sdk",
  "ui-shell",
+ "voxel-render",
  "voxel-svo",
  "web-sys",
  "wgpu",
@@ -8645,6 +8646,17 @@ name = "void"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a02e4885ed3bc0f2de90ea6dd45ebcbb66dacffe03547fadbb0eeae2770887d"
+
+[[package]]
+name = "voxel-render"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "naga",
+ "voxel-svo",
+ "wgpu",
+]
 
 [[package]]
 name = "voxel-svo"

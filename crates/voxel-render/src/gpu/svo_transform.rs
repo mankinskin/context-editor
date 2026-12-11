@@ -24,7 +24,7 @@ use bytemuck::{
     Zeroable,
 };
 
-use crate::svo::VoxelWorld;
+use voxel_svo::svo::VoxelWorld;
 
 // ---------------------------------------------------------------------------
 // GPU-side struct (must match `svo_common.wgsl` SvoTransform layout)
@@ -120,7 +120,7 @@ pub fn update_svo_transform(
     voxel_world: Option<Res<VoxelWorld>>,
     transform_buf: Option<Res<SvoTransformBuffer>>,
     render_queue: Option<Res<RenderQueue>>,
-    page_manager: Option<Res<crate::svo::upload::SvoPageManagerResource>>,
+    page_manager: Option<Res<crate::upload::SvoPageManagerResource>>,
 ) {
     let Some(voxel_world) = voxel_world else {
         return;

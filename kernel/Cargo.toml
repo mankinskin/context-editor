@@ -12,6 +12,7 @@ native-ui = ["ui-shell/native-ui"]
 [dependencies]
 ui-shell = { path = "../crates/ui-shell" }
 voxel-svo = { path = "../crates/voxel-svo" }
+voxel-render = { path = "../crates/voxel-render" }
 wgpu = { version = "27.0.1", default-features = false, features = ["webgpu", "webgl"] }
 bevy_rapier3d = { version = "0.33", default-features = false, features = ["dim3"] }
 bytemuck = { version = "1", features = ["derive"] }

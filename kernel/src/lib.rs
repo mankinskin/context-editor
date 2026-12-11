@@ -3,7 +3,6 @@
 // ---------------------------------------------------------------------------
 
 // Core data & rendering
-pub mod gpu;
 pub mod render;
 pub mod splat;
 pub mod svo;
@@ -16,6 +15,8 @@ pub mod ui;
 
 // Re-export extracted crates
 pub use ui_shell;
+pub use voxel_render;
+pub use voxel_render::gpu;
 pub use voxel_svo;
 pub use voxel_svo::{
     physics,
@@ -232,7 +233,6 @@ pub fn build_kernel_app() -> bevy::prelude::App {
     // Kernel plugins
     app.add_plugins(crate::render::ContextEditorRenderPlugin);
     app.add_plugins(crate::physics::PhysicsPlugin);
-    app.add_plugins(crate::svo::upload::SvoUploadPlugin);
     app.add_plugins(crate::editor::core::EditorPlugin);
     app.add_plugins(crate::world_panel::WorldPanelPlugin);
     app.add_plugins(crate::particle_splat::ParticleSplatPlugin);
