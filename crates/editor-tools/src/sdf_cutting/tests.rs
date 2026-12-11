@@ -109,8 +109,8 @@ fn emit_respects_max_cap() {
 
 #[test]
 fn apply_sdf_cut_removes_voxels() {
-    let mut world = crate::svo::VoxelWorld::new(8);
-    let material = crate::svo::VoxelMaterial::new(200, 100, 50, 128);
+    let mut world = voxel_svo::svo::VoxelWorld::new(8);
+    let material = voxel_svo::svo::VoxelMaterial::new(200, 100, 50, 128);
     world.set_voxel(IVec3::ZERO, material);
 
     let req = CutRequest {

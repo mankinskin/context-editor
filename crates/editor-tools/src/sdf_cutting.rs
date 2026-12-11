@@ -279,7 +279,7 @@ pub fn tick_glass_impacts(
 /// of voxels removed and the average material colour of removed voxels (for
 /// particle tinting).
 pub fn apply_sdf_cut(
-    world: &mut crate::svo::VoxelWorld,
+    world: &mut voxel_svo::svo::VoxelWorld,
     request: &CutRequest,
 ) -> (u32, [u8; 4]) {
     let half = request.radius.ceil() as i32 + 1;
@@ -305,7 +305,7 @@ pub fn apply_sdf_cut(
                     if let Some(idx) = world.descend_to(pos) {
                         let packed = world.nodes[idx].color_data;
                         if packed != 0 {
-                            let mat = crate::svo::VoxelMaterial::unpack(packed);
+                            let mat = voxel_svo::svo::VoxelMaterial::unpack(packed);
                             r_sum += mat.r as u64;
                             g_sum += mat.g as u64;
                             b_sum += mat.b as u64;

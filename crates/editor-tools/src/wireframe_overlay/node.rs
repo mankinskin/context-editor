@@ -62,7 +62,7 @@ impl Node for WireframeOverlayNode {
         // not yet available (first frame, or headless mode) to avoid a WebGPU
         // validation error.
         let Some(depth_tex) = world
-            .get_resource::<crate::render::depth_bridge::SvoDepthTexture>()
+            .get_resource::<voxel_render::depth_bridge::SvoDepthTexture>()
         else {
             return Ok(());
         };

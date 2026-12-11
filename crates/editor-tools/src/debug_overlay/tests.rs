@@ -1,5 +1,5 @@
 use super::*;
-use crate::svo::VoxelMaterial;
+use voxel_svo::svo::VoxelMaterial;
 
 #[test]
 fn default_state_values() {
@@ -201,7 +201,7 @@ fn wireframe_data_resource_is_initialized_by_plugin() {
     app.add_plugins(super::DebugOverlayPlugin);
     assert!(
         app.world()
-            .get_resource::<crate::render::wireframe_overlay::WireframeData>()
+            .get_resource::<crate::wireframe_overlay::WireframeData>()
             .is_some(),
         "WireframeData must be initialized by DebugOverlayPlugin so the \
          Wireframe Grid overlay can ever produce a non-zero index_count"

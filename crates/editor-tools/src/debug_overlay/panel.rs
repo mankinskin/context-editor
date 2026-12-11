@@ -2,7 +2,7 @@ use super::*;
 use dioxus::prelude::*;
 use std::time::Duration;
 
-use crate::ui::{
+use ui_shell::{
     GlassPanel,
     TreeSection,
 };
@@ -83,7 +83,7 @@ pub fn DebugPanel() -> Element {
     let dirty = SVO_DIRTY_RANGES.load(Ordering::Relaxed);
     let max_depth = SVO_MAX_DEPTH.load(Ordering::Relaxed);
     let resolution = if max_depth > 0 { 1u64 << max_depth } else { 0 };
-    let capacity = crate::gpu::SVO_CAPACITY_NODES as u64;
+    let capacity = voxel_render::gpu::SVO_CAPACITY_NODES as u64;
 
     let seed_hi = WORLD_SEED_HI.load(Ordering::Relaxed);
     let seed_lo = WORLD_SEED_LO.load(Ordering::Relaxed);

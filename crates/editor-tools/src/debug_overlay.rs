@@ -25,8 +25,8 @@ mod wireframe;
 pub use panel::DebugPanel;
 pub use plugin::DebugOverlayPlugin;
 
-use crate::{
-    character::CharacterController,
+use crate::character::CharacterController;
+use voxel_svo::{
     svo::VoxelWorld,
     world_gen::WorldGenerator,
 };

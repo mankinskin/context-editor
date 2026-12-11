@@ -9,7 +9,7 @@
 
 use bevy::prelude::*;
 
-use crate::svo::{
+use voxel_svo::svo::{
     VoxelMaterial,
     VoxelWorld,
 };

@@ -18,7 +18,7 @@ impl Plugin for DebugOverlayPlugin {
         // takes its `None` branch, and index_count stays 0 forever — the
         // Wireframe Grid overlay never renders regardless of the Enable
         // toggle (W6 defect-evidence, ARTIFACTS.md §5 Priority 2).
-        app.init_resource::<crate::render::wireframe_overlay::WireframeData>();
+        app.init_resource::<crate::wireframe_overlay::WireframeData>();
         app.add_systems(Startup, init_platform_info);
         app.add_systems(
             Update,

@@ -14,12 +14,12 @@ fn octant_child_origin(
 }
 
 fn push_wire_cube(
-    wire_data: &mut crate::render::wireframe_overlay::WireframeData,
+    wire_data: &mut crate::wireframe_overlay::WireframeData,
     center: Vec3,
     extent: f32,
     index: usize,
 ) {
-    use crate::render::wireframe_overlay::WIREFRAME_VERTS_PER_CUBE;
+    use crate::wireframe_overlay::WIREFRAME_VERTS_PER_CUBE;
 
     const CUBE_EDGES: [(u32, u32); 12] = [
         (0, 1),
@@ -214,7 +214,7 @@ pub(super) fn draw_svo_wireframe(
     state: Res<DebugOverlayState>,
     voxel_world: Res<VoxelWorld>,
     mut wire_data: Option<
-        ResMut<crate::render::wireframe_overlay::WireframeData>,
+        ResMut<crate::wireframe_overlay::WireframeData>,
     >,
     camera_q: Query<&Transform, With<Camera3d>>,
 ) {
@@ -231,7 +231,7 @@ pub(super) fn draw_svo_wireframe(
     let root_extent = (1u32 << voxel_world.max_depth) as f32;
 
     const MAX_CUBES: usize =
-        crate::render::wireframe_overlay::MAX_WIREFRAME_CUBES as usize;
+        crate::wireframe_overlay::MAX_WIREFRAME_CUBES as usize;
 
     let cubes = if occ_only {
         let cam_pos = camera_q
@@ -257,7 +257,7 @@ pub(super) fn draw_svo_wireframe(
         return;
     };
 
-    use crate::render::wireframe_overlay::{
+    use crate::wireframe_overlay::{
         WIREFRAME_INDICES_PER_CUBE,
         WIREFRAME_VERTS_PER_CUBE,
     };

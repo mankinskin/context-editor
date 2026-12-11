@@ -10,16 +10,14 @@ use std::collections::{
 
 use bevy::prelude::*;
 
-use crate::{
-    editor::core::{
-        EditorState,
-        HitInfo,
-        VoxelHit,
-    },
-    svo::{
-        VoxelMaterial,
-        VoxelWorld,
-    },
+use crate::core::{
+    EditorState,
+    HitInfo,
+    VoxelHit,
+};
+use voxel_svo::svo::{
+    VoxelMaterial,
+    VoxelWorld,
 };
 
 mod plugin;

@@ -2,11 +2,11 @@
 //!
 //! Extends the core [`EditorState`] with a productive editing workflow.
 
-use crate::{
-    editor::core::{
-        EditorState,
-        VoxelHit,
-    },
+use crate::core::{
+    EditorState,
+    VoxelHit,
+};
+use voxel_svo::{
     svo::{
         VoxelMaterial,
         VoxelWorld,
@@ -317,7 +317,7 @@ fn material_picker_input(
 
 /// Extract materials from a [`ThemePalette`] for the picker.
 pub fn palette_materials(palette: &ThemePalette) -> Vec<VoxelMaterial> {
-    use crate::theme::MaterialRef;
+    use voxel_svo::theme::MaterialRef;
     let refs = [
         MaterialRef::Primary,
         MaterialRef::Secondary,

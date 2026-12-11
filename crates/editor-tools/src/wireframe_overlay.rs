@@ -265,7 +265,7 @@ pub fn queue_wireframe_pipeline(
         return;
     }
     let shader = asset_server
-        .load("embedded://context_editor_kernel/render/wireframe_overlay.wgsl");
+        .load("embedded://editor_tools/wireframe_overlay.wgsl");
     let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
         label: Some("wireframe_overlay_pipeline".into()),
         layout: vec![wireframe_bind_group_layout_desc()],
