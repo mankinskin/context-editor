@@ -42,7 +42,10 @@ struct RayMarchUniforms {
     feature_flags:   u32,      //  4 bytes — bit0=neighbor_blend bit1=shadow bit2=reflect bit3=lod
     lod_threshold:   f32,      //  4 bytes — Phase 4b: pixel screen-size threshold for LOD stop
     lod_softness:    f32,      //  4 bytes — Phase 4b: soft-band half-width around threshold
-    _pad3:           vec4u,    // 16 bytes (explicit alignment to 16-byte boundary)
+    debug_view_mode: u32,      //  4 bytes — 0=Lit, 1=Normals, 2=Depth, 3=Steps, 4=LOD
+    _pad3a:          u32,      //  4 bytes
+    _pad3b:          u32,      //  4 bytes
+    _pad3c:          u32,      //  4 bytes (explicit alignment to 16-byte boundary)
 }                              // Total: 224 bytes
 
 // SVO coordinate transform (matches Rust `SvoTransformData`, Phase 4a: page_depth added)
@@ -530,6 +533,16 @@ struct TraversalResult {
     metallic:    f32,   // metallic flag [0,1] from bit 29
     transparent: bool,  // Phase 2b: refraction flag (always false until atom system adds transparent materials)
     ior:         f32,   // index of refraction (e.g. 1.5 for glass; unused when !transparent)
+    steps:       u32,   // DDA traversal iterations executed
+    hit_depth:   u32,   // octree depth where the primary hit terminated
+}
+
+fn heatmap_color(t_raw: f32) -> vec3f {
+    let t = clamp(t_raw, 0.0, 1.0);
+    if t < 0.5 {
+        return mix(vec3f(0.05, 0.35, 0.9), vec3f(0.15, 0.9, 0.35), t * 2.0);
+    }
+    return mix(vec3f(0.95, 0.85, 0.15), vec3f(0.95, 0.15, 0.1), (t - 0.5) * 2.0);
 }
 
 fn traverse_svo(
@@ -545,7 +558,7 @@ fn traverse_svo(
     let root_enter = max(max(root.t0.x, root.t0.y), root.t0.z);
     let root_exit  = min(min(root.t1.x, root.t1.y), root.t1.z);
     if root_enter >= root_exit || root_exit <= 0.0 {
-        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0);
+        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u);
     }
 
     // 1 stack slot per octree level (depth 0..15) — never overflows.
@@ -568,12 +581,15 @@ fn traverse_svo(
     var best_normal    = vec3f(0.0, 1.0, 0.0);
     var best_roughness = 1.0;
     var best_metallic  = 0.0;
+    var steps: u32     = 0u;
+    var hit_depth: u32 = 0u;
 
     let neighbor_blend = (uniforms.feature_flags & FEAT_NEIGHBOR_BLEND) != 0u;
     let lod_en         = (uniforms.feature_flags & FEAT_LOD) != 0u;
     let mirror_mask    = root.mirror_mask;
 
     while sp > 0u && accum_alpha < OPAQUE_THRESHOLD {
+        steps += 1u;
         let top        = sp - 1u;
         let entry      = stack[top];
         let node_idx   = entry.node_idx;
@@ -667,6 +683,7 @@ fn traverse_svo(
                     best_normal    = normal;
                     best_roughness = unpack_roughness(cd);
                     best_metallic  = unpack_metallic(cd);
+                    hit_depth      = node_depth;
                 }
             }
             continue;
@@ -691,6 +708,7 @@ fn traverse_svo(
                     best_normal    = vec3f(0.0, 1.0, 0.0);
                     best_roughness = 1.0;
                     best_metallic  = 0.0;
+                    hit_depth      = node_depth;
                 }
                 continue;
             }
@@ -750,9 +768,9 @@ fn traverse_svo(
     }
 
     if accum_alpha < 0.001 {
-        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0);
+        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, steps, 0u);
     }
-    return TraversalResult(true, accum_color, accum_alpha, best_t, best_normal, best_roughness, best_metallic, false, 1.0);
+    return TraversalResult(true, accum_color, accum_alpha, best_t, best_normal, best_roughness, best_metallic, false, 1.0, steps, hit_depth);
 }
 
 // ---------------------------------------------------------------------------
@@ -911,12 +929,45 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
 
     let result = traverse_svo(ro_svo, rd_svo, inv_rd, t_scale, fw_coeff, gid.xy);
 
+    // Graphics debugger visualization modes (1=Normals, 2=Depth, 3=Steps, 4=LOD).
+    if uniforms.debug_view_mode == 3u {
+        let col = heatmap_color(f32(result.steps) / 48.0);
+        color_buffer[color_base]      = col.r;
+        color_buffer[color_base + 1u] = col.g;
+        color_buffer[color_base + 2u] = col.b;
+        color_buffer[color_base + 3u] = 1.0;
+        depth_buffer[pixel_idx]       = select(0.0, 1.0, result.hit);
+        return;
+    }
+
     if !result.hit {
         color_buffer[color_base]      = BACKGROUND_R;
         color_buffer[color_base + 1u] = BACKGROUND_G;
         color_buffer[color_base + 2u] = BACKGROUND_B;
         color_buffer[color_base + 3u] = 1.0;
         depth_buffer[pixel_idx]       = 0.0;  // far plane in infinite reverse-Z
+        return;
+    }
+
+    if uniforms.debug_view_mode != 0u {
+        var dbg = vec3f(0.0);
+        if uniforms.debug_view_mode == 1u {
+            dbg = result.normal * 0.5 + vec3f(0.5);
+        } else if uniforms.debug_view_mode == 2u {
+            let world_dist = result.t_hit * svo_tf.world_size;
+            let d = 1.0 - clamp(world_dist / 256.0, 0.0, 1.0);
+            dbg = vec3f(d);
+        } else if uniforms.debug_view_mode == 4u {
+            let ratio = f32(result.hit_depth) / f32(max(svo_tf.max_depth, 1u));
+            dbg = heatmap_color(ratio);
+        }
+        let world_hit_p = ro_world + rd_world * (result.t_hit * svo_tf.world_size);
+        let clip_hit    = uniforms.view_proj * vec4f(world_hit_p, 1.0);
+        color_buffer[color_base]      = dbg.r;
+        color_buffer[color_base + 1u] = dbg.g;
+        color_buffer[color_base + 2u] = dbg.b;
+        color_buffer[color_base + 3u] = 1.0;
+        depth_buffer[pixel_idx]       = clamp(clip_hit.z / clip_hit.w, 0.0, 1.0);
         return;
     }
 

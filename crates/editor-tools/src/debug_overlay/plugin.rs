@@ -46,6 +46,9 @@ fn sync_voxel_render_settings(
         lod_enabled: LOD_ENABLED.load(Ordering::Relaxed),
         lod_threshold: lod_threshold(),
         lod_softness: lod_softness(),
+        debug_view_mode: voxel_render::DebugViewMode::from_u32(
+            DEBUG_VIEW_MODE.load(Ordering::Relaxed),
+        ),
     };
     if *settings != next {
         *settings = next;

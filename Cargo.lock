@@ -6759,11 +6759,14 @@ dependencies = [
  "bevy",
  "bevy_ecs",
  "bevy_rapier3d",
- "context-editor-kernel",
  "dioxus",
+ "editor-tools",
  "getrandom 0.3.4",
  "log",
  "serde",
+ "ui-shell",
+ "voxel-render",
+ "voxel-svo",
  "web-sys",
 ]
 

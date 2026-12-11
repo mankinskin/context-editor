@@ -35,6 +35,43 @@ use svo_ray_march::SvoRayMarchNode;
 // Render settings resource (decoupled from any UI / debug overlay)
 // ---------------------------------------------------------------------------
 
+/// Graphics debugger visualization mode for the SVO ray-marcher.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DebugViewMode {
+    /// Standard PBR lighting + shadows + reflections.
+    #[default]
+    Lit = 0,
+    /// World-space surface normals mapped to `[0, 1]`.
+    Normals = 1,
+    /// Linearized hit depth grayscale.
+    Depth = 2,
+    /// Parametric DDA loop-iteration heatmap (green → yellow → red).
+    TraversalSteps = 3,
+    /// Octree hit-depth / LOD level heatmap (blue = coarse, red = finest).
+    LodLevel = 4,
+}
+
+impl DebugViewMode {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::Normals,
+            2 => Self::Depth,
+            3 => Self::TraversalSteps,
+            4 => Self::LodLevel,
+            _ => Self::Lit,
+        }
+    }
+
+    pub const ALL: [(&'static str, u32); 5] = [
+        ("Lit", 0),
+        ("Normals", 1),
+        ("Depth", 2),
+        ("Steps", 3),
+        ("LOD", 4),
+    ];
+}
+
 /// Runtime rendering settings consumed by the SVO ray-marcher each frame.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct VoxelRenderSettings {
@@ -50,6 +87,8 @@ pub struct VoxelRenderSettings {
     pub lod_threshold: f32,
     /// Soft-band half-width in pixels around `lod_threshold`.
     pub lod_softness: f32,
+    /// Active graphics debugger visualization mode.
+    pub debug_view_mode: DebugViewMode,
 }
 
 impl Default for VoxelRenderSettings {
@@ -61,6 +100,7 @@ impl Default for VoxelRenderSettings {
             lod_enabled: true,
             lod_threshold: 16.0,
             lod_softness: 1.0,
+            debug_view_mode: DebugViewMode::Lit,
         }
     }
 }

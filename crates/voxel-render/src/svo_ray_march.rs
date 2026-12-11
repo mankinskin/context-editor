@@ -136,7 +136,8 @@ pub struct RayMarchUniformData {
     pub feature_flags: u32, //  4 bytes (bit0=neighbor_blend, bit1=shadow, bit2=reflect, bit3=lod)
     pub lod_threshold: f32, //  4 bytes — Phase 4b: screen-px size below which LOD stops
     pub lod_softness: f32, //  4 bytes — Phase 4b: soft-band half-width in pixels
-    pub _pad3: [u32; 4],   // 16 bytes (alignment pad to 16-byte boundary)
+    pub debug_view_mode: u32, // 4 bytes — 0=Lit, 1=Normals, 2=Depth, 3=Steps, 4=LOD
+    pub _pad3: [u32; 3],   // 12 bytes (alignment pad to 16-byte boundary)
 } // total: 224 bytes
 
 const _: () = assert!(
@@ -307,7 +308,8 @@ pub fn update_ray_march_uniforms(
         feature_flags: settings.feature_flags(),
         lod_threshold: settings.lod_threshold,
         lod_softness: settings.lod_softness,
-        _pad3: [0; 4],
+        debug_view_mode: settings.debug_view_mode as u32,
+        _pad3: [0; 3],
     };
 
     render_queue.write_buffer(&uniform_buf.0, 0, bytemuck::bytes_of(&data));

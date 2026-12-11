@@ -112,6 +112,8 @@ pub fn DebugPanel() -> Element {
         use_signal(|| LOD_THRESHOLD_X1000.load(Ordering::Relaxed));
     let mut lod_soft =
         use_signal(|| LOD_SOFTNESS_X1000.load(Ordering::Relaxed));
+    let mut view_mode =
+        use_signal(|| DEBUG_VIEW_MODE.load(Ordering::Relaxed));
 
     rsx! {
         GlassPanel { title: "Debug".to_string(),
@@ -180,6 +182,22 @@ pub fn DebugPanel() -> Element {
                 }
 
                 TreeSection { label: "Rendering".to_string(), default_open: true,
+                    div { class: "flex flex-wrap gap-1 mb-1.5",
+                        for (label, mode_id) in voxel_render::DebugViewMode::ALL {
+                            button {
+                                class: if *view_mode.read() == mode_id {
+                                    "px-1.5 py-0.5 rounded bg-cyan-500/30 border border-cyan-400/60 text-white text-[10px]"
+                                } else {
+                                    "px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-white/60 hover:text-white text-[10px]"
+                                },
+                                onclick: move |_| {
+                                    view_mode.set(mode_id);
+                                    DEBUG_VIEW_MODE.store(mode_id, Ordering::Relaxed);
+                                },
+                                "{label}"
+                            }
+                        }
+                    }
                     TreeSection { label: "Ray March".to_string(), default_open: true,
                         label { class: "flex items-center gap-2 cursor-pointer text-white/70 hover:text-white",
                             input {

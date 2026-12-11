@@ -89,6 +89,8 @@ static LOD_ENABLED: AtomicBool = AtomicBool::new(true);
 static LOD_THRESHOLD_X1000: AtomicU32 = AtomicU32::new(16_000);
 /// LOD soft-band half-width in pixels ×1000 (default 1 000 = 1.0 px).
 static LOD_SOFTNESS_X1000: AtomicU32 = AtomicU32::new(1_000);
+/// Active graphics debugger visualization mode (0=Lit, 1=Normals, 2=Depth, 3=Steps, 4=LOD).
+static DEBUG_VIEW_MODE: AtomicU32 = AtomicU32::new(0);
 
 /// Returns the Phase 2a–4b feature flag bitmask for use in `RayMarchUniforms`.
 ///

@@ -1,11 +1,11 @@
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
-use context_editor_kernel::{
-    character::{
-        CharacterController,
-        CharacterPlugin,
-    },
+use editor_tools::character::{
+    CharacterController,
+    CharacterPlugin,
+};
+use voxel_svo::{
     svo::{
         VoxelMaterial,
         VoxelWorld,
@@ -431,10 +431,7 @@ pub fn paint_default_scene(world: &mut bevy::prelude::World) {
     paint_showcase_voxels(voxel_world, cx, cz, fy);
     paint_palette_demo(voxel_world, &palette);
 
-    // Rebuild the ref map so theme changes can re-pack palette voxels.
-    // Drop the VoxelWorld borrow first so world is available again.
     let new_ref_map = MaterialRefMap::build_from_world(voxel_world, &palette);
-    drop(voxel_world);
     *world.resource_mut::<MaterialRefMap>() = new_ref_map;
 }
 

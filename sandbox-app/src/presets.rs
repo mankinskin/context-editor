@@ -11,7 +11,7 @@
 //! coordinates so the player spawns in a sensible location.
 
 use bevy::prelude::*;
-use context_editor_kernel::svo::{
+use voxel_svo::svo::{
     VoxelMaterial,
     VoxelWorld,
 };
