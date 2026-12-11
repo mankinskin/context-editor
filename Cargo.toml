@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+  "kernel",
+  "sandbox-app",
+]
+
+[profile.dev]
+debug = true
+opt-level = 0
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = 2
