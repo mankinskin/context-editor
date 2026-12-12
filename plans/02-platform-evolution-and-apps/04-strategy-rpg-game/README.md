@@ -20,4 +20,4 @@ A real-time Strategy RPG with physical projectile ballistics, local-stock & flow
 
 Keep **M3–M8** at roadmap altitude until earlier slices are proven. Right before starting Phase 4 implementation, deepen **M0** (Voxel RT Foundation & Mode Switch) and **M1** (Personal Roguelike Shooter Slice) into concrete task files with Bevy systems, view-shadow shader contracts, and L1–L4 verification gates.
 
-See also: [Phase 1B Deferred Scope](../01-shared-kernel-and-platform/05-phase-1b-deferred-scope.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).
+See also: [Phase 1A.5 Kernel Input & In-Game HUD](../01-shared-kernel-and-platform/phase-1a5/README.md) (`StrategyRpgAction` + `CaptureChain` `[UI_WIDGET, MINIMAP, BLUEPRINT_PLACE, RTS_BOX_SELECT, WORLD_INTERACT, CAMERA_RIG]` + `HudOverlayLayout`) · [Phase 1B Deferred Scope](../01-shared-kernel-and-platform/05-phase-1b-deferred-scope.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).

@@ -21,7 +21,7 @@ Before starting Phase 3 implementation, split [02-commands-and-log-replay.md](./
 - **Phase 3A:** 3D Containment Layout + in-process `context-stack` strict command execution (`read`, `search`, `insert`, `split`).
 - **Phase 3B:** `graph-replay/v1` upstream tracing bridge (aligned with `context-engine` tickets `61f78a57` and `1dffcf23`), `TimelineScrubber` playback, and visual workspace diffing (`19990e37`).
 
-See also: [Phase 1B Deferred Scope](../01-shared-kernel-and-platform/05-phase-1b-deferred-scope.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).
+See also: [Phase 1A.5 Kernel Input & UI Scenes](../01-shared-kernel-and-platform/phase-1a5/README.md) (`GraphEditorAction` + `CaptureChain` `[UI_WIDGET, GRAPH_NODE_DRAG, GRAPH_LASSO, CAMERA_RIG]`) · [Phase 1B Deferred Scope](../01-shared-kernel-and-platform/05-phase-1b-deferred-scope.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).
 
 ---
 

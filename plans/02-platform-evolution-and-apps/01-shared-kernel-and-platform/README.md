@@ -19,7 +19,7 @@ All three target applications — **Level & Asset Editor and Debugger**, **Conte
 | Document | Focus |
 |---|---|
 | [04-phase-1a-task-breakdown.md](./04-phase-1a-task-breakdown.md) | **Completed (`4a30b5f`):** Core `1A.1` (`ui-shell` widgets), `1A.2` (camera rig + resize), `1A.3` (`diagram-render`), and `1A.4` (`kernel-introspect`) |
-| [06-phase-1a5-schema-introspection-and-keymaps.md](./06-phase-1a5-schema-introspection-and-keymaps.md) | **Next Stage:** Exhaustive `#[derive(Inspectable)]` macro with mandatory tooltips, layered keymaps with `const fn` compile-time collision checking, `EDIT` vs `PLAY` mouse separation, and deduplicated `level-editor` panels |
+| [06-phase-1a5-schema-introspection-and-keymaps.md](./06-phase-1a5-schema-introspection-and-keymaps.md) | **Next Stage:** Exhaustive `#[derive(Inspectable)]` with compile-time `UiSceneSpec::validate()` + `FieldToken` ownership, dedicated `crates/kernel-input/` layered keymaps with `const fn` collision checking, in-game `HudOverlayLayout` + tooltips, and deduplicated `level-editor` panels |
 | [05-phase-1b-deferred-scope.md](./05-phase-1b-deferred-scope.md) | **Deferred Just-in-Time (for Phases 3 & 4):** `TimelineScrubber`, `ProjectedOverlayLayer`, `kernel-replay`, instanced 3D diagram hulls, dense leaf bricks / `BrickPool`, and SVDAG bridge |
 
 See also: [Verification Strategy](../VERIFICATION-STRATEGY.md).
@@ -30,7 +30,8 @@ See also: [Verification Strategy](../VERIFICATION-STRATEGY.md).
 
 | Shared Capability | Level & Asset Editor | Context Graph Viewer | Strategy RPG Game | Owning Crate |
 |---|---|---|---|---|
-| Functional 2D UI kit (panels, trees, sliders, tables, timeline, command palette) | Inspector, scene tree, toolbars, debug HUD | Query bar, node inspector, playback scrubber | Tactical HUD, economy charts, production queues, character sheet | `crates/ui-shell` |
+| Functional 2D UI kit (workbench docks, in-game HUD scenes, single-owner parameter controls, command palette) | Inspector, scene tree, toolbars, `PLAY` HUD | Query bar, node inspector, playback scrubber | Tactical HUD, hotbars, economy charts, production queues, character sheet | `crates/ui-shell` |
+| Layered input & keymap profiles (compile-time collision-checked) | `EDIT` Free-Fly/Orbit/Ortho vs `PLAY` FPS profiles | Graph navigation, strict command & replay shortcuts | FPS shooter, top-down stealth, RTS command queuing & hotkeys | `crates/kernel-input` |
 | Multi-mode camera rig (FPS, Orbit, Ortho, Strategic Zoom) | Free-fly, FPS, Orbit, Ortho | Orbit, Focus-on-Node, 2D/3D Ortho | FPS / Top-Down View-Shadow / RTS Strategic Zoom | `crates/editor-tools` (or extracted `crates/camera-rig`) |
 | Voxel SVO / SVDAG storage & ray-marching | Scene & asset editing, LOD/heatmap debugging | Future 3D SVDAG induction & volumetric cluster view | Destructible voxel terrain, planetary LOD, buildings | `crates/voxel-svo` + `crates/voxel-render` |
 | 3D Diagram / Line / Overlay primitives (depth-tested & screen-space) | Wireframes, gizmos, light/collider bounds | DAG edges, containment boxes, traversal paths, 3D labels | Ballistic arcs, supply-chain flow lines, command queues, view-shadow | `crates/voxel-render` / new `crates/diagram-render` |

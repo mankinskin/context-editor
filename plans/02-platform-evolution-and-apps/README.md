@@ -59,9 +59,9 @@ Level & Asset Editor           Context Graph Viewer           Strategy RPG Game
 1. ~~**Execute Phase 0 cleanup & `.workflow-tools` migration**~~ — **Completed (`e722e95`)** ([00-inventory-and-migration/README.md](./00-inventory-and-migration/README.md)).
 2. ~~**Execute Phase 1A (`1A.1`–`1A.4`) core kernel & initial `apps/level-editor` integration**~~ — **Completed (`4a30b5f`)** ([04-phase-1a-task-breakdown.md](./01-shared-kernel-and-platform/04-phase-1a-task-breakdown.md)).
 3. **Execute Phase 1A.5 (Next Stage)** ([06-phase-1a5-schema-introspection-and-keymaps.md](./01-shared-kernel-and-platform/06-phase-1a5-schema-introspection-and-keymaps.md)):
-   - Add `#[derive(Inspectable)]` / `#[derive(InspectEnum)]` with mandatory doc-comment tooltips and exhaustive `PropertyGrid` rendering.
-   - Add layered keymaps with `const fn` compile-time collision checking (fixing the `E` conflict and separating `EDIT` vs `PLAY` mouse controls so gizmos/selection own `LMB` in `EDIT` mode).
-   - Add cross-platform tooltips + `DockLayout` Hint Bar and deduplicate the Left (`Scene & World`) vs. Right (`Inspector`) panels in `apps/level-editor`.
+   - Add `#[derive(Inspectable)]` / `#[derive(InspectEnum)]` with mandatory doc-comment tooltips and compile-time `UiSceneSpec::validate()` + `FieldToken` single-owner parameter placement (zero runtime lease panics).
+   - Add dedicated **`crates/kernel-input/`** layered keymaps with `const fn` compile-time collision checking (fixing the `E` conflict and separating `EDIT` vs `PLAY` mouse controls so gizmos/selection own `LMB` in `EDIT` mode).
+   - Add cross-platform tooltips, `DockLayout` Hint Bar, and in-game **`HudOverlayLayout`** scene shell, then deduplicate `apps/level-editor` into `EDIT` (`DockLayout`) and `PLAY` (`HudOverlayLayout`) scenes.
 4. **Execute Phase 2 Tasks `2.4`–`2.8`** ([03-execution-tasks-and-blueprint-spec.md](./02-level-asset-editor-debugger/03-execution-tasks-and-blueprint-spec.md)): unified voxel/entity selection, interactive X-ray transform gizmo, dynamic Rapier voxel collision, `.svo` blueprints, and visual baseline scenarios.
 5. **Deepen Phase 1B + Phase 3 (3A/3B) and Phase 4 (M0/M1) just-in-time** once Phase 2 is signed off.
 
