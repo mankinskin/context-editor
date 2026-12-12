@@ -14,7 +14,9 @@
 
 use bevy::prelude::*;
 
+mod dag;
 mod interior;
+mod io;
 #[cfg(test)]
 mod tests;
 mod traversal;
@@ -22,6 +24,11 @@ mod types;
 
 pub mod paging;
 
+pub use dag::{
+    CompressedSvo,
+    CompressionStats,
+};
+pub use io::SvoIoError;
 pub use types::{
     OctreeNode,
     VoxelMaterial,
@@ -35,7 +42,7 @@ pub use types::{
 ///
 /// All mutation goes through the manipulation API, which marks dirty byte
 /// ranges for the GPU upload system (T7b).
-#[derive(Resource)]
+#[derive(Resource, Debug)]
 pub struct VoxelWorld {
     /// Flat array of all octree nodes.
     pub nodes: Vec<OctreeNode>,
@@ -72,6 +79,17 @@ impl VoxelWorld {
     // -----------------------------------------------------------------------
     // Manipulation API
     // -----------------------------------------------------------------------
+
+    /// Look up the voxel material at integer coordinates `pos`, if occupied.
+    pub fn get_voxel(&self, pos: IVec3) -> Option<VoxelMaterial> {
+        let idx = self.descend_to(pos)?;
+        let cd = self.nodes[idx].color_data;
+        if cd != 0 {
+            Some(VoxelMaterial::unpack(cd))
+        } else {
+            None
+        }
+    }
 
     /// Set the voxel at `pos` to `material`.
     ///

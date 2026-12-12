@@ -101,11 +101,12 @@ const BACKGROUND_R: f32 = 0.12;
 const BACKGROUND_G: f32 = 0.14;
 const BACKGROUND_B: f32 = 0.18;
 
-// Phase 2a/2b feature flag bit positions (must match Rust `ray_march_feature_flags()`).
-const FEAT_NEIGHBOR_BLEND: u32 = 1u;  // Phase 2a: smooth-min seam blending
-const FEAT_SHADOW_RAYS:    u32 = 2u;  // Phase 2b: shadow ray per primary hit
-const FEAT_REFLECTION:     u32 = 4u;  // Phase 2b: reflection for metallic surfaces
-const FEAT_LOD:            u32 = 8u;  // Phase 4b: stochastic LOD cutoff
+// Phase 2a/2b/4 feature flag bit positions (must match `VoxelRenderSettings::feature_flags()`).
+const FEAT_NEIGHBOR_BLEND: u32 = 1u;   // Phase 2a: smooth-min seam blending
+const FEAT_SHADOW_RAYS:    u32 = 2u;   // Phase 2b: shadow ray per primary hit
+const FEAT_REFLECTION:     u32 = 4u;   // Phase 2b: reflection for metallic surfaces
+const FEAT_LOD:            u32 = 8u;   // Phase 4b: stochastic LOD cutoff
+const FEAT_COMPACT_SVO:    u32 = 16u;  // Phase 4.3b: popcount-packed Block-DAG indexing
 
 // ---------------------------------------------------------------------------
 // PBR material helpers (Phase 3a — Cook-Torrance/GGX)
@@ -223,11 +224,18 @@ fn sd_torus(p: vec3f, major_r: f32, minor_r: f32) -> f32 {
     return length(q) - minor_r;
 }
 
+// Rounded-box SDF meshlet (bevelled cube with corner radius r).
+fn sd_round_box(p: vec3f, b: vec3f, r: f32) -> f32 {
+    let q = abs(p) - b + vec3f(r);
+    return length(max(q, vec3f(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+}
+
 // Dispatch SDF evaluation by sdf_type embedded in color_data.
-// sdf_type: 0=box, 1=sphere, 2=svo-sampled(placeholder→box), 3=torus
+// sdf_type: 0=box, 1=sphere, 2=rounded-box meshlet, 3=torus
 fn eval_voxel_sdf(p_local: vec3f, half: f32, sdf_type: u32) -> f32 {
     switch sdf_type {
         case 1u: { return sd_sphere(p_local, half); }
+        case 2u: { return sd_round_box(p_local, vec3f(half), half * 0.25); }
         case 3u: { return sd_torus(p_local, half * 0.7, half * 0.3); }
         default: { return sd_box(p_local, vec3f(half)); }
     }
@@ -241,6 +249,15 @@ fn eval_voxel_normal(p_local: vec3f, half: f32, sdf_type: u32) -> vec3f {
         let len = length(p_local);
         if len < 1e-6 { return vec3f(0.0, 1.0, 0.0); }
         return p_local / len;
+    }
+    if sdf_type == 2u {
+        // Rounded-box analytical gradient via central difference on smooth bevel.
+        let r = half * 0.25;
+        let q = abs(p_local) - vec3f(half - r);
+        let outside = max(q, vec3f(0.0));
+        if dot(outside, outside) > 1e-10 {
+            return normalize(outside * sign(p_local));
+        }
     }
     if sdf_type == 3u {
         // Torus in xy plane: analytical gradient (matches sd_torus above).
@@ -308,6 +325,15 @@ fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
 // avoid per-pixel cost when blending is disabled.
 // ---------------------------------------------------------------------------
 
+// Resolve child index for either 8-slot mutable SVO or popcount-packed Block-DAG.
+fn svo_child_index(fc: u32, cmask: u32, real_ci: u32) -> u32 {
+    if (uniforms.feature_flags & FEAT_COMPACT_SVO) != 0u {
+        let rank = countOneBits(cmask & ((1u << real_ci) - 1u));
+        return fc + rank;
+    }
+    return fc + real_ci;
+}
+
 fn svo_lookup(pos: vec3f) -> u32 {
     if any(pos < vec3f(0.0)) || any(pos >= vec3f(1.0)) { return 0u; }
     var node_idx: u32 = 0u;
@@ -329,7 +355,7 @@ fn svo_lookup(pos: vec3f) -> u32 {
         if (cmask & (1u << ci)) == 0u { return 0u; }
         aabb_min  += vec3f(select(0.0, half, bx), select(0.0, half, by), select(0.0, half, bz));
         aabb_size  = half;
-        node_idx   = svo_first_child(cp) + ci;
+        node_idx   = svo_child_index(svo_first_child(cp), cmask, ci);
     }
     return octree[node_idx].y;
 }
@@ -734,7 +760,7 @@ fn traverse_svo(
                         let c_min = n_min + vec3f(ox, oy, oz) * child_size;
                         let ctm   = (ct0 + ct1) * 0.5;
                         stack[sp] = StackEntry(
-                            fc + real_ci,
+                            svo_child_index(fc, cmask, real_ci),
                             node_depth + 1u,
                             c_min,
                             child_size,
@@ -784,6 +810,7 @@ fn svo_trace_occlusion(
         return false;
     }
 
+    let shadow_lod_en = (uniforms.feature_flags & FEAT_LOD) != 0u;
     var stack: array<StackEntry, 16>;
     let root_tm = (root.t0 + root.t1) * 0.5;
     stack[0] = StackEntry(
@@ -822,8 +849,15 @@ fn svo_trace_occlusion(
             continue;
         }
 
+        // Cone-widened shadow LOD: distant internal nodes smaller than the
+        // shadow cone footprint occlude immediately without descending to leaves.
+        if shadow_lod_en && cd != 0u && entry.aabb_size * svo_tf.world_size < t_enter * 0.025 {
+            return true;
+        }
+
         let tm        = (t0 + t1) * 0.5;
         let fc        = svo_first_child(cp);
+        let c_size    = entry.aabb_size * 0.5;
         var oct       = entry.next_oct;
         var descended = false;
 
@@ -848,10 +882,10 @@ fn svo_trace_occlusion(
                     if sp < MAX_STACK_DEPTH {
                         let ctm = (ct0 + ct1) * 0.5;
                         stack[sp] = StackEntry(
-                            fc + real_ci,
+                            svo_child_index(fc, cmask, real_ci),
                             0u,
                             vec3f(0.0),
-                            0.0,
+                            c_size,
                             ct0,
                             ct1,
                             dda_first_octant(ct0, ctm),
@@ -1051,7 +1085,8 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             if abs(refl_inv.y) > 1e15 { refl_inv.y = 1e15 * sign(refl_inv.y + 1e-30); }
             if abs(refl_inv.z) > 1e15 { refl_inv.z = 1e15 * sign(refl_inv.z + 1e-30); }
 
-            let next = traverse_svo(refl_orig, refl_rd, refl_inv, t_scale, fw_coeff, gid.xy);
+            // Cone-widened secondary reflection ray (2.5x coarser LOD footprint).
+            let next = traverse_svo(refl_orig, refl_rd, refl_inv, t_scale, fw_coeff * 2.5, gid.xy);
             if !next.hit {
                 final_color += throughput
                              * vec3f(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B);

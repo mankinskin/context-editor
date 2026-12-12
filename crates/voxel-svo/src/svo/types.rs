@@ -61,7 +61,7 @@ impl OctreeNode {
 ///   Bit  29:    Metallic  (1 bit, 0 = dielectric, 1 = metallic)
 ///   Bits 30–31: SDF type  (0=box, 1=sphere, 2=svo-sampled, 3=torus/procedural)
 /// ```
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VoxelMaterial {
     pub r: u8,
     pub g: u8,

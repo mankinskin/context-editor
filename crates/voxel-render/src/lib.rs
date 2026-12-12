@@ -89,6 +89,10 @@ pub struct VoxelRenderSettings {
     pub lod_softness: f32,
     /// Active graphics debugger visualization mode.
     pub debug_view_mode: DebugViewMode,
+    /// When `true`, the GPU octree buffer uses popcount-packed Block-DAG indexing
+    /// (`first_child + countOneBits(mask & ((1 << ci) - 1))`) instead of 8-slot
+    /// direct indexing (`first_child + ci`).
+    pub compact_dag: bool,
 }
 
 impl Default for VoxelRenderSettings {
@@ -101,6 +105,7 @@ impl Default for VoxelRenderSettings {
             lod_threshold: 16.0,
             lod_softness: 1.0,
             debug_view_mode: DebugViewMode::Lit,
+            compact_dag: false,
         }
     }
 }
@@ -120,6 +125,9 @@ impl VoxelRenderSettings {
         }
         if self.lod_enabled {
             flags |= 0x8;
+        }
+        if self.compact_dag {
+            flags |= 0x10;
         }
         flags
     }
