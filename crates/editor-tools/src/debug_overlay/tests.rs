@@ -10,18 +10,18 @@ fn default_state_values() {
 }
 
 #[test]
-fn shared_enabled_roundtrip() {
-    WIREFRAME_ENABLED.store(true, Ordering::Relaxed);
-    assert!(WIREFRAME_ENABLED.load(Ordering::Relaxed));
-    WIREFRAME_ENABLED.store(false, Ordering::Relaxed);
-    assert!(!WIREFRAME_ENABLED.load(Ordering::Relaxed));
-}
+fn debug_command_roundtrip_via_bridge() {
+    let mut state = DebugOverlayState::default();
+    state.apply_command(DebugCommand::SetWireframeEnabled(true));
+    state.apply_command(DebugCommand::SetWireframeDepth(7));
+    state.apply_command(DebugCommand::SetDebugViewMode(3));
+    state.apply_command(DebugCommand::SetFreeFly(true));
 
-#[test]
-fn shared_depth_roundtrip() {
-    WIREFRAME_DEPTH.store(7, Ordering::Relaxed);
-    assert_eq!(WIREFRAME_DEPTH.load(Ordering::Relaxed), 7);
-    WIREFRAME_DEPTH.store(4, Ordering::Relaxed);
+    let snap = state.snapshot();
+    assert!(snap.wireframe_enabled);
+    assert_eq!(snap.wireframe_depth, 7);
+    assert_eq!(snap.debug_view_mode, 3);
+    assert!(snap.free_fly);
 }
 
 #[test]

@@ -9,6 +9,6 @@ default = ["rapier"]
 rapier = ["dep:bevy_rapier3d"]
 
 [dependencies]
-bevy = { version = "0.18", default-features = false }
+bevy = { version = "0.18", default-features = false, features = ["bevy_color", "bevy_camera"] }
 bevy_rapier3d = { version = "0.33", default-features = false, features = ["dim3"], optional = true }
 bytemuck = { version = "1", features = ["derive"] }

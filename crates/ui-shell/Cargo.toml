@@ -45,3 +45,10 @@ keyboard-types = { version = "0.7", optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 dioxus = { version = "0.7", features = ["web"] }
 web-sys = { version = "0.3.92", features = ["Window", "Document", "Element", "HtmlElement"] }
+
+[dev-dependencies]
+bevy = { version = "0.18", default-features = false, features = ["bevy_pbr"] }
+
+[[example]]
+name = "minimal_cube"
+required-features = ["native-ui"]

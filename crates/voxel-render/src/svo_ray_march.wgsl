@@ -74,32 +74,21 @@ struct SvoTransform {
 @group(0) @binding(0) var<storage, read>       octree:       array<vec2u>;
 @group(0) @binding(1) var<uniform>             uniforms:     RayMarchUniforms;
 @group(0) @binding(2) var<uniform>             svo_tf:       SvoTransform;
-// depth_buffer: one f32 per pixel — world-space ray parameter t at first hit
-@group(0) @binding(3) var<storage, read_write> depth_buffer: array<f32>;
-// color_buffer: four f32 per pixel (RGBA), linearised as pixel_idx * 4 + ch
-@group(0) @binding(4) var<storage, read_write> color_buffer: array<f32>;
+// depth_buffer: one f32 per pixel — NDC depth at first hit
+@group(0) @binding(3) var<storage, read_write> depth_buffer:  array<f32>;
+// color_texture: rgba16float 2D storage texture written directly by compute
+@group(0) @binding(4) var                      color_texture: texture_storage_2d<rgba16float, write>;
 // page_table: virtual page_id → physical base node index; 0xFFFFFFFF = not resident
-@group(0) @binding(5) var<storage, read>       page_table:   array<u32>;
+@group(0) @binding(5) var<storage, read>       page_table:    array<u32>;
 
 // ---------------------------------------------------------------------------
-// Blit bindings (group 0, separate pipeline — compiled from same file)
+// Blit bindings (group 1, separate pipeline — compiled from same file)
 //
-// The blit render pass reads from the compute shader's color_buffer and
-// writes each pixel to the view target (swapchain surface).
+// The blit render pass reads from the compute shader's color_texture via
+// textureLoad and writes each pixel to the MSAA ViewTarget.
 // ---------------------------------------------------------------------------
 
-// These declarations live here so both entry points are in one shader module.
-// The blit pipeline uses a different bind group layout than the compute pipeline
-// so binding indices re-start from 0 for the blit.
-//
-// @group(1) @binding(0) var<storage, read> blit_color_buffer: array<f32>;
-// @group(1) @binding(1) var<uniform>       blit_uniforms: RayMarchUniforms;
-//
-// (declared below as blit_color_buf / blit_uniforms — separate group(1) so
-//  the compute group(0) declarations above do not conflict)
-
-@group(1) @binding(0) var<storage, read> blit_color_buf:  array<f32>;
-@group(1) @binding(1) var<uniform>       blit_uniforms:   RayMarchUniforms;
+@group(1) @binding(0) var blit_color_tex: texture_2d<f32>;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -894,8 +883,8 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    let pixel_idx  = gid.y * res_u.x + gid.x;
-    let color_base = pixel_idx * 4u;
+    let pixel_idx   = gid.y * res_u.x + gid.x;
+    let pixel_coord = vec2i(gid.xy);
 
     // Reconstruct world-space ray from NDC.
     // NDC: x in [-1,1] left-to-right, y in [-1,1] bottom-to-top (flip screen y).
@@ -932,20 +921,14 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
     // Graphics debugger visualization modes (1=Normals, 2=Depth, 3=Steps, 4=LOD).
     if uniforms.debug_view_mode == 3u {
         let col = heatmap_color(f32(result.steps) / 48.0);
-        color_buffer[color_base]      = col.r;
-        color_buffer[color_base + 1u] = col.g;
-        color_buffer[color_base + 2u] = col.b;
-        color_buffer[color_base + 3u] = 1.0;
-        depth_buffer[pixel_idx]       = select(0.0, 1.0, result.hit);
+        textureStore(color_texture, pixel_coord, vec4f(col, 1.0));
+        depth_buffer[pixel_idx] = select(0.0, 1.0, result.hit);
         return;
     }
 
     if !result.hit {
-        color_buffer[color_base]      = BACKGROUND_R;
-        color_buffer[color_base + 1u] = BACKGROUND_G;
-        color_buffer[color_base + 2u] = BACKGROUND_B;
-        color_buffer[color_base + 3u] = 1.0;
-        depth_buffer[pixel_idx]       = 0.0;  // far plane in infinite reverse-Z
+        textureStore(color_texture, pixel_coord, vec4f(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B, 1.0));
+        depth_buffer[pixel_idx] = 0.0;  // far plane in infinite reverse-Z
         return;
     }
 
@@ -963,11 +946,8 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
         }
         let world_hit_p = ro_world + rd_world * (result.t_hit * svo_tf.world_size);
         let clip_hit    = uniforms.view_proj * vec4f(world_hit_p, 1.0);
-        color_buffer[color_base]      = dbg.r;
-        color_buffer[color_base + 1u] = dbg.g;
-        color_buffer[color_base + 2u] = dbg.b;
-        color_buffer[color_base + 3u] = 1.0;
-        depth_buffer[pixel_idx]       = clamp(clip_hit.z / clip_hit.w, 0.0, 1.0);
+        textureStore(color_texture, pixel_coord, vec4f(dbg, 1.0));
+        depth_buffer[pixel_idx] = clamp(clip_hit.z / clip_hit.w, 0.0, 1.0);
         return;
     }
 
@@ -1118,10 +1098,7 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 
-    color_buffer[color_base]      = final_color.r;
-    color_buffer[color_base + 1u] = final_color.g;
-    color_buffer[color_base + 2u] = final_color.b;
-    color_buffer[color_base + 3u] = 1.0;
+    textureStore(color_texture, pixel_coord, vec4f(final_color, 1.0));
 
     // Phase 3a: Write NDC depth for the hardware depth bridge.
     // `first_t` is SVO-normalised; multiply by world_size to get the
@@ -1154,18 +1131,10 @@ fn blit_vs(@builtin(vertex_index) vid: u32) -> BlitVertexOut {
 }
 
 // ---------------------------------------------------------------------------
-// Blit fragment shader — copy color_buffer pixel to view target
+// Blit fragment shader — copy color_texture pixel to view target
 // ---------------------------------------------------------------------------
 
 @fragment
 fn blit_fs(@builtin(position) frag_pos: vec4f) -> @location(0) vec4f {
-    let px   = u32(frag_pos.x);
-    let py   = u32(frag_pos.y);
-    let w    = blit_uniforms.screen_width;
-    let base = (py * w + px) * 4u;
-    let r    = blit_color_buf[base];
-    let g    = blit_color_buf[base + 1u];
-    let b    = blit_color_buf[base + 2u];
-    let a    = blit_color_buf[base + 3u];
-    return vec4f(r, g, b, a);
+    return textureLoad(blit_color_tex, vec2i(frag_pos.xy), 0);
 }

@@ -45,6 +45,7 @@ use bevy::{
             BindGroupEntry,
             BindGroupLayoutDescriptor,
             BindGroupLayoutEntry,
+            BindingResource,
             BindingType,
             BlendComponent,
             BlendFactor,
@@ -60,6 +61,7 @@ use bevy::{
             ColorWrites,
             ComputePassDescriptor,
             ComputePipelineDescriptor,
+            Extent3d,
             FragmentState,
             MultisampleState,
             PipelineCache,
@@ -67,7 +69,16 @@ use bevy::{
             RenderPassDescriptor,
             RenderPipelineDescriptor,
             ShaderStages,
+            StorageTextureAccess,
+            Texture,
+            TextureDescriptor,
+            TextureDimension,
             TextureFormat,
+            TextureSampleType,
+            TextureUsages,
+            TextureView,
+            TextureViewDescriptor,
+            TextureViewDimension,
             VertexState,
         },
         renderer::{
@@ -149,15 +160,17 @@ const _: () = assert!(
 // Per-frame output buffers (colour + depth)
 // ---------------------------------------------------------------------------
 
-/// GPU storage buffers written by the ray march compute shader each frame.
+/// GPU outputs written by the ray march compute shader each frame.
 ///
-/// * `color`: 4 × f32 per pixel (RGBA, linear [0,1]) — pixel_idx*4 + channel
-/// * `depth`: 1 × f32 per pixel — world-space ray parameter `t` at first hit
+/// * `color_texture` / `color_view`: `rgba16float` 2D storage texture written
+///   directly via `textureStore` and sampled via `textureLoad` in the blit pass.
+/// * `depth`: 1 × f32 per pixel — NDC depth for `DepthBridgeNode`.
 ///
 /// Resized whenever the window dimensions change.
 #[derive(Resource, Clone)]
 pub struct SvoRayMarchBuffers {
-    pub color: Buffer,
+    pub color_texture: Texture,
+    pub color_view: TextureView,
     pub depth: Buffer,
     pub width: u32,
     pub height: u32,
@@ -176,23 +189,37 @@ impl SvoRayMarchBuffers {
         width: u32,
         height: u32,
     ) -> Self {
-        let pixels = (width.max(1) as u64) * (height.max(1) as u64);
-        let rw = BufferUsages::STORAGE | BufferUsages::COPY_DST;
+        let w = width.max(1);
+        let h = height.max(1);
+        let pixels = (w as u64) * (h as u64);
+        let color_texture = device.create_texture(&TextureDescriptor {
+            label: Some("svo_ray_march_color_tex"),
+            size: Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::STORAGE_BINDING
+                | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let color_view =
+            color_texture.create_view(&TextureViewDescriptor::default());
         Self {
-            color: device.create_buffer(&BufferDescriptor {
-                label: Some("svo_ray_march_color"),
-                size: pixels * 4 * 4, // 4 channels × 4 bytes (f32)
-                usage: rw,
-                mapped_at_creation: false,
-            }),
+            color_texture,
+            color_view,
             depth: device.create_buffer(&BufferDescriptor {
                 label: Some("svo_ray_march_depth"),
                 size: pixels * 4, // 1 × f32
-                usage: rw,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            width,
-            height,
+            width: w,
+            height: h,
         }
     }
 }

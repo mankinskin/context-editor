@@ -10,7 +10,7 @@ use bevy::{
 };
 use bevy_rapier3d::prelude::*;
 
-use crate::debug_overlay::is_free_fly_enabled;
+use crate::debug_overlay::DebugOverlayState;
 
 const GRAVITY: f32 = 20.0;
 const FLY_THRUST: f32 = 25.0;
@@ -159,7 +159,7 @@ fn character_look(
 }
 
 /// Physics-based WASD + gravity + jump movement, or unconstrained free-fly
-/// when [`crate::debug_overlay::is_free_fly_enabled`] returns `true`.
+/// when [`DebugOverlayState::free_fly`] is `true`.
 ///
 /// Free-fly controls:
 /// - `WASD` / `Arrow` — move along camera forward / right axes (no gravity)
@@ -168,6 +168,7 @@ fn character_look(
 fn character_movement(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
+    debug_state: Option<Res<DebugOverlayState>>,
     mut query: Query<(
         &mut CharacterController,
         &mut KinematicCharacterController,
@@ -175,6 +176,7 @@ fn character_movement(
         Option<&KinematicCharacterControllerOutput>,
     )>,
 ) {
+    let free_fly = debug_state.as_deref().is_some_and(|s| s.free_fly);
     for (mut ctrl, mut kcc, transform, output) in &mut query {
         let forward = *transform.forward();
         let right = *transform.right();
@@ -184,7 +186,7 @@ fn character_movement(
         let speed = movement_speed(&keys);
         let delta_secs = time.delta_secs();
 
-        let displacement = if is_free_fly_enabled() {
+        let displacement = if free_fly {
             free_fly_displacement(
                 &keys, &mut ctrl, move_dir, speed, delta_secs, up,
             )

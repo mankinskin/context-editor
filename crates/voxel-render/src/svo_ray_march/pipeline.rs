@@ -48,10 +48,10 @@ fn compute_bind_group_layout() -> BindGroupLayoutDescriptor {
             BindGroupLayoutEntry {
                 binding: 4,
                 visibility: ShaderStages::COMPUTE,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                ty: BindingType::StorageTexture {
+                    access: StorageTextureAccess::WriteOnly,
+                    format: TextureFormat::Rgba16Float,
+                    view_dimension: TextureViewDimension::D2,
                 },
                 count: None,
             },
@@ -78,28 +78,16 @@ fn blit_dummy_group0_layout() -> BindGroupLayoutDescriptor {
 fn blit_bind_group_layout() -> BindGroupLayoutDescriptor {
     BindGroupLayoutDescriptor::new(
         "bgl_svo_ray_march_blit",
-        &[
-            BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
+        &[BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: false },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
             },
-            BindGroupLayoutEntry {
-                binding: 1,
-                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ],
+            count: None,
+        }],
     )
 }
 
@@ -238,7 +226,9 @@ pub fn rebuild_ray_march_bind_groups(
                 },
                 BindGroupEntry {
                     binding: 4,
-                    resource: rm_buffers.color.as_entire_binding(),
+                    resource: BindingResource::TextureView(
+                        &rm_buffers.color_view,
+                    ),
                 },
                 BindGroupEntry {
                     binding: 5,
@@ -255,16 +245,10 @@ pub fn rebuild_ray_march_bind_groups(
         let bind_group = device.create_bind_group(
             "bg_svo_ray_march_blit",
             &layout,
-            &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: rm_buffers.color.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: rm_uniforms.0.as_entire_binding(),
-                },
-            ],
+            &[BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(&rm_buffers.color_view),
+            }],
         );
         let empty_layout =
             pipeline_cache.get_bind_group_layout(&blit_dummy_group0_layout());

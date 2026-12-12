@@ -74,16 +74,6 @@ impl MaterialDef {
     pub fn pack(&self) -> u32 {
         self.to_voxel_material().pack()
     }
-
-    /// Convert to a Bevy [`StandardMaterial`] for mesh rendering.
-    pub fn to_standard_material(&self) -> StandardMaterial {
-        StandardMaterial {
-            base_color: self.to_bevy_color(),
-            metallic: if self.metallic { 1.0 } else { 0.0 },
-            perceptual_roughness: self.roughness,
-            ..default()
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

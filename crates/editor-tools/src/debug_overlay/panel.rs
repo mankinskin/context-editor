@@ -53,67 +53,86 @@ fn RangeInput(
 
 #[component]
 pub fn DebugPanel() -> Element {
-    let mut tick = use_signal(|| 0u32);
-    let _ = *tick.read();
+    let bridge = try_use_context::<DebugBridge>()
+        .or_else(default_debug_bridge);
 
-    use_future(move || async move {
-        loop {
-            futures_timer::Delay::new(Duration::from_millis(500)).await;
-            tick.set(tick() + 1);
+    let mut version = use_signal(|| {
+        bridge.as_ref().map(|b| b.state.version()).unwrap_or(0)
+    });
+    let _ = *version.read();
+
+    let poll_bridge = bridge.clone();
+    use_future(move || {
+        let poll_bridge = poll_bridge.clone();
+        async move {
+            loop {
+                futures_timer::Delay::new(Duration::from_millis(250)).await;
+                let active = poll_bridge.clone().or_else(default_debug_bridge);
+                if let Some(b) = active {
+                    let next_v = b.state.version();
+                    if next_v != *version.read() {
+                        version.set(next_v);
+                    }
+                }
+            }
         }
     });
 
-    let frame_us = FRAME_TIME_US.load(Ordering::Relaxed);
+    let snap = bridge
+        .as_ref()
+        .map(|b| b.state.snapshot())
+        .unwrap_or_default();
+    let send_cmd = {
+        let bridge = bridge.clone();
+        move |cmd: DebugCommand| {
+            if let Some(b) = bridge.as_ref().cloned().or_else(default_debug_bridge)
+            {
+                b.commands.send(cmd);
+            }
+        }
+    };
+
+    let frame_us = snap.frame_time_us;
     let fps = if frame_us == 0 {
         0.0
     } else {
         1_000_000.0 / frame_us as f64
     };
     let ms = frame_us as f64 / 1000.0;
-    let cpu_threads = CPU_THREADS.load(Ordering::Relaxed);
-    let vram_mb = VRAM_ESTIMATE_MB.load(Ordering::Relaxed);
+    let cpu_threads = snap.cpu_threads;
+    let vram_mb = snap.vram_estimate_mb;
 
-    let cam_x = CAMERA_X_DM.load(Ordering::Relaxed) as f32 / 10.0;
-    let cam_y = CAMERA_Y_DM.load(Ordering::Relaxed) as f32 / 10.0;
-    let cam_z = CAMERA_Z_DM.load(Ordering::Relaxed) as f32 / 10.0;
-    let yaw_deg = CAMERA_YAW_DEG10.load(Ordering::Relaxed) as f32 / 10.0;
-    let pitch_deg = CAMERA_PITCH_DEG10.load(Ordering::Relaxed) as f32 / 10.0;
+    let [cam_x, cam_y, cam_z] = snap.cam_pos;
+    let yaw_deg = snap.yaw_deg;
+    let pitch_deg = snap.pitch_deg;
 
-    let node_count = SVO_NODE_COUNT.load(Ordering::Relaxed);
-    let dirty = SVO_DIRTY_RANGES.load(Ordering::Relaxed);
-    let max_depth = SVO_MAX_DEPTH.load(Ordering::Relaxed);
+    let node_count = snap.svo_node_count;
+    let dirty = snap.svo_dirty_ranges;
+    let max_depth = snap.svo_max_depth;
     let resolution = if max_depth > 0 { 1u64 << max_depth } else { 0 };
     let capacity = voxel_render::gpu::SVO_CAPACITY_NODES as u64;
 
-    let seed_hi = WORLD_SEED_HI.load(Ordering::Relaxed);
-    let seed_lo = WORLD_SEED_LO.load(Ordering::Relaxed);
-    let seed = ((seed_hi as u64) << 32) | (seed_lo as u64);
-    let active_preset = WORLD_PRESET.load(Ordering::Relaxed);
+    let seed = snap.world_seed;
+    let active_preset = snap.world_preset;
     let preset_names = crate::world_preset_names();
     let active_preset_name = preset_names
         .get(active_preset as usize)
         .cloned()
         .unwrap_or_else(|| "?".to_string());
 
-    let mut free_fly = use_signal(|| FREE_FLY_ENABLED.load(Ordering::Relaxed));
-    let mut neighbor_blend =
-        use_signal(|| NEIGHBOR_BLEND_ENABLED.load(Ordering::Relaxed));
-    let mut shadow_rays =
-        use_signal(|| SHADOW_RAYS_ENABLED.load(Ordering::Relaxed));
-    let mut reflection_rays =
-        use_signal(|| REFLECTION_RAYS_ENABLED.load(Ordering::Relaxed));
-    let mut wireframe_en =
-        use_signal(|| WIREFRAME_ENABLED.load(Ordering::Relaxed));
-    let mut depth = use_signal(|| WIREFRAME_DEPTH.load(Ordering::Relaxed));
-    let mut occupied =
-        use_signal(|| WIREFRAME_OCCUPIED.load(Ordering::Relaxed));
-    let mut lod_en = use_signal(|| LOD_ENABLED.load(Ordering::Relaxed));
+    let mut free_fly = use_signal(|| snap.free_fly);
+    let mut neighbor_blend = use_signal(|| snap.neighbor_blend);
+    let mut shadow_rays = use_signal(|| snap.shadow_rays);
+    let mut reflection_rays = use_signal(|| snap.reflection_rays);
+    let mut wireframe_en = use_signal(|| snap.wireframe_enabled);
+    let mut depth = use_signal(|| snap.wireframe_depth);
+    let mut occupied = use_signal(|| snap.wireframe_occupied_only);
+    let mut lod_en = use_signal(|| snap.lod_enabled);
     let mut lod_thresh =
-        use_signal(|| LOD_THRESHOLD_X1000.load(Ordering::Relaxed));
+        use_signal(|| (snap.lod_threshold * 1000.0).round() as u32);
     let mut lod_soft =
-        use_signal(|| LOD_SOFTNESS_X1000.load(Ordering::Relaxed));
-    let mut view_mode =
-        use_signal(|| DEBUG_VIEW_MODE.load(Ordering::Relaxed));
+        use_signal(|| (snap.lod_softness * 1000.0).round() as u32);
+    let mut view_mode = use_signal(|| snap.debug_view_mode);
 
     rsx! {
         GlassPanel { title: "Debug".to_string(),
@@ -154,10 +173,13 @@ pub fn DebugPanel() -> Element {
                         input {
                             r#type: "checkbox",
                             checked: *free_fly.read(),
-                            onclick: move |_| {
-                                let v = !*free_fly.read();
-                                free_fly.set(v);
-                                FREE_FLY_ENABLED.store(v, Ordering::Relaxed);
+                            onclick: {
+                                let send_cmd = send_cmd.clone();
+                                move |_| {
+                                    let v = !*free_fly.read();
+                                    free_fly.set(v);
+                                    send_cmd(DebugCommand::SetFreeFly(v));
+                                }
                             }
                         }
                         "Free Fly  (Q/E = up/down)"
@@ -190,9 +212,12 @@ pub fn DebugPanel() -> Element {
                                 } else {
                                     "px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-white/60 hover:text-white text-[10px]"
                                 },
-                                onclick: move |_| {
-                                    view_mode.set(mode_id);
-                                    DEBUG_VIEW_MODE.store(mode_id, Ordering::Relaxed);
+                                onclick: {
+                                    let send_cmd = send_cmd.clone();
+                                    move |_| {
+                                        view_mode.set(mode_id);
+                                        send_cmd(DebugCommand::SetDebugViewMode(mode_id));
+                                    }
                                 },
                                 "{label}"
                             }
@@ -203,10 +228,13 @@ pub fn DebugPanel() -> Element {
                             input {
                                 r#type: "checkbox",
                                 checked: *neighbor_blend.read(),
-                                onclick: move |_| {
-                                    let v = !*neighbor_blend.read();
-                                    neighbor_blend.set(v);
-                                    NEIGHBOR_BLEND_ENABLED.store(v, Ordering::Relaxed);
+                                onclick: {
+                                    let send_cmd = send_cmd.clone();
+                                    move |_| {
+                                        let v = !*neighbor_blend.read();
+                                        neighbor_blend.set(v);
+                                        send_cmd(DebugCommand::SetNeighborBlend(v));
+                                    }
                                 }
                             }
                             "Neighbor Blend"
@@ -215,10 +243,13 @@ pub fn DebugPanel() -> Element {
                             input {
                                 r#type: "checkbox",
                                 checked: *shadow_rays.read(),
-                                onclick: move |_| {
-                                    let v = !*shadow_rays.read();
-                                    shadow_rays.set(v);
-                                    SHADOW_RAYS_ENABLED.store(v, Ordering::Relaxed);
+                                onclick: {
+                                    let send_cmd = send_cmd.clone();
+                                    move |_| {
+                                        let v = !*shadow_rays.read();
+                                        shadow_rays.set(v);
+                                        send_cmd(DebugCommand::SetShadowRays(v));
+                                    }
                                 }
                             }
                             "Shadow Rays"
@@ -227,10 +258,13 @@ pub fn DebugPanel() -> Element {
                             input {
                                 r#type: "checkbox",
                                 checked: *reflection_rays.read(),
-                                onclick: move |_| {
-                                    let v = !*reflection_rays.read();
-                                    reflection_rays.set(v);
-                                    REFLECTION_RAYS_ENABLED.store(v, Ordering::Relaxed);
+                                onclick: {
+                                    let send_cmd = send_cmd.clone();
+                                    move |_| {
+                                        let v = !*reflection_rays.read();
+                                        reflection_rays.set(v);
+                                        send_cmd(DebugCommand::SetReflectionRays(v));
+                                    }
                                 }
                             }
                             "Reflections"
@@ -240,10 +274,13 @@ pub fn DebugPanel() -> Element {
                                 input {
                                     r#type: "checkbox",
                                     checked: *lod_en.read(),
-                                    onclick: move |_| {
-                                        let v = !*lod_en.read();
-                                        lod_en.set(v);
-                                        LOD_ENABLED.store(v, Ordering::Relaxed);
+                                    onclick: {
+                                        let send_cmd = send_cmd.clone();
+                                        move |_| {
+                                            let v = !*lod_en.read();
+                                            lod_en.set(v);
+                                            send_cmd(DebugCommand::SetLodEnabled(v));
+                                        }
                                     }
                                 }
                                 "Enable LOD"
@@ -259,9 +296,12 @@ pub fn DebugPanel() -> Element {
                                     step: 500,
                                     value: *lod_thresh.read(),
                                     class: "w-full accent-yellow-400",
-                                    oninput: move |v| {
-                                        lod_thresh.set(v);
-                                        LOD_THRESHOLD_X1000.store(v, Ordering::Relaxed);
+                                    oninput: {
+                                        let send_cmd = send_cmd.clone();
+                                        move |v| {
+                                            lod_thresh.set(v);
+                                            send_cmd(DebugCommand::SetLodThreshold(v as f32 / 1000.0));
+                                        }
                                     }
                                 }
                             }
@@ -276,9 +316,12 @@ pub fn DebugPanel() -> Element {
                                     step: 100,
                                     value: *lod_soft.read(),
                                     class: "w-full accent-yellow-400",
-                                    oninput: move |v| {
-                                        lod_soft.set(v);
-                                        LOD_SOFTNESS_X1000.store(v, Ordering::Relaxed);
+                                    oninput: {
+                                        let send_cmd = send_cmd.clone();
+                                        move |v| {
+                                            lod_soft.set(v);
+                                            send_cmd(DebugCommand::SetLodSoftness(v as f32 / 1000.0));
+                                        }
                                     }
                                 }
                             }
@@ -290,10 +333,13 @@ pub fn DebugPanel() -> Element {
                             input {
                                 r#type: "checkbox",
                                 checked: *wireframe_en.read(),
-                                onclick: move |_| {
-                                    let v = !*wireframe_en.read();
-                                    wireframe_en.set(v);
-                                    WIREFRAME_ENABLED.store(v, Ordering::Relaxed);
+                                onclick: {
+                                    let send_cmd = send_cmd.clone();
+                                    move |_| {
+                                        let v = !*wireframe_en.read();
+                                        wireframe_en.set(v);
+                                        send_cmd(DebugCommand::SetWireframeEnabled(v));
+                                    }
                                 }
                             }
                             "Enable  (F3)"
@@ -309,9 +355,12 @@ pub fn DebugPanel() -> Element {
                                 step: 1,
                                 value: *depth.read(),
                                 class: "w-full accent-green-400",
-                                oninput: move |v| {
-                                    depth.set(v);
-                                    WIREFRAME_DEPTH.store(v, Ordering::Relaxed);
+                                oninput: {
+                                    let send_cmd = send_cmd.clone();
+                                    move |v| {
+                                        depth.set(v);
+                                        send_cmd(DebugCommand::SetWireframeDepth(v));
+                                    }
                                 }
                             }
                         }
@@ -319,10 +368,13 @@ pub fn DebugPanel() -> Element {
                             input {
                                 r#type: "checkbox",
                                 checked: *occupied.read(),
-                                onclick: move |_| {
-                                    let v = !*occupied.read();
-                                    occupied.set(v);
-                                    WIREFRAME_OCCUPIED.store(v, Ordering::Relaxed);
+                                onclick: {
+                                    let send_cmd = send_cmd.clone();
+                                    move |_| {
+                                        let v = !*occupied.read();
+                                        occupied.set(v);
+                                        send_cmd(DebugCommand::SetWireframeOccupiedOnly(v));
+                                    }
                                 }
                             }
                             "Occupied Only  (F6)"
@@ -340,6 +392,7 @@ pub fn DebugPanel() -> Element {
                             {
                                 let idx = i as u32;
                                 let name = name.clone();
+                                let send_cmd = send_cmd.clone();
                                 let cls = if idx == active_preset {
                                     "px-2 py-0.5 text-[10px] rounded bg-cyan-500/40 border border-cyan-400 text-white"
                                 } else {
@@ -348,7 +401,7 @@ pub fn DebugPanel() -> Element {
                                 rsx! {
                                     button {
                                         class: "{cls}",
-                                        onclick: move |_| { WORLD_PRESET.store(idx, Ordering::Relaxed); },
+                                        onclick: move |_| { send_cmd(DebugCommand::SetWorldPreset(idx)); },
                                         "{name}"
                                     }
                                 }
