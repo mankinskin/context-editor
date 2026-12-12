@@ -5,6 +5,11 @@
 //! Abilities like **Crater Blast** and **Raise Stone Wall** directly mutate
 //! `VoxelWorld` and update the 3D battlefield and walkability in real time.
 
+use std::cmp::Ordering;
+use std::collections::{
+    BinaryHeap,
+    HashMap,
+};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -109,6 +114,115 @@ fn terrain_height(world: &VoxelWorld, x: i32, z: i32) -> i32 {
         }
     }
     0
+}
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct AStarNode {
+    f_cost: i32,
+    g_cost: i32,
+    tile: IVec2,
+}
+
+impl Ord for AStarNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .f_cost
+            .cmp(&self.f_cost)
+            .then_with(|| other.g_cost.cmp(&self.g_cost))
+    }
+}
+
+impl PartialOrd for AStarNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// 4-connected A* pathfinding over the mutable `VoxelWorld` terrain.
+/// Units can step between adjacent tiles whose height difference is at most 1
+/// voxel, so raised stone walls (+2 height) genuinely block and redirect paths.
+fn astar_path(
+    world: &VoxelWorld,
+    start: IVec2,
+    goal: IVec2,
+    max_steps: i32,
+    occupied: &[IVec2],
+) -> Option<Vec<IVec2>> {
+    if start == goal {
+        return Some(vec![start]);
+    }
+    if goal.x < 0 || goal.x >= BOARD_SIZE || goal.y < 0 || goal.y >= BOARD_SIZE {
+        return None;
+    }
+    if terrain_height(world, goal.x, goal.y) == 0 || occupied.contains(&goal) {
+        return None;
+    }
+
+    let heuristic = |p: IVec2| (p.x - goal.x).abs() + (p.y - goal.y).abs();
+    let mut open = BinaryHeap::new();
+    let mut g_score: HashMap<IVec2, i32> = HashMap::new();
+    let mut came_from: HashMap<IVec2, IVec2> = HashMap::new();
+
+    g_score.insert(start, 0);
+    open.push(AStarNode {
+        f_cost: heuristic(start),
+        g_cost: 0,
+        tile: start,
+    });
+
+    const DIRS: [IVec2; 4] = [
+        IVec2::new(1, 0),
+        IVec2::new(-1, 0),
+        IVec2::new(0, 1),
+        IVec2::new(0, -1),
+    ];
+
+    while let Some(curr) = open.pop() {
+        if curr.tile == goal {
+            let mut path = vec![goal];
+            let mut p = goal;
+            while let Some(&prev) = came_from.get(&p) {
+                path.push(prev);
+                p = prev;
+            }
+            path.reverse();
+            return Some(path);
+        }
+        if curr.g_cost >= max_steps {
+            continue;
+        }
+        if curr.g_cost > *g_score.get(&curr.tile).unwrap_or(&i32::MAX) {
+            continue;
+        }
+
+        let h_curr = terrain_height(world, curr.tile.x, curr.tile.y);
+        for d in DIRS {
+            let next = curr.tile + d;
+            if next.x < 0 || next.x >= BOARD_SIZE || next.y < 0 || next.y >= BOARD_SIZE {
+                continue;
+            }
+            if next != goal && occupied.contains(&next) {
+                continue;
+            }
+            let h_next = terrain_height(world, next.x, next.y);
+            if h_next == 0 || (h_next - h_curr).abs() > 1 {
+                continue;
+            }
+            let tentative_g = curr.g_cost + 1;
+            if tentative_g <= max_steps
+                && tentative_g < *g_score.get(&next).unwrap_or(&i32::MAX)
+            {
+                came_from.insert(next, curr.tile);
+                g_score.insert(next, tentative_g);
+                open.push(AStarNode {
+                    f_cost: tentative_g + heuristic(next),
+                    g_cost: tentative_g,
+                    tile: next,
+                });
+            }
+        }
+    }
+    None
 }
 
 fn build_battlefield() -> VoxelWorld {
@@ -382,22 +496,27 @@ fn update_rpg(
                 let idx = state.active_unit;
                 let target = state.cursor;
                 if let Some(u) = state.units.get(idx) {
-                    let dist = (u.tile.x - target.x).abs() + (u.tile.y - target.y).abs();
-                    let h = terrain_height(&world, target.x, target.y);
-                    let occupied = state
+                    let occupied: Vec<IVec2> = state
                         .units
                         .iter()
-                        .any(|other| other.hp > 0 && other.tile == target);
+                        .enumerate()
+                        .filter(|&(i, other)| i != idx && other.hp > 0)
+                        .map(|(_, other)| other.tile)
+                        .collect();
                     if u.faction != Faction::Player || u.ap <= 0 {
                         state.log = "Select a Player unit with AP > 0.".into();
-                    } else if dist > u.move_range {
-                        state.log = format!("Out of range ({} > {}).", dist, u.move_range);
-                    } else if h == 0 || occupied {
-                        state.log = "Tile blocked or pit!".into();
-                    } else {
+                    } else if let Some(path) =
+                        astar_path(&world, u.tile, target, u.move_range, &occupied)
+                    {
+                        let steps = path.len().saturating_sub(1);
                         state.units[idx].tile = target;
                         state.units[idx].ap -= 1;
-                        state.log = format!("{} moved to ({}, {}).", state.units[idx].name, target.x, target.y);
+                        state.log = format!(
+                            "{} pathed {} step(s) to ({}, {}).",
+                            state.units[idx].name, steps, target.x, target.y
+                        );
+                    } else {
+                        state.log = "No walkable A* path within range (wall/pit/blocked).".into();
                     }
                 }
             }
@@ -452,30 +571,47 @@ fn update_rpg(
             }
             RpgCmd::EndTurn => {
                 state.turn += 1;
-                // Simple enemy step toward nearest player
                 let player_tiles: Vec<IVec2> = state
                     .units
                     .iter()
                     .filter(|u| u.faction == Faction::Player && u.hp > 0)
                     .map(|u| u.tile)
                     .collect();
-                for u in &mut state.units {
-                    u.ap = 2;
-                    if u.faction == Faction::Enemy && u.hp > 0 {
-                        if let Some(&target) = player_tiles.first() {
-                            let step_x = (target.x - u.tile.x).signum();
-                            let step_y = (target.y - u.tile.y).signum();
-                            let next = IVec2::new(
-                                (u.tile.x + step_x).clamp(0, BOARD_SIZE - 1),
-                                (u.tile.y + step_y).clamp(0, BOARD_SIZE - 1),
-                            );
-                            if terrain_height(&world, next.x, next.y) > 0 {
-                                u.tile = next;
+                let unit_count = state.units.len();
+                for i in 0..unit_count {
+                    state.units[i].ap = 2;
+                    if state.units[i].faction == Faction::Enemy && state.units[i].hp > 0 {
+                        let start = state.units[i].tile;
+                        let move_range = state.units[i].move_range;
+                        let occupied: Vec<IVec2> = state
+                            .units
+                            .iter()
+                            .enumerate()
+                            .filter(|&(j, other)| j != i && other.hp > 0)
+                            .map(|(_, other)| other.tile)
+                            .collect();
+                        if let Some(&target) = player_tiles.iter().min_by_key(|&&pt| {
+                            (pt.x - start.x).abs() + (pt.y - start.y).abs()
+                        }) {
+                            // Path toward an adjacent tile of the nearest player
+                            let adj = [
+                                target + IVec2::X,
+                                target - IVec2::X,
+                                target + IVec2::Y,
+                                target - IVec2::Y,
+                            ];
+                            if let Some(best_path) = adj
+                                .iter()
+                                .filter_map(|&g| astar_path(&world, start, g, 24, &occupied))
+                                .min_by_key(|p| p.len())
+                            {
+                                let step_idx = (move_range as usize).min(best_path.len() - 1);
+                                state.units[i].tile = best_path[step_idx];
                             }
                         }
                     }
                 }
-                state.log = format!("Turn {} started — AP refreshed.", state.turn);
+                state.log = format!("Turn {} started — enemies pathed around terrain; AP refreshed.", state.turn);
             }
             RpgCmd::ResetBattle => {
                 *world = build_battlefield();
@@ -521,6 +657,34 @@ fn update_rpg(
                 let h = terrain_height(&world, u.tile.x, u.tile.y) as f32;
                 tf.translation = Vec3::new(u.tile.x as f32, h + 0.65, u.tile.y as f32);
                 tf.scale = if u.hp > 0 { Vec3::ONE } else { Vec3::splat(0.25) };
+            }
+        }
+    }
+
+    // Draw live A* preview path from active player unit to cursor
+    if let Some(u) = state.units.get(state.active_unit) {
+        if u.faction == Faction::Player && u.hp > 0 {
+            let occupied: Vec<IVec2> = state
+                .units
+                .iter()
+                .enumerate()
+                .filter(|&(i, other)| i != state.active_unit && other.hp > 0)
+                .map(|(_, other)| other.tile)
+                .collect();
+            if let Some(path) = astar_path(&world, u.tile, state.cursor, u.move_range, &occupied) {
+                for w in path.windows(2) {
+                    let a = Vec3::new(
+                        w[0].x as f32,
+                        terrain_height(&world, w[0].x, w[0].y) as f32 + 0.18,
+                        w[0].y as f32,
+                    );
+                    let b = Vec3::new(
+                        w[1].x as f32,
+                        terrain_height(&world, w[1].x, w[1].y) as f32 + 0.18,
+                        w[1].y as f32,
+                    );
+                    gizmos.line(a, b, Color::srgb(0.25, 0.95, 1.0));
+                }
             }
         }
     }
@@ -691,4 +855,32 @@ fn main() {
             app.add_systems(Update, update_rpg);
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn astar_routes_around_raised_stone_wall() {
+        let mut world = build_battlefield();
+        let start = IVec2::new(2, 4);
+        let goal = IVec2::new(5, 4);
+
+        // Open terrain: direct 3-step path
+        let open_path = astar_path(&world, start, goal, 6, &[]).expect("open path");
+        assert_eq!(open_path.len(), 4);
+
+        // Raise a 2-voxel stone wall at (3, 4) so direct step is +2 (unwalkable)
+        let stone = VoxelMaterial::new(145, 152, 168, 20);
+        let h = terrain_height(&world, 3, 4);
+        world.set_voxel(IVec3::new(3, h, 4), stone);
+        world.set_voxel(IVec3::new(3, h + 1, 4), stone);
+
+        // Detour requires 5 steps (cannot reach in 3 steps, can reach in 6)
+        assert!(astar_path(&world, start, goal, 3, &[]).is_none());
+        let detour = astar_path(&world, start, goal, 6, &[]).expect("detour path");
+        assert!(!detour.contains(&IVec2::new(3, 4)));
+        assert_eq!(detour.len(), 6);
+    }
 }

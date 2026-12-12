@@ -89,6 +89,10 @@ pub struct VoxelRenderSettings {
     pub lod_softness: f32,
     /// Active graphics debugger visualization mode.
     pub debug_view_mode: DebugViewMode,
+    /// Optional split-screen ratio in `[0.0, 1.0]` when `debug_view_mode != Lit`.
+    /// Pixels left of `split_screen_ratio` render Lit; pixels right render `debug_view_mode`.
+    /// `0.0` disables split-screen (full-frame debug view).
+    pub split_screen_ratio: f32,
     /// When `true`, the GPU octree buffer uses popcount-packed Block-DAG indexing
     /// (`first_child + countOneBits(mask & ((1 << ci) - 1))`) instead of 8-slot
     /// direct indexing (`first_child + ci`).
@@ -105,6 +109,7 @@ impl Default for VoxelRenderSettings {
             lod_threshold: 16.0,
             lod_softness: 1.0,
             debug_view_mode: DebugViewMode::Lit,
+            split_screen_ratio: 0.0,
             compact_dag: false,
         }
     }

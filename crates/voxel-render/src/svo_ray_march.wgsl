@@ -35,7 +35,7 @@ struct RayMarchUniforms {
     screen_width:    u32,      //  4 bytes — u32 form of resolution.x for indexing
     frame_index:     u32,      //  4 bytes — Phase 4b: temporal noise seed
     light_dir:       vec3f,    // 12 bytes — normalised world-space light direction
-    _pad1:           f32,      //  4 bytes
+    split_screen_ratio: f32,   //  4 bytes — 0.0 = full debug, >0 = Lit left / Debug right
     light_color:     vec3f,    // 12 bytes
     max_bounces:     u32,      //  4 bytes — max secondary ray bounces (0 = primary only)
     max_shadow_dist: f32,      //  4 bytes — world-space max shadow ray distance
@@ -952,8 +952,24 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
 
     let result = traverse_svo(ro_svo, rd_svo, inv_rd, t_scale, fw_coeff, gid.xy);
 
+    let uv_x = (f32(gid.x) + 0.5) / uniforms.resolution.x;
+    if uniforms.debug_view_mode != 0u
+        && uniforms.split_screen_ratio > 0.001
+        && uniforms.split_screen_ratio < 0.999
+        && abs(uv_x - uniforms.split_screen_ratio) < (1.5 / uniforms.resolution.x)
+    {
+        textureStore(color_texture, pixel_coord, vec4f(0.35, 0.92, 1.0, 1.0));
+        depth_buffer[pixel_idx] = 1.0;
+        return;
+    }
+    let active_debug_mode = select(
+        uniforms.debug_view_mode,
+        0u,
+        uniforms.split_screen_ratio > 0.0 && uv_x < uniforms.split_screen_ratio,
+    );
+
     // Graphics debugger visualization modes (1=Normals, 2=Depth, 3=Steps, 4=LOD).
-    if uniforms.debug_view_mode == 3u {
+    if active_debug_mode == 3u {
         let col = heatmap_color(f32(result.steps) / 48.0);
         textureStore(color_texture, pixel_coord, vec4f(col, 1.0));
         depth_buffer[pixel_idx] = select(0.0, 1.0, result.hit);
@@ -966,15 +982,15 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    if uniforms.debug_view_mode != 0u {
+    if active_debug_mode != 0u {
         var dbg = vec3f(0.0);
-        if uniforms.debug_view_mode == 1u {
+        if active_debug_mode == 1u {
             dbg = result.normal * 0.5 + vec3f(0.5);
-        } else if uniforms.debug_view_mode == 2u {
+        } else if active_debug_mode == 2u {
             let world_dist = result.t_hit * svo_tf.world_size;
             let d = 1.0 - clamp(world_dist / 256.0, 0.0, 1.0);
             dbg = vec3f(d);
-        } else if uniforms.debug_view_mode == 4u {
+        } else if active_debug_mode == 4u {
             let ratio = f32(result.hit_depth) / f32(max(svo_tf.max_depth, 1u));
             dbg = heatmap_color(ratio);
         }

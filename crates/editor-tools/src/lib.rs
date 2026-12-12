@@ -7,8 +7,11 @@ pub mod core;
 pub mod debug_overlay;
 pub mod presets;
 pub mod sdf_cutting;
+pub mod undo;
 pub mod ux;
 pub mod wireframe_overlay;
+
+pub use undo::VoxelUndoStack;
 
 pub use presets::{
     apply_registered_preset,

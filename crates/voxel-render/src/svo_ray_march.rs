@@ -140,7 +140,7 @@ pub struct RayMarchUniformData {
     pub screen_width: u32,        //  4 bytes
     pub frame_index: u32,         //  4 bytes — Phase 4b: temporal noise seed
     pub light_dir: [f32; 3],      // 12 bytes
-    pub _pad1: f32,               //  4 bytes
+    pub split_screen_ratio: f32,  //  4 bytes — 0.0 = full debug, >0 = Lit left / Debug right
     pub light_color: [f32; 3],    // 12 bytes
     pub max_bounces: u32,         //  4 bytes
     pub max_shadow_dist: f32,     //  4 bytes
@@ -328,7 +328,7 @@ pub fn update_ray_march_uniforms(
         frame_index: FRAME_COUNTER
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         light_dir: [0.267, 0.802, 0.534], // normalize(0.3, 0.9, 0.6)
-        _pad1: 0.0,
+        split_screen_ratio: settings.split_screen_ratio.clamp(0.0, 1.0),
         light_color: [1.0, 0.98, 0.95],
         max_bounces: 2,
         max_shadow_dist: 200.0,

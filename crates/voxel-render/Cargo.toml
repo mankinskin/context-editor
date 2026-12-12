@@ -17,3 +17,8 @@ bevy = { version = "0.18", default-features = false, features = [
 
 [dev-dependencies]
 naga = { version = "27", features = ["wgsl-in"] }
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "cpu_prepare"
+harness = false

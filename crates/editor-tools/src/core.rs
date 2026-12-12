@@ -14,6 +14,8 @@ use voxel_svo::svo::{
     VoxelWorld,
 };
 
+use crate::undo::VoxelUndoStack;
+
 // ---------------------------------------------------------------------------
 // Resources
 // ---------------------------------------------------------------------------
@@ -72,6 +74,7 @@ impl Plugin for EditorPlugin {
     ) {
         app.init_resource::<EditorState>();
         app.init_resource::<VoxelHit>();
+        app.init_resource::<VoxelUndoStack>();
         app.add_systems(
             Update,
             (
@@ -80,6 +83,7 @@ impl Plugin for EditorPlugin {
                 adjust_brush_size,
                 editor_raycast,
                 apply_tool,
+                undo_redo_shortcuts,
             )
                 .chain(),
         );
@@ -161,17 +165,30 @@ fn editor_raycast(
     }
 }
 
-/// Apply paint/carve when left-click is held (and editor is active).
+/// Apply paint/carve when right-click is held (and editor is active),
+/// recording each drag as an atomic undo stroke.
 fn apply_tool(
     mouse: Res<ButtonInput<MouseButton>>,
     state: Res<EditorState>,
     hit: Res<VoxelHit>,
     mut svo: ResMut<VoxelWorld>,
+    mut undo: ResMut<VoxelUndoStack>,
 ) {
     if !state.enabled || !mouse.pressed(MouseButton::Right) {
+        if undo.has_active_stroke() {
+            undo.commit_stroke();
+        }
         return;
     }
     let Some(ref info) = hit.hit else { return };
+
+    if !undo.has_active_stroke() {
+        let label = match state.active_tool {
+            EditorTool::Paint => "Paint",
+            EditorTool::Carve => "Carve",
+        };
+        undo.begin_stroke(label);
+    }
 
     let brush_r = state.brush_size as f32;
     let brush_ri = state.brush_size as i32;
@@ -180,14 +197,38 @@ fn apply_tool(
         EditorTool::Paint => {
             let center = info.cell + info.normal.round().as_ivec3();
             apply_brush(center, brush_ri, brush_r, |cell| {
-                svo.set_voxel(cell, state.current_material);
+                undo.apply_and_record(&mut svo, cell, Some(state.current_material));
             });
         },
         EditorTool::Carve => {
             apply_brush(info.cell, brush_ri, brush_r, |cell| {
-                svo.remove_voxel(cell);
+                undo.apply_and_record(&mut svo, cell, None);
             });
         },
+    }
+}
+
+/// Ctrl+Z to undo, Ctrl+Y or Ctrl+Shift+Z to redo.
+fn undo_redo_shortcuts(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut svo: ResMut<VoxelWorld>,
+    mut undo: ResMut<VoxelUndoStack>,
+) {
+    let ctrl = keys.pressed(KeyCode::ControlLeft)
+        || keys.pressed(KeyCode::ControlRight);
+    if !ctrl {
+        return;
+    }
+    let shift =
+        keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    if keys.just_pressed(KeyCode::KeyZ) {
+        if shift {
+            undo.redo(&mut svo);
+        } else {
+            undo.undo(&mut svo);
+        }
+    } else if keys.just_pressed(KeyCode::KeyY) {
+        undo.redo(&mut svo);
     }
 }
 

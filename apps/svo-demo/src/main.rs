@@ -44,8 +44,10 @@ use voxel_svo::{
 struct DemoSnapshot {
     fps: f32,
     frame_ms: f32,
+    mrays_per_sec: f32,
     stats: CompressionStats,
     view_mode: u32,
+    split_ratio: f32,
     orbit_enabled: bool,
     lod_enabled: bool,
     shadow_rays: bool,
@@ -56,6 +58,7 @@ struct DemoSnapshot {
 #[derive(Clone, Debug)]
 enum DemoCmd {
     SetViewMode(u32),
+    SetSplitRatio(f32),
     SetOrbit(bool),
     SetLodEnabled(bool),
     SetShadowRays(bool),
@@ -186,6 +189,7 @@ fn update_demo(
     ui_input: Res<UiInputState>,
     cmds: Res<UiCommands<DemoCmd>>,
     ui_state: Res<UiState<DemoSnapshot>>,
+    windows: Query<&Window>,
     mut rig: ResMut<OrbitRig>,
     mut settings: ResMut<VoxelRenderSettings>,
     mut cameras: Query<&mut Transform, With<Camera3d>>,
@@ -194,6 +198,9 @@ fn update_demo(
         match cmd {
             DemoCmd::SetViewMode(m) => {
                 settings.debug_view_mode = DebugViewMode::from_u32(m)
+            }
+            DemoCmd::SetSplitRatio(r) => {
+                settings.split_screen_ratio = r.clamp(0.0, 1.0);
             }
             DemoCmd::SetOrbit(v) => rig.enabled = v,
             DemoCmd::SetLodEnabled(v) => settings.lod_enabled = v,
@@ -217,11 +224,18 @@ fn update_demo(
     }
 
     let dt = time.delta_secs().max(1e-6);
+    let fps = 1.0 / dt;
+    let pixels = windows
+        .single()
+        .map(|w| (w.physical_width() as f32) * (w.physical_height() as f32))
+        .unwrap_or(1280.0 * 720.0);
     ui_state.set(DemoSnapshot {
-        fps: 1.0 / dt,
+        fps,
         frame_ms: dt * 1000.0,
+        mrays_per_sec: pixels * fps / 1_000_000.0,
         stats: rig.stats,
         view_mode: settings.debug_view_mode as u32,
+        split_ratio: settings.split_screen_ratio,
         orbit_enabled: rig.enabled,
         lod_enabled: settings.lod_enabled,
         shadow_rays: settings.shadow_rays,
@@ -275,6 +289,10 @@ fn SvoDemoHud() -> Element {
                             span { "Frame" }
                             span { class: "font-mono", "{snap.frame_ms:.2} ms" }
                         }
+                        div { class: "flex justify-between text-white/75",
+                            span { "Primary Rays" }
+                            span { class: "font-mono text-cyan-300", "{snap.mrays_per_sec:.1} MRays/s" }
+                        }
                     }
 
                     TreeSection { label: "Block-DAG Compression".to_string(), default_open: true,
@@ -307,6 +325,26 @@ fn SvoDemoHud() -> Element {
                                     },
                                     onclick: move |_| send(DemoCmd::SetViewMode(mode_id)),
                                     "{label}"
+                                }
+                            }
+                        }
+                        if snap.view_mode != 0 {
+                            div { class: "pt-1.5 space-y-0.5",
+                                div { class: "flex justify-between text-white/70 text-[10px]",
+                                    span { "Split (Lit | Debug)" }
+                                    span { class: "font-mono", "{(snap.split_ratio * 100.0) as u32}%" }
+                                }
+                                input {
+                                    r#type: "range",
+                                    min: "0",
+                                    max: "100",
+                                    value: "{(snap.split_ratio * 100.0) as u32}",
+                                    class: "w-full accent-cyan-400",
+                                    oninput: move |evt| {
+                                        if let Ok(v) = evt.value().parse::<f32>() {
+                                            send(DemoCmd::SetSplitRatio(v / 100.0));
+                                        }
+                                    },
                                 }
                             }
                         }

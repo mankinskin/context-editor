@@ -2231,25 +2231,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "context-editor-kernel"
-version = "0.1.0"
-dependencies = [
- "bevy",
- "bevy_rapier3d",
- "bytemuck",
- "criterion",
- "dioxus",
- "editor-tools",
- "futures-timer",
- "spacetimedb-sdk",
- "ui-shell",
- "voxel-render",
- "voxel-svo",
- "web-sys",
- "wgpu",
-]
-
-[[package]]
 name = "convert_case"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3512,6 +3493,24 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "experimental"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bevy_rapier3d",
+ "bytemuck",
+ "dioxus",
+ "editor-tools",
+ "futures-timer",
+ "spacetimedb-sdk",
+ "ui-shell",
+ "voxel-render",
+ "voxel-svo",
+ "web-sys",
+ "wgpu",
 ]
 
 [[package]]
@@ -7047,6 +7046,7 @@ dependencies = [
  "bevy_rapier3d",
  "dioxus",
  "editor-tools",
+ "futures-timer",
  "getrandom 0.3.4",
  "log",
  "serde",
@@ -9018,6 +9018,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "bytemuck",
+ "criterion",
  "naga",
  "voxel-svo",
  "wgpu",

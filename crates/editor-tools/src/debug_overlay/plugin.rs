@@ -57,6 +57,7 @@ fn sync_voxel_render_settings(
         debug_view_mode: voxel_render::DebugViewMode::from_u32(
             state.debug_view_mode,
         ),
+        split_screen_ratio: settings.split_screen_ratio,
         compact_dag: settings.compact_dag,
     };
     if *settings != next {

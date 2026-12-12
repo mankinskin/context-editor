@@ -31,6 +31,7 @@ struct GraphNodeInfo {
     id: usize,
     label: String,
     degree: usize,
+    screen_pos: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -39,6 +40,7 @@ struct GraphSnapshot {
     edge_count: usize,
     energy: f32,
     sim_running: bool,
+    show_labels: bool,
     selected: Option<usize>,
     nodes: Vec<GraphNodeInfo>,
 }
@@ -46,6 +48,7 @@ struct GraphSnapshot {
 #[derive(Clone, Debug)]
 enum GraphCmd {
     ToggleSim,
+    ToggleLabels,
     AddNode,
     AddEdge,
     DeleteSelected,
@@ -67,10 +70,13 @@ struct GraphWorld {
     velocities: Vec<Vec3>,
     edges: Vec<(usize, usize)>,
     entities: Vec<Entity>,
+    edge_entities: Vec<Entity>,
     selected: Option<usize>,
     sim_running: bool,
+    show_labels: bool,
     energy: f32,
     rng_state: u64,
+    drag_distance: f32,
 }
 
 impl GraphWorld {
@@ -93,8 +99,11 @@ impl GraphWorld {
 #[derive(Resource)]
 struct GraphAssets {
     sphere: Handle<Mesh>,
+    cylinder: Handle<Mesh>,
     normal_mat: Handle<StandardMaterial>,
     selected_mat: Handle<StandardMaterial>,
+    edge_mat: Handle<StandardMaterial>,
+    edge_selected_mat: Handle<StandardMaterial>,
 }
 
 #[derive(Resource)]
@@ -111,6 +120,9 @@ fn spawn_preset(
     graph: &mut GraphWorld,
 ) {
     for e in graph.entities.drain(..) {
+        commands.entity(e).despawn();
+    }
+    for e in graph.edge_entities.drain(..) {
         commands.entity(e).despawn();
     }
     graph.labels.clear();
@@ -195,6 +207,7 @@ fn setup_graph_scene(
 ) {
     let assets = GraphAssets {
         sphere: meshes.add(Sphere::new(0.42)),
+        cylinder: meshes.add(Cylinder::new(0.055, 1.0)),
         normal_mat: materials.add(StandardMaterial {
             base_color: Color::srgb(0.22, 0.72, 0.96),
             perceptual_roughness: 0.3,
@@ -207,6 +220,18 @@ fn setup_graph_scene(
             perceptual_roughness: 0.25,
             ..default()
         }),
+        edge_mat: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.45, 0.72, 0.92),
+            emissive: LinearRgba::rgb(0.08, 0.16, 0.24),
+            perceptual_roughness: 0.5,
+            ..default()
+        }),
+        edge_selected_mat: materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.78, 0.28),
+            emissive: LinearRgba::rgb(0.65, 0.38, 0.05),
+            perceptual_roughness: 0.3,
+            ..default()
+        }),
     };
 
     let mut graph = GraphWorld {
@@ -215,10 +240,13 @@ fn setup_graph_scene(
         velocities: Vec::new(),
         edges: Vec::new(),
         entities: Vec::new(),
+        edge_entities: Vec::new(),
         selected: Some(0),
         sim_running: true,
+        show_labels: true,
         energy: 0.0,
         rng_state: 0x1234_5678_9ABC_DEF0,
+        drag_distance: 0.0,
     };
 
     spawn_preset(0, &mut commands, &assets, &mut graph);
@@ -246,11 +274,37 @@ fn setup_graph_scene(
     ));
 }
 
+fn edge_transform(a: Vec3, b: Vec3) -> Transform {
+    let delta = b - a;
+    let len = delta.length().max(0.001);
+    let mid = (a + b) * 0.5;
+    let dir = delta / len;
+    let rot = Quat::from_rotation_arc(Vec3::Y, dir);
+    Transform {
+        translation: mid,
+        rotation: rot,
+        scale: Vec3::new(1.0, len, 1.0),
+    }
+}
+
+fn ray_sphere_hit(ray: Ray3d, center: Vec3, radius: f32) -> Option<f32> {
+    let oc = ray.origin - center;
+    let b = oc.dot(*ray.direction);
+    let c = oc.length_squared() - radius * radius;
+    let disc = b * b - c;
+    if disc < 0.0 {
+        return None;
+    }
+    let t = -b - disc.sqrt();
+    (t > 0.0).then_some(t)
+}
+
 fn update_graph(
     mut commands: Commands,
     time: Res<Time>,
     ui_input: Res<UiInputState>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window>,
     mut motion_evr: MessageReader<MouseMotion>,
     mut wheel_evr: MessageReader<MouseWheel>,
     cmds: Res<UiCommands<GraphCmd>>,
@@ -260,13 +314,13 @@ fn update_graph(
     mut orbit: ResMut<OrbitCamera>,
     mut transforms: Query<&mut Transform, Without<Camera3d>>,
     mut mats: Query<&mut MeshMaterial3d<StandardMaterial>>,
-    mut cameras: Query<&mut Transform, With<Camera3d>>,
-    mut gizmos: Gizmos,
+    mut cameras: Query<(&Camera, &GlobalTransform, &mut Transform), With<Camera3d>>,
 ) {
     // 1. Drain UI commands
     for cmd in cmds.drain() {
         match cmd {
             GraphCmd::ToggleSim => graph.sim_running = !graph.sim_running,
+            GraphCmd::ToggleLabels => graph.show_labels = !graph.show_labels,
             GraphCmd::AddNode => {
                 let id = graph.positions.len();
                 let pos = Vec3::new(
@@ -345,17 +399,44 @@ fn update_graph(
         }
     }
 
-    // 2. Orbit camera (only when pointer is outside the 2D HUD)
+    // 2. Orbit camera & click-to-pick node (only when pointer is outside the 2D HUD)
     if !ui_input.pointer_over_ui {
+        if mouse_buttons.just_pressed(MouseButton::Left) {
+            graph.drag_distance = 0.0;
+        }
         if mouse_buttons.pressed(MouseButton::Left)
             || mouse_buttons.pressed(MouseButton::Right)
         {
             for ev in motion_evr.read() {
+                graph.drag_distance += ev.delta.length();
                 orbit.yaw -= ev.delta.x * 0.008;
                 orbit.pitch = (orbit.pitch + ev.delta.y * 0.008).clamp(-1.4, 1.4);
             }
         } else {
             motion_evr.clear();
+        }
+        if mouse_buttons.just_released(MouseButton::Left)
+            && graph.drag_distance < 6.0
+        {
+            if let (Ok(win), Ok((cam, cam_gt, _))) =
+                (windows.single(), cameras.single())
+            {
+                if let Some(cursor) = win.cursor_position() {
+                    if let Ok(ray) = cam.viewport_to_world(cam_gt, cursor) {
+                        let mut best: Option<(usize, f32)> = None;
+                        for (i, &pos) in graph.positions.iter().enumerate() {
+                            if let Some(t) = ray_sphere_hit(ray, pos, 0.52) {
+                                if best.map_or(true, |(_, bt)| t < bt) {
+                                    best = Some((i, t));
+                                }
+                            }
+                        }
+                        if let Some((idx, _)) = best {
+                            graph.selected = Some(idx);
+                        }
+                    }
+                }
+            }
         }
         for ev in wheel_evr.read() {
             orbit.distance = (orbit.distance - ev.y * 1.2).clamp(5.0, 50.0);
@@ -365,7 +446,7 @@ fn update_graph(
         wheel_evr.clear();
     }
 
-    if let Ok(mut cam_tf) = cameras.single_mut() {
+    if let Ok((_, _, mut cam_tf)) = cameras.single_mut() {
         let pos = Vec3::new(
             orbit.distance * orbit.pitch.cos() * orbit.yaw.sin(),
             orbit.distance * orbit.pitch.sin(),
@@ -412,7 +493,7 @@ fn update_graph(
         graph.energy = energy;
     }
 
-    // 4. Sync Bevy mesh transforms, selection highlight, and draw gizmo edges
+    // 4. Sync Bevy node + cylinder edge mesh transforms & selection highlights
     for (i, &entity) in graph.entities.iter().enumerate() {
         if let Ok(mut tf) = transforms.get_mut(entity) {
             tf.translation = graph.positions[i];
@@ -425,25 +506,59 @@ fn update_graph(
             };
         }
     }
-    for &(a, b) in &graph.edges {
+    // Grow/shrink cylinder edge pool to match graph.edges.len()
+    while graph.edge_entities.len() < graph.edges.len() {
+        let e = commands
+            .spawn((
+                Mesh3d(assets.cylinder.clone()),
+                MeshMaterial3d(assets.edge_mat.clone()),
+                Transform::default(),
+            ))
+            .id();
+        graph.edge_entities.push(e);
+    }
+    while graph.edge_entities.len() > graph.edges.len() {
+        if let Some(e) = graph.edge_entities.pop() {
+            commands.entity(e).despawn();
+        }
+    }
+    for (idx, &(a, b)) in graph.edges.iter().enumerate() {
         if a < n && b < n {
-            let highlighted =
-                graph.selected == Some(a) || graph.selected == Some(b);
-            let col = if highlighted {
-                Color::srgb(1.0, 0.78, 0.3)
-            } else {
-                Color::srgba(0.55, 0.78, 0.95, 0.75)
-            };
-            gizmos.line(graph.positions[a], graph.positions[b], col);
+            let entity = graph.edge_entities[idx];
+            if let Ok(mut tf) = transforms.get_mut(entity) {
+                *tf = edge_transform(graph.positions[a], graph.positions[b]);
+            }
+            if let Ok(mut mat) = mats.get_mut(entity) {
+                let highlighted =
+                    graph.selected == Some(a) || graph.selected == Some(b);
+                mat.0 = if highlighted {
+                    assets.edge_selected_mat.clone()
+                } else {
+                    assets.edge_mat.clone()
+                };
+            }
         }
     }
 
-    // 5. Publish typed snapshot to Dioxus HUD
+    // 5. Project 3D node positions to 2D viewport & publish snapshot to Dioxus HUD
+    let cam_proj = cameras.single().ok().map(|(c, gt, _)| (c, *gt));
     let nodes = (0..n)
-        .map(|i| GraphNodeInfo {
-            id: i,
-            label: graph.labels[i].clone(),
-            degree: graph.degree(i),
+        .map(|i| {
+            let screen_pos = if graph.show_labels {
+                cam_proj.and_then(|(cam, gt)| {
+                    cam.world_to_viewport(&gt, graph.positions[i] + Vec3::Y * 0.6)
+                        .ok()
+                        .map(|p| (p.x, p.y))
+                })
+            } else {
+                None
+            };
+            GraphNodeInfo {
+                id: i,
+                label: graph.labels[i].clone(),
+                degree: graph.degree(i),
+                screen_pos,
+            }
         })
         .collect();
     ui_state.set(GraphSnapshot {
@@ -451,6 +566,7 @@ fn update_graph(
         edge_count: graph.edges.len(),
         energy: graph.energy,
         sim_running: graph.sim_running,
+        show_labels: graph.show_labels,
         selected: graph.selected,
         nodes,
     });
@@ -485,6 +601,30 @@ fn GraphEditorHud() -> Element {
     };
 
     rsx! {
+        // 3D-to-2D projected node labels (crisp Dioxus overlay, non-blocking)
+        if snap.show_labels {
+            div { class: "fixed inset-0 pointer-events-none overflow-hidden",
+                for node in snap.nodes.iter() {
+                    if let Some((sx, sy)) = node.screen_pos {
+                        {
+                            let selected = snap.selected == Some(node.id);
+                            let badge_cls = if selected {
+                                "absolute -translate-x-1/2 -translate-y-full px-1.5 py-0.5 rounded bg-amber-500/85 text-black font-mono text-[10px] font-semibold shadow"
+                            } else {
+                                "absolute -translate-x-1/2 -translate-y-full px-1.5 py-0.5 rounded bg-slate-900/75 border border-cyan-400/35 text-cyan-100 font-mono text-[10px]"
+                            };
+                            rsx! {
+                                div {
+                                    class: "{badge_cls}",
+                                    style: "left: {sx:.1}px; top: {sy:.1}px;",
+                                    "{node.label}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         div { class: "fixed top-4 left-4 w-72 pointer-events-auto ui-interactive",
             GlassPanel { title: "3D Graph Editor".to_string(),
                 div { class: "space-y-1.5 text-xs",
@@ -524,6 +664,11 @@ fn GraphEditorHud() -> Element {
                                 class: "px-2 py-1 rounded bg-white/10 border border-white/20 text-white text-[10px]",
                                 onclick: move |_| send(GraphCmd::ToggleSim),
                                 if snap.sim_running { "Pause Layout" } else { "Resume Layout" }
+                            }
+                            button {
+                                class: "px-2 py-1 rounded bg-white/10 border border-white/20 text-white text-[10px]",
+                                onclick: move |_| send(GraphCmd::ToggleLabels),
+                                if snap.show_labels { "Hide Labels" } else { "Show Labels" }
                             }
                         }
                         div { class: "flex gap-1 pt-1",

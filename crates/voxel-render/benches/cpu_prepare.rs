@@ -32,12 +32,12 @@ use bevy::math::{
     Vec2,
     Vec3,
 };
-use context_editor_kernel::render::runtime_params::{
+use voxel_render::runtime_params::{
     GpuRenderUniforms,
     RenderParams,
 };
-use context_editor_kernel::svo::paging::PageManager;
-use context_editor_kernel::svo::{
+use voxel_svo::svo::paging::PageManager;
+use voxel_svo::svo::{
     VoxelMaterial,
     VoxelWorld,
 };

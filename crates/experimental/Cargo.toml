@@ -1,7 +1,8 @@
 [package]
-name = "context-editor-kernel"
+name = "experimental"
 version = "0.1.0"
 edition = "2021"
+description = "Parked opt-in ECS prototypes (combat, inventory, skill, context_graph, multiplayer, workspace panels)"
 
 [features]
 # Enable SpacetimeDB multiplayer support. Disabled by default because it pulls
@@ -10,10 +11,10 @@ multiplayer = ["dep:spacetimedb-sdk"]
 native-ui = ["ui-shell/native-ui", "editor-tools/native-ui"]
 
 [dependencies]
-ui-shell = { path = "../crates/ui-shell" }
-voxel-svo = { path = "../crates/voxel-svo" }
-voxel-render = { path = "../crates/voxel-render" }
-editor-tools = { path = "../crates/editor-tools" }
+ui-shell = { path = "../ui-shell" }
+voxel-svo = { path = "../voxel-svo" }
+voxel-render = { path = "../voxel-render" }
+editor-tools = { path = "../editor-tools" }
 wgpu = { version = "27.0.1", default-features = false, features = ["webgpu", "webgl"] }
 bevy_rapier3d = { version = "0.33", default-features = false, features = ["dim3"] }
 bytemuck = { version = "1", features = ["derive"] }
@@ -37,10 +38,3 @@ bevy = { version = "0.18", default-features = false, features = ["bevy_winit"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 dioxus = { version = "0.7", features = ["web"] }
 web-sys = { version = "0.3.92", features = ["Window", "Document", "Element", "HtmlElement", "console"] }
-
-[dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
-
-[[bench]]
-name = "cpu_prepare"
-harness = false
