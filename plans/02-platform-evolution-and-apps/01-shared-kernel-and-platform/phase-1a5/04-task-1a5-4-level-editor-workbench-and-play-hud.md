@@ -62,6 +62,7 @@ const _: () = {
 
 - Adding a new field to `VoxelRenderSettings`, `CameraRigSettings`, `EditorState`, or `FrameMetrics` automatically appears in `"right_inspector"` with its `///` doc-comment tooltip — zero edits to `world.rs`.
 - Attempting to place any parameter in both Left and Right panels without `duplicate_fields` fails to compile.
+- **Snapshot & Telemetry Performance Rule:** Throttle `FrameMetrics` UI updates to ~4–5 Hz (`200ms` timer) and only bump `UiState` when the snapshot actually changes (`next != prev`), or keep high-frequency HUD telemetry on its own lightweight `UiState<TelemetrySnapshot>` channel separate from `UiState<InspectorSnapshot>` so Dioxus never re-renders `<select>` dropdowns or sliders at 60+ FPS.
 
 ---
 

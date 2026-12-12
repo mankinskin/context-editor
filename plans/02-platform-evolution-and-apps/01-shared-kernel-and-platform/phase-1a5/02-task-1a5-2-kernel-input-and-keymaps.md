@@ -164,13 +164,23 @@ pub enum CameraAction {
     LookHold, LookLock, OrbitHold, PanHold, ZoomIn, ZoomOut, FocusSelection,
 }
 
+/// Human-readable metadata for any action (single source of truth for `ActionButton`, `HintBar`, and `CommandPalette`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionMeta {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
 /// Implemented by every app's unified action enum (`LevelEditorAction`, `GraphEditorAction`, `StrategyRpgAction`).
 pub trait AppAction: Copy + Eq + std::hash::Hash + Send + Sync + 'static {
+    fn meta(self) -> ActionMeta;
     fn as_global(self) -> Option<GlobalAction>;
     fn as_camera(self) -> Option<CameraAction>;
 }
 ```
 
+- `KeymapProfile::shortcut_label(&self, action: A) -> Option<String>` (and `ResolvedProfile::shortcut_label`) formats the highest-priority active binding for `action` (e.g. `"Ctrl+K"`, `"Tab"`), so every `ActionButton`, `HintBar`, and `CommandPalette` item across all apps reads its label, tooltip, and live shortcut from one single source of truth.
 - Each app embeds `GlobalAction` and `CameraAction` alongside its own domain actions (e.g. `LevelEditorAction::Editor(EditorToolAction)`, `GraphEditorAction::Graph(GraphAction)`, `StrategyRpgAction::Combat(CombatAction)` + `Rts(RtsAction)`).
 - `const _: () = PROFILE.validate();` validates the **entire app's unified enum** in one pass — catching collisions between camera keys and gameplay/graph keys at compile time.
 - `KernelInputPlugin<A>` automatically mirrors `GlobalAction` and `CameraAction` states into `Res<ActionState<GlobalAction>>`, `Res<ActionState<CameraAction>>`, and `Res<AxisState>` every `PreUpdate`, so `camera_rig` and `character_controller` work identically in all three apps with zero app-specific generics.
@@ -210,10 +220,12 @@ pub struct AxisState {
     pub vertical: f32,
     /// Pointer look delta in pixels for the current frame (only when `CameraLook` or pointer-locked).
     pub look_delta: Vec2,
-    /// Scroll wheel zoom delta (only when `!UiWidget` capture).
+    /// Scroll wheel zoom delta (only when `!ui_gate.pointer_over_ui && capture.owner != Some(CaptureTargetId::UI_WIDGET)`).
     pub zoom_delta: f32,
 }
 ```
+
+- Scroll-wheel bindings (`InputCode::ScrollUp` / `InputCode::ScrollDown`) and `AxisState::zoom_delta` are both gated on `!ui_gate.pointer_over_ui && capture.owner != Some(CaptureTargetId::UI_WIDGET)` so scrolling inside a `DockLayout` sidebar or `LogConsole` never zooms the 3D camera.
 
 - `ActionState<A>` maintains two edge sets:
   - `just_pressed(action)` / `just_released(action)` — cleared every render frame (`PreUpdate`).
