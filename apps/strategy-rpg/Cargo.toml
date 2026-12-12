@@ -1,0 +1,32 @@
+[package]
+name = "strategy-rpg"
+version = "0.1.0"
+edition = "2021"
+description = "3D low-fi tactical Strategy RPG with mutable voxel-svo terrain"
+
+[dependencies]
+ui-shell = { path = "../../crates/ui-shell" }
+voxel-svo = { path = "../../crates/voxel-svo", default-features = false }
+bevy = { version = "0.18", default-features = false, features = [
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_gizmos",
+    "bevy_window",
+    "bevy_asset",
+] }
+dioxus = { version = "0.7" }
+futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ui-shell = { path = "../../crates/ui-shell", features = ["native-ui"] }
+bevy = { version = "0.18", default-features = false, features = [
+    "bevy_winit",
+    "x11",
+    "wayland",
+    "bevy_log",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dioxus = { version = "0.7", features = ["web"] }
+wasm-bindgen = "0.2"

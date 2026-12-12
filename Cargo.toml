@@ -5,6 +5,9 @@ members = [
   "crates/voxel-svo",
   "crates/voxel-render",
   "crates/editor-tools",
+  "apps/svo-demo",
+  "apps/graph-editor",
+  "apps/strategy-rpg",
   "kernel",
   "sandbox-app",
 ]

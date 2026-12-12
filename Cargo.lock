@@ -3953,6 +3953,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "graph-editor"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "dioxus",
+ "futures-timer",
+ "ui-shell",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "grid"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7545,6 +7556,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "strategy-rpg"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "dioxus",
+ "futures-timer",
+ "ui-shell",
+ "voxel-svo",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7817,6 +7840,19 @@ checksum = "68c7541fff44b35860c1a7a47a7cadf3e4a304c457b58f9870d9706ece028afc"
 dependencies = [
  "kurbo 0.11.3",
  "siphasher",
+]
+
+[[package]]
+name = "svo-demo"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "dioxus",
+ "futures-timer",
+ "ui-shell",
+ "voxel-render",
+ "voxel-svo",
+ "wasm-bindgen",
 ]
 
 [[package]]
