@@ -21,36 +21,37 @@ Live review of the Phase 1A workbench uncovered four structural issues that must
 
 | Order | Task | File | Primary Crates | Compile-Time Guarantee |
 |---|---|---|---|---|
-| 1 | **Task 1A.5.1** | [01-task-1a5-1-inspectable-and-ui-scenes.md](./01-task-1a5-1-inspectable-and-ui-scenes.md) | `crates/kernel-introspect-derive`, `crates/kernel-introspect`, `crates/voxel-render`, `crates/editor-tools` | Exhaustive `#[derive(Inspectable)]`, mandatory `///` doc tooltips, `const UiSceneSpec::validate()` & move-only `FieldToken<T, F>` (zero runtime lease panics) |
-| 2 | **Task 1A.5.2** | [02-task-1a5-2-kernel-input-and-keymaps.md](./02-task-1a5-2-kernel-input-and-keymaps.md) | New `crates/kernel-input`, `crates/editor-tools`, `apps/level-editor/index.html` | `const fn validate_profile` collision & modifier-overlap checks, open `CaptureTargetId` + `const CaptureChain`, composable `AppAction` projection, focus-loss flush, Native+WASM pointer lock, `FixedUpdate` latching |
-| 3 | **Task 1A.5.3** | [03-task-1a5-3-tooltips-and-in-game-hud.md](./03-task-1a5-3-tooltips-and-in-game-hud.md) | `crates/ui-shell` | Cross-platform `HoverHint` + HTML `title`, `DockLayout` Hint Bar, `ActionButton`, standalone `FieldControl`, and click-through `HudOverlayLayout` in-game UI shell |
-| 4 | **Task 1A.5.4** | [04-task-1a5-4-level-editor-workbench-and-play-hud.md](./04-task-1a5-4-level-editor-workbench-and-play-hud.md) | `apps/level-editor` | Compile-time validated `LEVEL_EDITOR_EDIT_SCENE` (`DockLayout`) + `LEVEL_EDITOR_PLAY_SCENE` (`HudOverlayLayout`), zero duplicate controls, live keymap hints |
+| 1 | **Task 1A.5.1** | [01-task-1a5-1-inspectable-and-ui-scenes.md](./01-task-1a5-1-inspectable-and-ui-scenes.md) | `crates/kernel-introspect-derive`, `crates/kernel-introspect`, `crates/voxel-render`, `crates/editor-tools` | Exhaustive `#[derive(Inspectable)]`, mandatory `///` doc tooltips, `#[inspect(with = "...")]` foreign adapters, `const UiSceneSpec::validate()` (zero runtime lease panics) |
+| 2 | **Task 1A.5.2** | [02-task-1a5-2-kernel-input-and-keymaps.md](./02-task-1a5-2-kernel-input-and-keymaps.md) | New `crates/kernel-input`, `crates/editor-tools`, `apps/level-editor/index.html` | `const`-comparable `Key`/`MouseBtn` + `const fn validate_profile`, open `CaptureTargetId` + `const CaptureChain`, composable `AppAction` + `KernelInputCorePlugin`, focus-loss flush, Web DOM drag/keyboard bridge, `FixedUpdate` latching |
+| 3 | **Task 1A.5.3** | [03-task-1a5-3-tooltips-and-in-game-hud.md](./03-task-1a5-3-tooltips-and-in-game-hud.md) | `crates/ui-shell` | Unified `kernel-introspect` schema types, cross-platform `HoverHint` + HTML `title`, `DockLayout` Hint Bar, `ActionButton`, standalone `FieldControl`, and click-through `HudOverlayLayout` in-game UI shell |
+| 4 | **Task 1A.5.4** | [04-task-1a5-4-level-editor-workbench-and-play-hud.md](./04-task-1a5-4-level-editor-workbench-and-play-hud.md) | `apps/level-editor` | Compile-time validated `LEVEL_EDITOR_EDIT_SCENE` (`DockLayout`) + `LEVEL_EDITOR_PLAY_SCENE` (`HudOverlayLayout`), zero duplicate controls (including single `render_scale`), live keymap hints |
 
 ---
 
 ## Dependency Graph & Cross-Crate Architecture
 
 ```text
-crates/kernel-input          (standalone — zero UI/introspect deps)
-   ▲            ▲
-   │            └──────────────────────────┐
-   │                                       │
+crates/kernel-input          (strictly standalone — zero UI/introspect deps)
+   ▲                 ▲
+   │                 └─────────────────────────┐
+   │                                           │
 crates/kernel-introspect-derive ──► crates/kernel-introspect
-                                           ▲
-                    ┌──────────────────────┼──────────────────────┐
-                    │                      │                      │
-          crates/voxel-render     crates/editor-tools      crates/ui-shell
-                    │                      │                      │
-                    └──────────────────────┼──────────────────────┘
-                                           ▼
-                                  apps/level-editor
-                       (and future apps/graph-editor, apps/strategy-rpg)
+                                               ▲
+                    ┌──────────────────────────┼──────────────────────┐
+                    │                          │                      │
+          crates/voxel-render        crates/editor-tools      crates/ui-shell
+                    │                 (uses kernel-input)     (uses kernel-input
+                    │                          │               & kernel-introspect)
+                    └──────────────────────────┼──────────────────────┘
+                                               ▼
+                                      apps/level-editor
+                           (and future apps/graph-editor, apps/strategy-rpg)
 ```
 
 ### Shared Architectural Pattern: `const` Compile-Time Verification
 Both new kernel subsystems enforce invariants using the same zero-runtime-cost Rust pattern:
 - **`crates/kernel-input`:** `const _: () = PROFILE.validate();` prevents accidental key/modifier collisions across layered bindings; intentional overrides require explicit `override_lower: true`.
-- **`crates/kernel-introspect`:** `const _: () = SCENE.validate();` prevents accidental duplicate UI controls across scene slots; intentional duplicates require explicit `UiSlotSpec::duplicate_fields(...)` or `FieldToken::allow_duplicate()`.
+- **`crates/kernel-introspect`:** `const _: () = SCENE.validate();` prevents accidental duplicate UI controls across scene slots; intentional duplicates require explicit `UiSlotSpec::duplicate_fields(...)`.
 
 ---
 

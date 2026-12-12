@@ -15,16 +15,16 @@ Create a standalone **`crates/kernel-input/`** workspace crate that owns all act
 | Path | Action | Responsibility |
 |---|---|---|
 | `Cargo.toml` | Update | Add `crates/kernel-input` to workspace members |
-| `crates/kernel-input/Cargo.toml` | Create | Depends on `bevy` (minimal features: input, window, ecs) + `ui-shell` (for `UiInputState` or shared capture flag) + `web-sys` on `wasm32` |
-| `crates/kernel-input/src/lib.rs` | Create | `KernelInputPlugin<A>`, `AppAction` projection trait (`GlobalAction`, `CameraAction`), `InputSet` schedule sets in `PreUpdate` & `FixedPostUpdate`, re-exports |
-| `crates/kernel-input/src/chord.rs` | Create | `InputCode`, `Modifiers` bitmask, `ModifierMatch` (`Exact`, `AllowShift`), `KeyChord` (`const`-comparable + human-readable badge formatting e.g. `"Ctrl+K"`, `"Tab"`) |
+| `crates/kernel-input/Cargo.toml` | Create | **Strictly standalone (zero `ui-shell` / `kernel-introspect` deps):** depends only on minimal `bevy` (input, window, ecs) + `web-sys` on `wasm32` |
+| `crates/kernel-input/src/lib.rs` | Create | `KernelInputCorePlugin` (idempotent non-generic shared resources so apps without a custom `AppAction` never panic), `KernelInputPlugin<A>`, `AppAction` projection trait (`GlobalAction`, `CameraAction`), `InputSet` schedule sets in `PreUpdate` & `FixedPostUpdate`, re-exports |
+| `crates/kernel-input/src/chord.rs` | Create | `const`-comparable `#[repr(u16)] Key` & `#[repr(u8)] MouseBtn` (with runtime `From` conversions to Bevy `KeyCode`/`MouseButton`), `InputCode::const_eq`, `Modifiers` bitmask, `ModifierMatch` (`Exact`, `AllowShift`), `KeyChord` + human-readable badge formatting (e.g. `"Ctrl+K"`, `"Tab"`) |
 | `crates/kernel-input/src/keymap.rs` | Create | `GlobalAction`, `CameraAction`, `ActionMeta`, `TriggerKind`, `KeyBinding<A>`, `KeymapLayer<A>`, `KeymapProfile<A>`, `const fn validate_profile`, `KeymapConflict`, and fallible runtime override merging |
 | `crates/kernel-input/src/state.rs` | Create | `ActionState<A>` (dual `Update` + `FixedUpdate` edge buffers), mirrored `ActionState<CameraAction>` / `ActionState<GlobalAction>`, `AxisState` (`move_2d`, `vertical`, `look_delta`, `zoom_delta`), `ActiveProfile<A>` |
-| `crates/kernel-input/src/capture.rs` | Create | Open `CaptureTargetId(&'static str)`, `const CaptureChain` (`validate()`), claim-and-resolve `PointerCaptureState`, and focus-loss / profile-switch flush system |
-| `crates/kernel-input/src/pointer_lock.rs` | Create | `PointerLockController` (Native `CursorOptions` + defensive `wasm32` `web_sys` wrapper) |
+| `crates/kernel-input/src/capture.rs` | Create | `UiInputGate` (`pointer_over_ui`, `pointer_dragging_ui`, `keyboard_captured` — written by `ui-shell`), open `CaptureTargetId(&'static str)`, `const CaptureChain` (`validate()`), claim-and-resolve `PointerCaptureState`, and focus-loss / profile-switch flush system |
+| `crates/kernel-input/src/pointer_lock.rs` | Create | `PointerLockController` (Native `CursorOptions` + defensive `wasm32` `web_sys` wrapper handling browser user-gesture rejections cleanly) |
 | `crates/editor-tools/src/input_actions.rs` | Create | `EditorToolAction`, `LevelEditorAction` (`Global \| Camera \| Editor`), `LEVEL_EDITOR_CAPTURE_CHAIN`, `const` layers (`LAYER_GLOBAL`, `LAYER_PLAY_FPS`, `LAYER_EDIT_FREEFLY`, `LAYER_EDIT_ORBIT`, `LAYER_MODAL_UI`) + `const _: () = ...validate();` |
-| `crates/editor-tools/src/{character,camera_rig,core}.rs` | Update | Read shared `ActionState<CameraAction>`, `AxisState`, `PointerCaptureState` (`CaptureTargetId::CAMERA_RIG`), and `PointerLockController` — zero app-specific action coupling |
-| `apps/level-editor/index.html` | Update | Prevent browser `contextmenu` on `#bevy-canvas`; `preventDefault()` on `Tab`/`Ctrl+K`/`Space` only when `!ui_keyboard_captured()` |
+| `crates/editor-tools/src/{character,camera_rig,core}.rs` | Update | Register `KernelInputCorePlugin` idempotently; read shared `ActionState<CameraAction>`, `AxisState`, `PointerCaptureState` (`CaptureTargetId::CAMERA_RIG`), and `PointerLockController` — zero app-specific action coupling |
+| `apps/level-editor/index.html` | Update | Prevent browser `contextmenu` on `#bevy-canvas`; `preventDefault()` on `Tab`/`Ctrl+K`/`Space` only when `document.body.dataset.uiKeyboardCaptured !== "true"` and `document.activeElement` is not an `input`/`textarea`/`select` |
 
 ---
 
@@ -32,13 +32,34 @@ Create a standalone **`crates/kernel-input/`** workspace crate that owns all act
 
 ### 1. `KeyChord`, `Modifiers` & `ModifierMatch` (`chord.rs`)
 
+Because stable Rust `edition = "2021"` does not allow calling non-`const` `PartialEq::eq` on `bevy::input::keyboard::KeyCode` (which also contains non-primitive variants like `Unidentified(NativeKeyCode)`) or on generic `A: Eq`, `chord.rs` defines lightweight `#[repr(u16)]` `Key` and `#[repr(u8)]` `MouseBtn` enums with runtime `From` conversions to Bevy's `KeyCode` / `MouseButton`:
+
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u16)]
+pub enum Key {
+    KeyA, KeyB, /* ... */ KeyZ,
+    Digit0, Digit1, /* ... */ Digit9,
+    Tab, Space, Escape, Enter, BracketLeft, BracketRight,
+    ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
+    ShiftLeft, ShiftRight, ControlLeft, ControlRight, AltLeft, AltRight,
+    F1, /* ... */ F12,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum MouseBtn { Left, Right, Middle }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputCode {
-    Key(KeyCode),
-    Mouse(MouseButton),
+    Key(Key),
+    Mouse(MouseBtn),
     ScrollUp,
     ScrollDown,
+}
+
+impl InputCode {
+    pub const fn const_eq(self, other: Self) -> bool { /* repr tag + value match */ }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -70,12 +91,12 @@ pub struct KeyChord {
 ```
 
 #### Precedence & Collision Rules in `const fn validate_profile`
-Two bindings `a` and `b` for distinct actions **collide** if `a.chord.input == b.chord.input` and their accepted modifier sets intersect:
-- `Exact(m1)` vs `Exact(m2)` → collides iff `m1 == m2`.
-- `AllowShift(m1)` vs `Exact(m2)` → collides iff `m2 == m1 || m2 == (m1 | SHIFT)`.
-- `AllowShift(m1)` vs `AllowShift(m2)` → collides iff `(m1 & !SHIFT) == (m2 & !SHIFT)`.
+Two bindings `a` and `b` **collide** if `a.chord.input.const_eq(b.chord.input)` and their accepted modifier sets intersect (checked unconditionally without requiring `const` equality on generic `A`):
+- `Exact(m1)` vs `Exact(m2)` → collides iff `m1.0 == m2.0`.
+- `AllowShift(m1)` vs `Exact(m2)` → collides iff `m2.0 == m1.0 || m2.0 == (m1.0 | Modifiers::SHIFT.0)`.
+- `AllowShift(m1)` vs `AllowShift(m2)` → collides iff `(m1.0 & !Modifiers::SHIFT.0) == (m2.0 & !Modifiers::SHIFT.0)`.
 
-Within a single `KeymapLayer<A>`, **any collision is a compile-time error**.
+Within a single `KeymapLayer<A>`, **any duplicate/overlapping chord is a compile-time error**.
 Across stacked layers in a `KeymapProfile<A>` (ordered lowest → highest priority), a collision is a compile-time error **unless** the higher-priority binding explicitly sets `override_lower: true`.
 
 At runtime, evaluation runs in two passes per frame:
@@ -117,14 +138,14 @@ pub struct PointerCaptureState {
 }
 ```
 
-#### Claim-and-Resolve Lifecycle (Zero Cross-App Coupling)
-1. **`InputSet::ProposeCapture` (`PreUpdate`):** On `pointerdown` while `owner.is_none()`, any subsystem whose hit-test / mode precondition succeeds calls `capture.propose(MY_TARGET_ID, button)`:
-   - `ui-shell` only ever proposes `CaptureTargetId::UI_WIDGET`.
+#### Claim-and-Resolve Lifecycle (Zero Cross-App Coupling & Web DOM Parity)
+1. **`InputSet::ProposeCapture` (`PreUpdate`):** On `pointerdown` while `owner.is_none()` (or while `UiInputGate::pointer_dragging_ui` is `true`), any subsystem whose hit-test / mode precondition succeeds calls `capture.propose(MY_TARGET_ID, button)`:
+   - `ui-shell` only ever proposes `CaptureTargetId::UI_WIDGET`. **Web (`wasm32`) nuance:** because the Dioxus `#main` overlay sits above `#bevy-canvas`, DOM clicks on a slider/panel never reach `#bevy-canvas`'s `pointerdown`. `ui-shell` therefore sets `pointer_dragging_ui = true` on DOM `onpointerdown` over `.ui-interactive` and clears it on `window` `pointerup`/`pointercancel`, proposing `CaptureTargetId::UI_WIDGET` throughout the drag even if the pointer leaves the panel onto the canvas.
    - `camera_rig` only ever proposes `CaptureTargetId::CAMERA_RIG`.
    - `apps/level-editor` proposes `GIZMO_HANDLE` / `VOXEL_TOOL`; `apps/graph-editor` proposes `GRAPH_NODE_DRAG` / `GRAPH_LASSO`; `apps/strategy-rpg` proposes `MINIMAP` / `BLUEPRINT_PLACE` / `RTS_BOX_SELECT` / `WORLD_INTERACT`.
 2. **`InputSet::ResolveCapture` (`PreUpdate`):** `kernel-input` looks up each proposal in the app's active `CaptureChain` (which can also switch per mode, e.g., `STRATEGY_RPG_FPS_CHAIN` vs. `STRATEGY_RPG_RTS_CHAIN`) and locks `owner = Some(winner)` to the earliest target in the chain.
 3. **While held:** Only the subsystem matching `owner == Some(MY_TARGET_ID)` processes pointer motion/drag deltas — dragging a UI slider off-panel never leaks into the 3D viewport, and dragging a gizmo, graph node, RTS selection box, or RMB-orbit across a sidebar never stalls.
-4. **Release:** When the captured `button` is released, `Esc` is pressed, or `WindowFocused(false)` fires, `owner` resets to `None`.
+4. **Release:** When the captured `button` is released (and `!pointer_dragging_ui` for `UI_WIDGET`), `Esc` is pressed, or `WindowFocused(false)` fires, `owner` resets to `None`.
 
 ---
 
@@ -203,8 +224,9 @@ pub struct AxisState {
 ### 5. Unified Cross-Platform `PointerLockController` (`pointer_lock.rs`)
 
 - **Native:** Mutates `CursorOptions::grab_mode` (`CursorGrabMode::Locked` vs `CursorGrabMode::None`) and `CursorOptions::visible`.
-- **WASM (`wasm32`):** Calls `canvas.request_pointer_lock()` / `document.exit_pointer_lock()` defensively, handling missing elements or browser rejection/cooldown without panicking, and reading `document.pointer_lock_element().is_some()` as ground truth.
+- **WASM (`wasm32`):** Calls `canvas.request_pointer_lock()` / `document.exit_pointer_lock()` defensively, handling missing elements or browser user-gesture rejection/cooldown without panicking, and always reading `document.pointer_lock_element().is_some()` as ground truth.
 - **Policy:** Only `PLAY` mode (`PROFILE_PLAY_FPS`) requests pointer lock on `LMB` viewport click; `EDIT` profiles **never** request pointer lock.
+- **Web keyboard guard bridge:** `ui-shell`'s `set_ui_keyboard_captured(bool)` mirrors its state onto `document.body.dataset.uiKeyboardCaptured = "true" | "false"` on `wasm32`, so `apps/level-editor/index.html` can safely gate `preventDefault()` on `Tab` / `Ctrl+K` / `Space` without needing direct JS access to Rust's `AtomicBool` (and also skips `preventDefault()` whenever `document.activeElement` is an `input`, `textarea`, or `select`).
 
 ---
 

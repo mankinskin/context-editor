@@ -6,7 +6,7 @@
 
 ## Objective
 
-Eliminate manual, error-prone inspector wiring by introducing a type-driven introspection proc-macro (`crates/kernel-introspect-derive/`) and compile-time UI scene ownership verification (`const UiSceneSpec::validate()` + move-only `FieldToken<T, F>`). Adding or changing a field on any annotated Bevy `Resource` or `Component` automatically updates the inspector schema, enforces mandatory tooltip documentation at compile time, and guarantees no UI scene renders the same field twice unless explicitly exempted.
+Eliminate manual, error-prone inspector wiring by introducing a type-driven introspection proc-macro (`crates/kernel-introspect-derive/`) and compile-time UI scene ownership verification (`const UiSceneSpec::validate()`). Adding or changing a field on any annotated Bevy `Resource` or `Component` automatically updates the inspector schema, enforces mandatory tooltip documentation at compile time, and guarantees no UI scene renders the same field twice unless explicitly exempted.
 
 ---
 
@@ -18,10 +18,10 @@ Eliminate manual, error-prone inspector wiring by introducing a type-driven intr
 | `crates/kernel-introspect-derive/Cargo.toml` | Create | `proc-macro = true`; dependencies: `syn = { version = "2", features = ["full"] }`, `quote = "1"`, `proc-macro2 = "1"` |
 | `crates/kernel-introspect-derive/src/lib.rs` | Create | `#[proc_macro_derive(Inspectable, attributes(inspect))]` and `#[proc_macro_derive(InspectEnum, attributes(inspect))]` |
 | `crates/kernel-introspect/Cargo.toml` | Update | Re-export `kernel-introspect-derive` macros so downstream crates only depend on `kernel-introspect` |
-| `crates/kernel-introspect/src/inspector.rs` | Update | Add `tooltip: String` to `InspectorField`, `Inspectable` / `InspectEnum` / `InspectValue` traits, `FieldRef`, `SectionSchema`, `UiSlotSpec`, `UiSceneSpec::validate()`, `FieldToken<T, F>`, and `AppIntrospectExt` |
+| `crates/kernel-introspect/src/inspector.rs` | Update | Add `tooltip: String` to `InspectorField`, `IntStepper` & `Vec3` to `InspectorFieldKind` / `InspectorValue` + `clamp_value`, `Inspectable` / `InspectEnum` / `InspectValue` traits, `FieldRef`, `SectionSchema`, `UiSlotSpec`, `UiSceneSpec::validate()`, and `AppIntrospectExt` |
 | `crates/voxel-render/src/lib.rs` | Update | Derive `Inspectable` on `VoxelRenderSettings`, `InspectEnum` on `DebugViewMode` |
-| `crates/editor-tools/src/camera_rig.rs` | Update | Derive `Inspectable` on `CameraRigSettings`, `InspectEnum` on `OrthoAxis` (and camera mode selector) |
-| `crates/editor-tools/src/core.rs` | Update | Derive `Inspectable` on `EditorState`, `InspectEnum` on `EditorTool` |
+| `crates/editor-tools/src/camera_rig.rs` | Update | Flatten `CameraRigSettings` (unit `CameraModeKind` + explicit `orbit_target`, `orbit_distance`, `ortho_axis`, `ortho_scale`), remove duplicate `render_scale` (single source of truth on `VoxelRenderSettings`), derive `Inspectable` on `CameraRigSettings` and `InspectEnum` on `CameraModeKind` & `OrthoAxis` |
+| `crates/editor-tools/src/core.rs` | Update | Derive `Inspectable` on `EditorState` (using `#[inspect(with = "...")]` adapter for `VoxelMaterial`), `InspectEnum` on `EditorTool` |
 | `crates/kernel-introspect/src/metrics.rs` | Update | Derive `Inspectable` (all `read_only`) on `FrameMetrics` |
 
 ---
@@ -70,15 +70,16 @@ pub trait InspectValue: Sized {
 }
 ```
 
-#### Built-in `InspectValue` Mappings
-| Rust Type | Default `InspectorFieldKind` | Attribute Override |
+#### Built-in `InspectValue` Mappings & Clamping
+| Rust Type | Default `InspectorFieldKind` | Attribute Override / Clamping |
 |---|---|---|
 | `bool` | `Toggle` | `#[inspect(read_only)]` → `ReadOnlyBadge` |
-| `f32`, `f64` | `FloatScrubber { min, max, step }` | `#[inspect(slider(min = 0.0, max = 1.0, step = 0.05))]` → `Slider` |
-| `u32`, `i32`, `usize` | Integer stepper (`FloatScrubber` / `IntStepper`) | `#[inspect(range(min = 1, max = 8))]`, `#[inspect(read_only)]` |
-| `T: InspectEnum` | `Select { options }` | Automatic variant labels + descriptions |
-| `[f32; 4]`, `LinearRgba`, `VoxelMaterial` | `ColorSwatch` | Clamped `[0.0, 1.0]` per channel |
-| `Vec3` | 3-axis scrubber (`x`, `y`, `z`) | `#[inspect(step = 0.1)]` |
+| `f32`, `f64` | `FloatScrubber { min, max, step }` | `#[inspect(slider(min = 0.0, max = 1.0, step = 0.05))]` → `Slider`; finite + `[min, max]` clamped |
+| `u32`, `i32`, `usize` | `IntStepper { min, max, step }` | `#[inspect(range(min = 1, max = 8, step = 1))]`, `#[inspect(read_only)]`; `[min, max]` clamped in `clamp_value` |
+| `T: InspectEnum` | `Select { options }` | Unit enums only; automatic variant labels + descriptions |
+| `[f32; 4]` | `ColorSwatch` | Clamped `[0.0, 1.0]` per channel |
+| `Vec3` | `Vec3 { step }` (`InspectorValue::Vec3([f32; 3])`) | `#[inspect(step = 0.1)]`; non-finite components sanitized to `0.0` |
+| Foreign types (e.g. `VoxelMaterial`, `LinearRgba`) | Adapter-defined | `#[inspect(with = "module::adapter")]` avoids Rust orphan-rule conflicts and keeps `kernel-introspect` decoupled from `voxel-svo` / `bevy_pbr` |
 | Nested `T: Inspectable` | Flattened prefixed fields or collapsible sub-section | `#[inspect(nested)]` |
 
 ---
@@ -98,14 +99,14 @@ pub struct VoxelRenderSettings { ... }
 - `#[inspect(label = "Custom Label")]` — override auto-title-cased field name.
 - `#[inspect(slider(min = 0.25, max = 1.0, step = 0.05))]` — bounded slider widget.
 - `#[inspect(range(min = 1, max = 8, step = 1))]` — bounded scrubber/stepper.
+- `#[inspect(with = "path::to::adapter")]` — custom `(field_kind, to_value, apply_value)` adapter module for foreign types like `voxel_svo::VoxelMaterial`.
 - `#[inspect(read_only)]` — renders as `ReadOnlyBadge` and rejects edits in `apply_field`.
 
-#### Generated Constants & Typed Field Tokens
+#### Generated Constants
 For every non-skipped field `foo` on `StructName`, the macro emits:
-1. `pub const FIELD_FOO: FieldRef = FieldRef { section: Self::SCHEMA.id, field: "foo" };`
-2. A move-only (`!Clone`, `!Copy`), `#[must_use]` `<StructName>Fields` struct containing `pub foo: FieldToken<StructName, ...>` for hand-composed toolbars or HUDs:
-   - `FieldToken::allow_duplicate(&self, reason: &'static str) -> Self` (explicit editable duplicate)
-   - `FieldToken::read_only_mirror(&self) -> ReadOnlyFieldToken` (explicit read-only HUD/status mirror)
+- `pub const FIELD_FOO: FieldRef = FieldRef { section: Self::SCHEMA.id, field: "foo" };`
+
+*(Single compile-time ownership mechanism: `const UiSceneSpec::validate()` + `FieldRef` constants cover both exhaustive sections and promoted individual fields without generating unused move-only token wrappers that cannot cross Dioxus `Clone + PartialEq` component props.)*
 
 ---
 
@@ -151,9 +152,9 @@ pub struct UiSceneSpec {
 
 | Resource | Section ID | Fields (Exhaustive) | Notes |
 |---|---|---|---|
-| `VoxelRenderSettings` | `"voxel_render"` | `neighbor_blend`, `shadow_rays`, `reflection_rays`, `lod_enabled`, `compact_dag` (`Toggle`); `lod_threshold` (`[1.0, 64.0]`), `lod_softness` (`[0.0, 8.0]`), `split_screen_ratio` (`[0.0, 1.0]`), `render_scale` (`[0.25, 1.0]`); `debug_view_mode` (`Select<DebugViewMode>`) | All 10 fields already have `///` doc comments |
-| `CameraRigSettings` | `"camera_rig"` | `mode` (`Select` + mode-specific fields `orbit_target`, `orbit_distance`, `ortho_axis`, `ortho_scale`), `fov_degrees` (`[25.0, 120.0]`), `render_scale` (`[0.25, 1.0]`), `move_speed` (`[1.0, 64.0]`) | `bookmarks` marked `#[inspect(skip)]` (managed by bookmark UI) |
-| `EditorState` | `"editor_state"` | `enabled` (`Toggle`), `active_tool` (`Select<EditorTool>`), `brush_size` (`[1, 8]`), `current_material` (`ColorSwatch` / RGBA) | `enabled` promoted to toolbar in `LEVEL_EDITOR_EDIT_SCENE` via `SectionExcept` |
+| `VoxelRenderSettings` | `"voxel_render"` | `neighbor_blend`, `shadow_rays`, `reflection_rays`, `lod_enabled`, `compact_dag` (`Toggle`); `lod_threshold` (`[1.0, 64.0]`), `lod_softness` (`[0.0, 8.0]`), `split_screen_ratio` (`[0.0, 1.0]`), `render_scale` (`[0.25, 1.0]`); `debug_view_mode` (`Select<DebugViewMode>`) | Single source of truth for `render_scale`; all 10 fields have `///` doc comments |
+| `CameraRigSettings` | `"camera_rig"` | `mode` (`Select<CameraModeKind>`), `orbit_target` (`Vec3`), `orbit_distance` (`[1.0, 512.0]`), `ortho_axis` (`Select<OrthoAxis>`), `ortho_scale` (`[1.0, 256.0]`), `fov_degrees` (`[25.0, 120.0]`), `move_speed` (`[1.0, 64.0]`) | Refactored from tagged `CameraRigMode` to unit `CameraModeKind` + explicit fields (preserves orbit/ortho state across mode switches); duplicate `render_scale` removed; `bookmarks` marked `#[inspect(skip)]` |
+| `EditorState` | `"editor_state"` | `enabled` (`Toggle`), `active_tool` (`Select<EditorTool>`), `brush_size` (`IntStepper [1, 8]`), `current_material` (`ColorSwatch` via `#[inspect(with = "voxel_material_adapter")]`) | `enabled` promoted to toolbar in `LEVEL_EDITOR_EDIT_SCENE` via `SectionExcept` |
 | `FrameMetrics` | `"frame_metrics"` | `fps`, `frame_ms`, `cpu_prepare_ms`, `svo_node_count`, `svo_brick_count`, `entity_count` | All `#[inspect(read_only)]`; `fps` explicitly mirrored in HUD via `duplicate_fields` |
 
 ---
@@ -168,6 +169,7 @@ pub trait AppIntrospectExt {
 ```
 - `register_inspectable_resource::<T>()` asserts unique `T::SCHEMA.id` at startup (preventing silent overwrites) and registers snapshot/apply closures backed by `T::snapshot_fields` / `T::apply_field`.
 - `register_inspectable_component::<T>()` snapshots/applies against `SelectedEntities::primary()` automatically when an entity is selected.
+- Foreign Bevy components (`Transform`, `DirectionalLight`) are registered via explicit section helpers in `editor-tools` or the app (using `InspectableRegistry::register_section`), keeping `kernel-introspect` free of `bevy_pbr` / `bevy_render` dependencies.
 
 ---
 

@@ -22,7 +22,7 @@ Evolve `crates/ui-shell` from a minimal Dioxus-over-Bevy host (`GlassPanel`, `Tr
    - Floating/pinned `ToolWindow` panels with collapse, opacity, and position persistence.
    - `TabBar` and `SplitPane` for multi-view workflows (e.g., split-screen graphics debugger or side-by-side graph diff).
 2. **Data & Parameter Controls (Compile-Time Single-Owner by Construction)**
-   - `PropertyGrid` / `InspectorRow` + standalone `FieldControl` (numeric drag-scrubbers, bounded sliders, color swatches, enum dropdowns, bitflag toggles, read-only badges) governed by compile-time `const UiSceneSpec::validate()` and move-only `FieldToken<T, F>` handles so duplicate controls in a UI scene fail to compile unless explicitly exempted (`duplicate_fields` / `allow_duplicate`).
+   - `PropertyGrid` / `InspectorRow` + standalone `FieldControl` (numeric drag-scrubbers, bounded sliders, color swatches, enum dropdowns, bitflag toggles, read-only badges) consuming `kernel-introspect` schema types directly and governed by compile-time `const UiSceneSpec::validate()` so duplicate controls in a UI scene fail to compile unless explicitly exempted (`duplicate_fields`).
    - `VirtualTree` / `TreeSection` for large hierarchies (scene graphs, thousands of DAG vertices, faction unit rosters).
    - `DataTable` with sort/filter (economy ledgers, entity lists, profiling timings).
 3. **Command & Timeline Controls**

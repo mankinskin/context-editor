@@ -18,8 +18,8 @@ Wire Tasks `1A.5.1`–`1A.5.3` together in `apps/level-editor/src/world.rs` so t
 | Path | Action | Responsibility |
 |---|---|---|
 | `apps/level-editor/Cargo.toml` | Update | Add `kernel-input` dependency |
-| `apps/level-editor/src/world.rs` | Update | Define `LEVEL_EDITOR_EDIT_SCENE` & `LEVEL_EDITOR_PLAY_SCENE`, register `Inspectable` resources via `AppIntrospectExt`, wire `KernelInputPlugin<EditorAction>`, replace legacy `DebugPanel` in Left sidebar with `Scene & World` tree + presets, and toggle `DockLayout` vs `HudOverlayLayout` on `EditorState::enabled` |
-| `apps/level-editor/index.html` | Verify | Confirm `contextmenu` suppression and `Tab`/`Ctrl+K`/`Space` Web guards work cleanly with `CommandPalette` and text inputs |
+| `apps/level-editor/src/world.rs` | Update | Define `LEVEL_EDITOR_EDIT_SCENE` & `LEVEL_EDITOR_PLAY_SCENE`, register `Inspectable` resources via `AppIntrospectExt` (plus explicit `Transform`/`DirectionalLight` component section adapters), remove `to_property_section` boilerplate (consuming `InspectorSection` directly), wire `KernelInputPlugin<LevelEditorAction>` + `LEVEL_EDITOR_CAPTURE_CHAIN`, replace legacy `DebugPanel` in Left sidebar with `Scene & World` tree + presets, and toggle `DockLayout` vs `HudOverlayLayout` on `EditorState::enabled` |
+| `apps/level-editor/index.html` | Verify | Confirm `contextmenu` suppression and `Tab`/`Ctrl+K`/`Space` Web guards (`data-ui-keyboard-captured` + `document.activeElement`) work cleanly with `CommandPalette` and text inputs |
 
 ---
 

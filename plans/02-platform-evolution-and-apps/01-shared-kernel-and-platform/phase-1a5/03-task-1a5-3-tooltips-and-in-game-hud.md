@@ -17,18 +17,25 @@ Equip `crates/ui-shell` with:
 
 | Path | Action | Responsibility |
 |---|---|---|
+| `crates/ui-shell/Cargo.toml` | Update | Add dependencies on `kernel-introspect` (unify schema types directly, removing duplicate `Property*` structs) and `kernel-input` (update `UiInputGate` & propose `CaptureTargetId::UI_WIDGET`) |
+| `crates/ui-shell/src/bridge.rs` | Update | Mirror `set_ui_keyboard_captured` onto `document.body.dataset.uiKeyboardCaptured` on `wasm32`; track `ui_pointer_dragging` for DOM drags across panel boundaries; sync into `kernel_input::UiInputGate` |
 | `crates/ui-shell/src/components/hint.rs` | Create | `HoverHint` struct (`label`, `description`, `shortcut: Option<String>`), Dioxus `use_context_provider` / `use_hover_hint()` hook, and `HintBar` footer component |
-| `crates/ui-shell/src/components/action_button.rs` | Create | `ActionButton` widget binding label, tooltip, optional shortcut badge (`[Tab]`), active/disabled styling, HTML `title` attribute, and `onmouseenter`/`onmouseleave` `HoverHint` updates |
+| `crates/ui-shell/src/components/action_button.rs` | Create | `ActionButton` widget binding label, tooltip, optional shortcut badge (`[Tab]`), active/disabled styling, HTML `title` attribute, and hover `HoverHint` updates |
 | `crates/ui-shell/src/components/hud_layout.rs` | Create | `HudOverlayLayout` full-viewport click-through in-game UI shell with safe-area anchor slots + modal overlay |
-| `crates/ui-shell/src/components/property_grid.rs` | Update | Add `tooltip: Option<String>` to `PropertyField` & `InspectorRow`; extract reusable `FieldControl` component; wire `title` + `HoverHint` on label hover |
+| `crates/ui-shell/src/components/property_grid.rs` | Update | Unify directly on `kernel_introspect::{InspectorField, InspectorFieldKind, InspectorSection, InspectorValue, InspectorEdit}` (removing duplicate `Property*` types); render `IntStepper` & `Vec3` controls; extract reusable `FieldControl` component; wire `tooltip` (`title` + `HoverHint`) on label hover |
 | `crates/ui-shell/src/components/command_palette.rs` | Update | Add `description: Option<String>` to `PaletteAction`; render description subline + live shortcut pill |
-| `crates/ui-shell/src/components/dock.rs` | Update | Provide `HoverHint` context at root and render slim bottom `HintBar` (`24px` height) showing hovered control description + shortcut or default idle hint |
+| `crates/ui-shell/src/components/dock.rs` | Update | Provide `HoverHint` context at root, wire DOM `onpointerdown` UI-drag tracking on interactive regions, and render slim bottom `HintBar` (`24px` height) showing hovered control description + shortcut or default idle hint |
 | `crates/ui-shell/src/native_ui.css` | Update | Add matching CSS rules for `.hint-bar`, `.action-btn`, `.hud-overlay`, `.hud-anchor-*`, `.hud-modal-backdrop` so Native Blitz/Vello and Web DOM render identically |
-| `crates/ui-shell/src/components.rs` & `src/lib.rs` | Update | Export `HoverHint`, `HintBar`, `ActionButton`, `FieldControl`, `HudOverlayLayout` |
+| `crates/ui-shell/src/components.rs` & `src/lib.rs` | Update | Export `HoverHint`, `HintBar`, `ActionButton`, `FieldControl`, `HudOverlayLayout`, and re-export unified `kernel-introspect` schema types |
 
 ---
 
 ## Detailed Design
+
+### 0. Native Blitz Pre-Flight Check (First Step of Task `1A.5.3`)
+Before wiring every widget in `ui-shell`, run a minimal headless `native-ui` test verifying:
+1. Whether `blitz-dom 0.2.4` + `dioxus-native-dom 0.7` dispatches `onmouseenter`/`onmouseleave` (if not, use `onmousemove`/`onpointerenter` + root container clear as the unified cross-platform hover hook inside `HoverHint`).
+2. Whether `HudOverlayLayout`'s 3×3 CSS Grid (`1fr auto 1fr` × `auto 1fr auto`) lays out cleanly in Taffy/Blitz without collapsing empty cells.
 
 ### 1. Cross-Platform Tooltip & Hint Bar Architecture (`hint.rs`)
 
