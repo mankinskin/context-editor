@@ -1,5 +1,11 @@
 # Architecture Refactoring & Evolution Plan
 
+> **Status: Completed & Closed**
+>
+> Phases 1–3, Phase 4 core (direct `rgba16float` storage texture, parametric 3D octree DDA, incremental dirty-range uploads, Block-DAG popcount compression, 4 SDF meshlet types, cone-widened secondary rays, split-screen debug views), Phase 5 vertical slices for all 4 apps (`sandbox-app`, `apps/svo-demo`, `apps/graph-editor`, `apps/strategy-rpg`), and Phase 6 verification gates are complete and verified on Native + Web (`wasm32`).
+>
+> Deferred to future dedicated plans when needed: dense `4³`/`8³` leaf bricks + frustum-culled streaming `BrickPool`, 1/4-res coarse beam pre-pass, headless `wgpu` compute readback tests, and per-app gameplay/feature specifications (e.g., `strategy-rpg` pixel-art render pipeline & combat/RPG systems).
+
 This folder contains the step-by-step plan to transform `context-editor` from a monolithic, single-sandbox prototype into a clean, modular **2D UI + 3D World** platform capable of hosting multiple independent applications and games:
 
 1. **Level Editor & Graphics Debugger**
