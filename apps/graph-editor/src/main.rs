@@ -241,6 +241,7 @@ fn setup_graph_scene(
     ));
     commands.spawn((
         Camera3d::default(),
+        bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
         Transform::from_xyz(12.0, 7.0, 14.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 }

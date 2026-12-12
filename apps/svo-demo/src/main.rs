@@ -175,6 +175,7 @@ fn build_showcase_scene() -> (VoxelWorld, CompressionStats) {
 fn setup_demo(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
+        bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
         Transform::from_xyz(32.0, 26.0, 72.0)
             .looking_at(Vec3::new(32.0, 8.0, 32.0), Vec3::Y),
     ));

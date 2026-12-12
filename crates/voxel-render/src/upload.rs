@@ -258,6 +258,7 @@ pub fn svo_resize_system(
 /// copies and multi-megabyte uploads on single-voxel edits.
 pub fn svo_paged_upload_system(
     mut voxel_world: ResMut<VoxelWorld>,
+    settings: Option<Res<crate::VoxelRenderSettings>>,
     svo_buffer: Option<Res<SvoDoubleBuffer>>,
     page_table_buf: Option<Res<SvoPageTableBuffer>>,
     render_queue: Res<RenderQueue>,
@@ -299,23 +300,28 @@ pub fn svo_paged_upload_system(
         UploadPlan::Full => {
             render_queue.write_buffer(target, 0, all_bytes);
 
-            // Refresh page table on full syncs.
-            let (_gpu_nodes, page_table_data) =
-                page_manager.0.build(&voxel_world, None);
-            let need_new_pt_buf = page_table_buf
-                .as_ref()
-                .map(|b| b.capacity < page_table_data.len())
-                .unwrap_or(true);
-            let pt_size = page_table_data.len();
-            if need_new_pt_buf && pt_size > 0 {
-                commands.insert_resource(SvoPageTableBuffer::new(
-                    &device, pt_size,
-                ));
-            }
-            if !page_table_data.is_empty() {
-                if let Some(pt_buf) = page_table_buf {
-                    let pt_bytes: &[u8] = cast_slice(&page_table_data);
-                    render_queue.write_buffer(&pt_buf.buffer, 0, pt_bytes);
+            // Refresh page table on full syncs for 8-slot SVOs (skip for
+            // popcount-packed Block-DAGs, which use compact rank indexing).
+            let compact_dag =
+                settings.as_deref().is_some_and(|s| s.compact_dag);
+            if !compact_dag {
+                let (_gpu_nodes, page_table_data) =
+                    page_manager.0.build(&voxel_world, None);
+                let need_new_pt_buf = page_table_buf
+                    .as_ref()
+                    .map(|b| b.capacity < page_table_data.len())
+                    .unwrap_or(true);
+                let pt_size = page_table_data.len();
+                if need_new_pt_buf && pt_size > 0 {
+                    commands.insert_resource(SvoPageTableBuffer::new(
+                        &device, pt_size,
+                    ));
+                }
+                if !page_table_data.is_empty() {
+                    if let Some(pt_buf) = page_table_buf {
+                        let pt_bytes: &[u8] = cast_slice(&page_table_data);
+                        render_queue.write_buffer(&pt_buf.buffer, 0, pt_bytes);
+                    }
                 }
             }
         },

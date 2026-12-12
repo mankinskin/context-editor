@@ -308,6 +308,7 @@ fn setup_rpg(
     ));
     commands.spawn((
         Camera3d::default(),
+        bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
         Transform::from_xyz(22.0, 18.0, 22.0)
             .looking_at(Vec3::new(7.5, 2.5, 7.5), Vec3::Y),
     ));
