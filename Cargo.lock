@@ -5111,6 +5111,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "level-editor"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bevy_ecs",
+ "bevy_rapier3d",
+ "dioxus",
+ "editor-tools",
+ "futures-timer",
+ "getrandom 0.3.4",
+ "log",
+ "serde",
+ "ui-shell",
+ "voxel-render",
+ "voxel-svo",
+ "web-sys",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7035,25 +7054,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
-]
-
-[[package]]
-name = "sandbox-app"
-version = "0.1.0"
-dependencies = [
- "bevy",
- "bevy_ecs",
- "bevy_rapier3d",
- "dioxus",
- "editor-tools",
- "futures-timer",
- "getrandom 0.3.4",
- "log",
- "serde",
- "ui-shell",
- "voxel-render",
- "voxel-svo",
- "web-sys",
 ]
 
 [[package]]

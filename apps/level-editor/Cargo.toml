@@ -1,13 +1,13 @@
 [package]
-name = "sandbox-app"
+name = "level-editor"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ui-shell = { path = "../crates/ui-shell" }
-voxel-svo = { path = "../crates/voxel-svo" }
-voxel-render = { path = "../crates/voxel-render" }
-editor-tools = { path = "../crates/editor-tools" }
+ui-shell = { path = "../../crates/ui-shell" }
+voxel-svo = { path = "../../crates/voxel-svo" }
+voxel-render = { path = "../../crates/voxel-render" }
+editor-tools = { path = "../../crates/editor-tools" }
 dioxus = { version = "0.7" }
 futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }
 log = "0.4"
@@ -26,8 +26,8 @@ bevy_ecs = { version = "0.18" }
 bevy_rapier3d = { version = "0.33", default-features = false, features = ["dim3"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ui-shell = { path = "../crates/ui-shell", features = ["native-ui"] }
-editor-tools = { path = "../crates/editor-tools", features = ["native-ui"] }
+ui-shell = { path = "../../crates/ui-shell", features = ["native-ui"] }
+editor-tools = { path = "../../crates/editor-tools", features = ["native-ui"] }
 
 # getrandom 0.3.x also requires the wasm_js cfg rustflag.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

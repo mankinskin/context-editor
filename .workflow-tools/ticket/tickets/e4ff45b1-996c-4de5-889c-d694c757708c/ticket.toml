@@ -1,7 +1,7 @@
 id = "e4ff45b1-996c-4de5-889c-d694c757708c"
 created_at = "2026-09-18T16:01:34.221939600+00:00"
 title = "context-editor: feasibility gate and stretch prototype exploration (voxel editing, skeletons, selection/light tools, entity editor)"
-state = "planning"
+state = "cancelled"
 component = "context-editor"
 depends_on = ["17100339-4786-4044-aa40-cebaa3019099", "26105679-6b9b-4e0f-b950-87fcf743e492", "9d754852-42f7-49cd-a631-d399699ca9d0"]
 effort = "400"

@@ -1,8 +1,8 @@
-//! World preset functions for the sandbox-app.
+//! World preset functions for `apps/level-editor`.
 //!
 //! Each function has the signature `fn(&mut bevy::prelude::World)` and is
-//! registered with the kernel via [`context_editor_kernel::register_world_presets`]
-//! before calling [`context_editor_kernel::launch`].
+//! registered via [`editor_tools::register_world_presets`] before calling
+//! [`ui_shell::launch_app`].
 //!
 //! Preset 0 — "Default Scene" is the rich bootstrap scene defined in
 //! [`super::bootstrap::paint_default_scene`].

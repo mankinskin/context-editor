@@ -42,7 +42,7 @@ const BASELINE_JSON = path.join(BASELINE_DIR, `${BASELINE_NAME}.json`);
 const ACTUAL_PNG = path.join(BASELINE_DIR, `${BASELINE_NAME}.actual.png`);
 const DIFF_PNG = path.join(BASELINE_DIR, `${BASELINE_NAME}.diff.png`);
 
-const TRUNK_PORT = 8090; // must match sandbox-app/Trunk.toml [serve].port
+const TRUNK_PORT = 8090; // must match apps/level-editor/Trunk.toml [serve].port
 const BASE_URL = `http://127.0.0.1:${TRUNK_PORT}`;
 const VIEWPORT = { width: 960, height: 640 };
 const SERVER_READY_TIMEOUT_MS = 60_000;

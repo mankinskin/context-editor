@@ -9,7 +9,7 @@ members = [
   "apps/svo-demo",
   "apps/graph-editor",
   "apps/strategy-rpg",
-  "sandbox-app",
+  "apps/level-editor",
 ]
 
 [profile.dev]
