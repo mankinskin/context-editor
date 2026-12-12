@@ -84,6 +84,10 @@ pub mod voxel_material_adapter {
 /// Which editing tool is active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, InspectEnum)]
 pub enum EditorTool {
+    /// Select 3D entities or single voxels (Shift+Click to multi-select).
+    Select,
+    /// Click and drag across voxels to define a 3D selection region.
+    BoxSelect,
     /// Add voxels with the active brush material.
     Paint,
     /// Remove voxels inside the active brush radius.
@@ -195,7 +199,8 @@ fn toggle_editor(
     }
 }
 
-/// Switch between Paint (`1`) and Carve (`2`) via [`LevelEditorAction`].
+/// Switch between Select (`V`), BoxSelect (`B`), Paint (`1`), and Carve (`2`)
+/// via [`LevelEditorAction`].
 fn toggle_tool(
     editor_actions: Option<Res<ActionState<LevelEditorAction>>>,
     mut state: ResMut<EditorState>,
@@ -206,6 +211,16 @@ fn toggle_tool(
     let Some(actions) = editor_actions else {
         return;
     };
+    if actions
+        .just_pressed(LevelEditorAction::Editor(EditorToolAction::ToolSelect))
+    {
+        state.active_tool = EditorTool::Select;
+    }
+    if actions.just_pressed(LevelEditorAction::Editor(
+        EditorToolAction::ToolBoxSelect,
+    )) {
+        state.active_tool = EditorTool::BoxSelect;
+    }
     if actions.just_pressed(LevelEditorAction::Editor(EditorToolAction::ToolPaint))
     {
         state.active_tool = EditorTool::Paint;
@@ -334,7 +349,10 @@ fn apply_tool(
     mut svo: ResMut<VoxelWorld>,
     mut undo: ResMut<VoxelUndoStack>,
 ) {
-    if !state.enabled || !capture.is_owned_by(CAPTURE_VOXEL_TOOL) {
+    if !state.enabled
+        || !capture.is_owned_by(CAPTURE_VOXEL_TOOL)
+        || !matches!(state.active_tool, EditorTool::Paint | EditorTool::Carve)
+    {
         if undo.has_active_stroke() {
             undo.commit_stroke();
         }
@@ -346,6 +364,7 @@ fn apply_tool(
         let label = match state.active_tool {
             EditorTool::Paint => "Paint",
             EditorTool::Carve => "Carve",
+            EditorTool::Select | EditorTool::BoxSelect => return,
         };
         undo.begin_stroke(label);
     }
@@ -365,6 +384,7 @@ fn apply_tool(
                 undo.apply_and_record(&mut svo, cell, None);
             });
         },
+        EditorTool::Select | EditorTool::BoxSelect => {},
     }
 }
 

@@ -9,6 +9,7 @@ pub mod debug_overlay;
 pub mod input_actions;
 pub mod presets;
 pub mod sdf_cutting;
+pub mod selection;
 pub mod undo;
 pub mod ux;
 pub mod wireframe_overlay;
@@ -36,6 +37,20 @@ pub use input_actions::{
     PROFILE_EDIT_ORTHO,
     PROFILE_MODAL_UI,
     PROFILE_PLAY_FPS,
+};
+pub use selection::{
+    cut_voxel_region,
+    fill_voxel_region,
+    mirror_voxel_region,
+    rotate_voxel_region_y90,
+    BoxSelectState,
+    MirrorAxis,
+    NonPickable,
+    PickBounds,
+    PickCandidate,
+    PickResult,
+    SelectionPlugin,
+    VoxelClipboard,
 };
 pub use undo::VoxelUndoStack;
 
@@ -147,6 +162,7 @@ impl Plugin for EditorToolsPlugin {
             WireframeOverlayRenderPlugin,
             camera_rig::CameraRigPlugin,
             core::EditorPlugin,
+            selection::SelectionPlugin,
             advanced_tools::AdvancedToolsPlugin,
             sdf_cutting::SdfCuttingPlugin,
             ux::EditorUxPlugin,

@@ -3310,6 +3310,7 @@ dependencies = [
  "bevy",
  "bevy_rapier3d",
  "bytemuck",
+ "diagram-render",
  "dioxus",
  "futures-timer",
  "kernel-input",

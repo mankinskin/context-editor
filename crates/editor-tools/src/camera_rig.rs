@@ -315,6 +315,11 @@ fn camera_rig_orbit_and_ortho_system(
                 return Some(tf.translation);
             }
         }
+        if let Some((min, max)) =
+            selected.as_deref().and_then(|s| s.voxel_region)
+        {
+            return Some((min.as_vec3() + (max + IVec3::ONE).as_vec3()) * 0.5);
+        }
         voxel_hit
             .as_deref()
             .and_then(|h| h.hit.as_ref().map(|info| info.position))

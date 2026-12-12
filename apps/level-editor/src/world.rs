@@ -15,11 +15,18 @@ use editor_tools::{
     core::{
         EditorState,
         EditorTool,
+        VoxelHit,
     },
+    cut_voxel_region,
+    fill_voxel_region,
+    mirror_voxel_region,
+    rotate_voxel_region_y90,
     world_preset_names,
     EditorToolAction,
     EditorToolsPlugin,
     LevelEditorAction,
+    MirrorAxis,
+    VoxelClipboard,
     VoxelUndoStack,
     LEVEL_EDITOR_CAPTURE_CHAIN,
     PROFILE_EDIT_FREEFLY,
@@ -90,13 +97,16 @@ use voxel_svo::{
 const LEVEL_EDITOR_EDIT_SCENE: UiSceneSpec = UiSceneSpec {
     scene_id: "level_editor_edit",
     slots: &[
-        // Promoted top-toolbar control (Mode toggle):
-        UiSlotSpec::fields("toolbar", &[EditorState::FIELD_ENABLED]),
+        // Promoted top-toolbar controls (Mode toggle + Active Tool):
+        UiSlotSpec::fields(
+            "toolbar",
+            &[EditorState::FIELD_ENABLED, EditorState::FIELD_ACTIVE_TOOL],
+        ),
         // Right-hand Inspector owns all remaining EditorState fields + all global parameter structs:
         UiSlotSpec::section_except(
             "right_inspector",
             EditorState::SCHEMA,
-            &[EditorState::FIELD_ENABLED],
+            &[EditorState::FIELD_ENABLED, EditorState::FIELD_ACTIVE_TOOL],
         ),
         UiSlotSpec::section("right_inspector", VoxelRenderSettings::SCHEMA),
         UiSlotSpec::section("right_inspector", CameraRigSettings::SCHEMA),
@@ -144,6 +154,7 @@ struct TelemetrySnapshot {
 #[derive(Clone, Debug, PartialEq)]
 struct LevelEditorSnapshot {
     editor_enabled: bool,
+    active_tool: EditorTool,
     camera_mode: CameraModeKind,
     undo_len: usize,
     redo_len: usize,
@@ -151,7 +162,9 @@ struct LevelEditorSnapshot {
     palette_open: bool,
     status: String,
     scene_entities: Vec<SceneEntityEntry>,
-    selected_entity_bits: Option<u64>,
+    selected_entity_bits: Vec<u64>,
+    voxel_region: Option<(IVec3, IVec3)>,
+    clipboard_voxels: usize,
     inspector_sections: Vec<InspectorSection>,
     logs: Vec<LogEntry>,
 }
@@ -160,6 +173,7 @@ impl Default for LevelEditorSnapshot {
     fn default() -> Self {
         Self {
             editor_enabled: true,
+            active_tool: EditorTool::Paint,
             camera_mode: CameraModeKind::FreeFly,
             undo_len: 0,
             redo_len: 0,
@@ -168,7 +182,9 @@ impl Default for LevelEditorSnapshot {
             status: "EDIT mode (Tab: Play · RMB: Look · Ctrl+K: Commands)"
                 .to_string(),
             scene_entities: Vec::new(),
-            selected_entity_bits: None,
+            selected_entity_bits: Vec::new(),
+            voxel_region: None,
+            clipboard_voxels: 0,
             inspector_sections: Vec::new(),
             logs: Vec::new(),
         }
@@ -178,7 +194,7 @@ impl Default for LevelEditorSnapshot {
 #[derive(Clone, Debug)]
 enum LevelEditorCommand {
     ToggleEditMode,
-    SetPaintMode(bool),
+    SetTool(EditorTool),
     Undo,
     Redo,
     SaveSvo,
@@ -188,6 +204,13 @@ enum LevelEditorCommand {
     SetRenderScale(f32),
     ApplyInspectorEdit(InspectorEdit),
     SelectEntity(Option<u64>),
+    SelectionCopy,
+    SelectionCut,
+    SelectionPaste,
+    SelectionFill,
+    SelectionRotateY,
+    SelectionMirror(MirrorAxis),
+    SelectionClear,
     ApplyPreset(usize),
     SetPaletteOpen(bool),
     ClearLogs,
@@ -468,16 +491,20 @@ fn process_editor_hud_commands(world: &mut World) {
                     },
                 );
             },
-            LevelEditorCommand::SetPaintMode(paint) => {
-                world.resource_mut::<EditorState>().active_tool = if paint {
-                    EditorTool::Paint
-                } else {
-                    EditorTool::Carve
+            LevelEditorCommand::SetTool(tool) => {
+                world.resource_mut::<EditorState>().active_tool = tool;
+                let label = match tool {
+                    EditorTool::Select => "Select",
+                    EditorTool::BoxSelect => "Box Select",
+                    EditorTool::Paint => "Paint",
+                    EditorTool::Carve => "Carve",
                 };
+                world.resource_mut::<SavedSvoSlot>().status =
+                    format!("Tool: {label}");
                 world.resource::<LogRingBuffer>().push(
                     CapturedLogLevel::Info,
                     "editor",
-                    if paint { "Tool: Paint" } else { "Tool: Carve" },
+                    format!("Tool: {label}"),
                 );
             },
             LevelEditorCommand::Undo => {
@@ -648,6 +675,169 @@ fn process_editor_hud_commands(world: &mut World) {
                 if let Some(entity) = valid_entity {
                     selected.select_single(entity);
                 }
+            },
+            LevelEditorCommand::SelectionCopy => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    let clip = VoxelClipboard::copy_from_world(
+                        world.resource::<VoxelWorld>(),
+                        min,
+                        max,
+                    );
+                    let count = clip.voxel_count();
+                    *world.resource_mut::<VoxelClipboard>() = clip;
+                    let msg = format!("Copied {count} voxels");
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "selection",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SelectionCut => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    let clip = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            cut_voxel_region(&mut svo, &mut undo, min, max)
+                        },
+                    );
+                    let count = clip.voxel_count();
+                    *world.resource_mut::<VoxelClipboard>() = clip;
+                    let msg = format!("Cut {count} voxels");
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "selection",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SelectionPaste => {
+                let clip = world.resource::<VoxelClipboard>().clone();
+                if !clip.is_empty() {
+                    let origin = world
+                        .resource::<VoxelHit>()
+                        .hit
+                        .as_ref()
+                        .map(|h| h.cell + h.normal.round().as_ivec3())
+                        .or_else(|| {
+                            world
+                                .resource::<SelectedEntities>()
+                                .voxel_region
+                                .map(|(min, _)| min)
+                        });
+                    if let Some(origin) = origin {
+                        let count = world.resource_scope(
+                            |world, mut undo: Mut<VoxelUndoStack>| {
+                                let mut svo =
+                                    world.resource_mut::<VoxelWorld>();
+                                clip.paste_into_world(
+                                    &mut svo,
+                                    &mut undo,
+                                    origin,
+                                    "Paste Region",
+                                )
+                            },
+                        );
+                        world
+                            .resource_mut::<SelectedEntities>()
+                            .set_voxel_region(
+                                origin,
+                                origin + clip.size - IVec3::ONE,
+                            );
+                        let msg = format!("Pasted {count} voxels at {origin}");
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "selection",
+                            msg,
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::SelectionFill => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                let mat = world.resource::<EditorState>().current_material;
+                if let Some((min, max)) = region {
+                    let count = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            fill_voxel_region(
+                                &mut svo, &mut undo, min, max, mat,
+                            )
+                        },
+                    );
+                    if count > 0 {
+                        let msg = format!("Filled {count} voxels");
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "selection",
+                            msg,
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::SelectionRotateY => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    let (new_min, new_max) = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            rotate_voxel_region_y90(
+                                &mut svo, &mut undo, min, max,
+                            )
+                        },
+                    );
+                    world
+                        .resource_mut::<SelectedEntities>()
+                        .set_voxel_region(new_min, new_max);
+                    let msg = "Rotated voxel region 90° Y".to_string();
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "selection",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SelectionMirror(axis) => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            mirror_voxel_region(
+                                &mut svo, &mut undo, min, max, axis,
+                            );
+                        },
+                    );
+                    let msg = match axis {
+                        MirrorAxis::X => "Mirrored voxel region X".to_string(),
+                        MirrorAxis::Z => "Mirrored voxel region Z".to_string(),
+                    };
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "selection",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SelectionClear => {
+                world.resource_mut::<SelectedEntities>().clear_all();
+                let msg = "Cleared selection".to_string();
+                world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "selection",
+                    msg,
+                );
             },
             LevelEditorCommand::ApplyPreset(index) => {
                 if let Some(name) = world_preset_names().get(index).cloned() {
@@ -820,6 +1010,7 @@ fn sync_editor_hud_state(world: &mut World) {
 
     let next = LevelEditorSnapshot {
         editor_enabled: editor.enabled,
+        active_tool: editor.active_tool,
         camera_mode: rig.mode,
         undo_len: undo.undo_len(),
         redo_len: undo.redo_len(),
@@ -831,7 +1022,16 @@ fn sync_editor_hud_state(world: &mut World) {
             slot.status.clone()
         },
         scene_entities,
-        selected_entity_bits: selected.primary().map(Entity::to_bits),
+        selected_entity_bits: selected
+            .entities
+            .iter()
+            .copied()
+            .map(Entity::to_bits)
+            .collect(),
+        voxel_region: selected.voxel_region,
+        clipboard_voxels: world
+            .get_resource::<VoxelClipboard>()
+            .map_or(0, VoxelClipboard::voxel_count),
         inspector_sections,
         logs,
     };
@@ -861,6 +1061,16 @@ fn palette_actions(
             LevelEditorAction::Global(GlobalAction::ToggleMode),
         ),
         from_action(
+            "tool-select",
+            "Editor",
+            LevelEditorAction::Editor(EditorToolAction::ToolSelect),
+        ),
+        from_action(
+            "tool-box-select",
+            "Editor",
+            LevelEditorAction::Editor(EditorToolAction::ToolBoxSelect),
+        ),
+        from_action(
             "tool-paint",
             "Editor",
             LevelEditorAction::Editor(EditorToolAction::ToolPaint),
@@ -869,6 +1079,50 @@ fn palette_actions(
             "tool-carve",
             "Editor",
             LevelEditorAction::Editor(EditorToolAction::ToolCarve),
+        ),
+        from_action(
+            "selection-copy",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionCopy),
+        ),
+        from_action(
+            "selection-cut",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionCut),
+        ),
+        from_action(
+            "selection-paste",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionPaste),
+        ),
+        from_action(
+            "selection-fill",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionFill),
+        ),
+        from_action(
+            "selection-rotate-y",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionRotateY),
+        ),
+        from_action(
+            "selection-mirror-x",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionMirrorX),
+        ),
+        PaletteAction {
+            id: "selection-mirror-z".into(),
+            label: "Mirror Region Z".into(),
+            description: Some(
+                "Mirror the active voxel selection region along the Z axis (undoable)".into(),
+            ),
+            category: "Selection".into(),
+            shortcut: None,
+        },
+        from_action(
+            "selection-clear",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionClear),
         ),
         from_action(
             "undo",
@@ -952,8 +1206,32 @@ fn dispatch_palette_action(
 ) {
     match id {
         "toggle-edit" => sender.send(LevelEditorCommand::ToggleEditMode),
-        "tool-paint" => sender.send(LevelEditorCommand::SetPaintMode(true)),
-        "tool-carve" => sender.send(LevelEditorCommand::SetPaintMode(false)),
+        "tool-select" => {
+            sender.send(LevelEditorCommand::SetTool(EditorTool::Select))
+        },
+        "tool-box-select" => {
+            sender.send(LevelEditorCommand::SetTool(EditorTool::BoxSelect))
+        },
+        "tool-paint" => {
+            sender.send(LevelEditorCommand::SetTool(EditorTool::Paint))
+        },
+        "tool-carve" => {
+            sender.send(LevelEditorCommand::SetTool(EditorTool::Carve))
+        },
+        "selection-copy" => sender.send(LevelEditorCommand::SelectionCopy),
+        "selection-cut" => sender.send(LevelEditorCommand::SelectionCut),
+        "selection-paste" => sender.send(LevelEditorCommand::SelectionPaste),
+        "selection-fill" => sender.send(LevelEditorCommand::SelectionFill),
+        "selection-rotate-y" => {
+            sender.send(LevelEditorCommand::SelectionRotateY)
+        },
+        "selection-mirror-x" => {
+            sender.send(LevelEditorCommand::SelectionMirror(MirrorAxis::X))
+        },
+        "selection-mirror-z" => {
+            sender.send(LevelEditorCommand::SelectionMirror(MirrorAxis::Z))
+        },
+        "selection-clear" => sender.send(LevelEditorCommand::SelectionClear),
         "undo" => sender.send(LevelEditorCommand::Undo),
         "redo" => sender.send(LevelEditorCommand::Redo),
         "cam-freefly" => {
@@ -1018,6 +1296,24 @@ fn sandbox_root_ui() -> Element {
     let redo_action = LevelEditorAction::Global(GlobalAction::Redo);
     let palette_action =
         LevelEditorAction::Global(GlobalAction::OpenCommandPalette);
+    let select_action = LevelEditorAction::Editor(EditorToolAction::ToolSelect);
+    let box_select_action =
+        LevelEditorAction::Editor(EditorToolAction::ToolBoxSelect);
+    let paint_action = LevelEditorAction::Editor(EditorToolAction::ToolPaint);
+    let carve_action = LevelEditorAction::Editor(EditorToolAction::ToolCarve);
+    let copy_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionCopy);
+    let cut_action = LevelEditorAction::Editor(EditorToolAction::SelectionCut);
+    let paste_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionPaste);
+    let fill_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionFill);
+    let rotate_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionRotateY);
+    let mirror_x_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionMirrorX);
+    let clear_sel_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionClear);
 
     let preset_names = world_preset_names();
 
@@ -1096,6 +1392,40 @@ fn sandbox_root_ui() -> Element {
                         active: true,
                         onclick: move |_| send(LevelEditorCommand::ToggleEditMode),
                     }
+                    span { class: "text-white/20 px-0.5", "|" }
+                    ActionButton {
+                        id: Some("btn-tool-select".to_string()),
+                        label: "Select",
+                        description: select_action.meta().description,
+                        shortcut: profile.shortcut_label(select_action),
+                        active: s.active_tool == EditorTool::Select,
+                        onclick: move |_| send(LevelEditorCommand::SetTool(EditorTool::Select)),
+                    }
+                    ActionButton {
+                        id: Some("btn-tool-box-select".to_string()),
+                        label: "Box",
+                        description: box_select_action.meta().description,
+                        shortcut: profile.shortcut_label(box_select_action),
+                        active: s.active_tool == EditorTool::BoxSelect,
+                        onclick: move |_| send(LevelEditorCommand::SetTool(EditorTool::BoxSelect)),
+                    }
+                    ActionButton {
+                        id: Some("btn-tool-paint".to_string()),
+                        label: "Paint",
+                        description: paint_action.meta().description,
+                        shortcut: profile.shortcut_label(paint_action),
+                        active: s.active_tool == EditorTool::Paint,
+                        onclick: move |_| send(LevelEditorCommand::SetTool(EditorTool::Paint)),
+                    }
+                    ActionButton {
+                        id: Some("btn-tool-carve".to_string()),
+                        label: "Carve",
+                        description: carve_action.meta().description,
+                        shortcut: profile.shortcut_label(carve_action),
+                        active: s.active_tool == EditorTool::Carve,
+                        onclick: move |_| send(LevelEditorCommand::SetTool(EditorTool::Carve)),
+                    }
+                    span { class: "text-white/20 px-0.5", "|" }
                     ActionButton {
                         label: "FreeFly",
                         description: "Unconstrained 6-DoF fly camera (WASD + Q/E + RMB)",
@@ -1177,7 +1507,7 @@ fn sandbox_root_ui() -> Element {
                         default_open: true,
                         for ent in s.scene_entities.clone() {
                             {
-                                let is_sel = s.selected_entity_bits == Some(ent.bits);
+                                let is_sel = s.selected_entity_bits.contains(&ent.bits);
                                 let bits = ent.bits;
                                 rsx! {
                                     button {
@@ -1196,6 +1526,86 @@ fn sandbox_root_ui() -> Element {
                                         },
                                         "{ent.name}"
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // Voxel Region Selection & Group Operations
+                    TreeSection {
+                        label: "Voxel Selection".to_string(),
+                        default_open: true,
+                        div { class: "space-y-2 pt-1",
+                            if let Some((min, max)) = s.voxel_region {
+                                {
+                                    let dims = (max - min) + IVec3::ONE;
+                                    rsx! {
+                                        p { class: "text-[11px] font-mono text-cyan-300",
+                                            "Region: {dims.x}×{dims.y}×{dims.z} ({min.x},{min.y},{min.z})"
+                                        }
+                                    }
+                                }
+                            } else {
+                                p { class: "text-[11px] font-mono text-slate-400",
+                                    "No voxel region (use Select or Box tool)"
+                                }
+                            }
+                            div { class: "flex flex-wrap gap-1",
+                                ActionButton {
+                                    id: Some("btn-sel-copy".to_string()),
+                                    label: "Copy",
+                                    description: copy_action.meta().description,
+                                    shortcut: profile.shortcut_label(copy_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionCopy),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-cut".to_string()),
+                                    label: "Cut",
+                                    description: cut_action.meta().description,
+                                    shortcut: profile.shortcut_label(cut_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionCut),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-paste".to_string()),
+                                    label: format!("Paste ({})", s.clipboard_voxels),
+                                    description: paste_action.meta().description,
+                                    shortcut: profile.shortcut_label(paste_action),
+                                    disabled: s.clipboard_voxels == 0,
+                                    onclick: move |_| send(LevelEditorCommand::SelectionPaste),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-fill".to_string()),
+                                    label: "Fill",
+                                    description: fill_action.meta().description,
+                                    shortcut: profile.shortcut_label(fill_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionFill),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-rotate".to_string()),
+                                    label: "Rot 90°",
+                                    description: rotate_action.meta().description,
+                                    shortcut: profile.shortcut_label(rotate_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionRotateY),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-mirror-x".to_string()),
+                                    label: "Mirror X",
+                                    description: mirror_x_action.meta().description,
+                                    shortcut: profile.shortcut_label(mirror_x_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionMirror(MirrorAxis::X)),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-clear".to_string()),
+                                    label: "Clear",
+                                    description: clear_sel_action.meta().description,
+                                    shortcut: profile.shortcut_label(clear_sel_action),
+                                    disabled: s.voxel_region.is_none() && s.selected_entity_bits.is_empty(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionClear),
                                 }
                             }
                         }

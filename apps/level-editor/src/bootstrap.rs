@@ -1,9 +1,13 @@
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
-use editor_tools::character::{
-    CharacterController,
-    CharacterPlugin,
+use editor_tools::{
+    character::{
+        CharacterController,
+        CharacterPlugin,
+    },
+    NonPickable,
+    PickBounds,
 };
 use voxel_svo::{
     svo::{
@@ -71,6 +75,7 @@ fn setup_baseline_scene(mut commands: Commands) {
     // splat pipeline from the SVO data painted in paint_palette_voxels().
     commands.spawn((
         Name::new("Ground Collider"),
+        NonPickable,
         Transform::from_xyz(SCENE_X, FLOOR_Y - 0.15, SCENE_Z),
         RigidBody::Fixed,
         Collider::cuboid(160.0, 0.15, 160.0),
@@ -82,6 +87,7 @@ fn setup_baseline_scene(mut commands: Commands) {
     // Lights
     commands.spawn((
         Name::new("Point Light"),
+        PickBounds::new(Vec3::splat(3.0)),
         PointLight {
             intensity: 200_000.0,
             shadows_enabled: true,
@@ -92,6 +98,7 @@ fn setup_baseline_scene(mut commands: Commands) {
 
     commands.spawn((
         Name::new("Sun Light"),
+        PickBounds::new(Vec3::splat(3.0)),
         DirectionalLight {
             illuminance: 9_000.0,
             shadows_enabled: true,

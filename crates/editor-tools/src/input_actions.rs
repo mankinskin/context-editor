@@ -39,10 +39,19 @@ const _: () = LEVEL_EDITOR_CAPTURE_CHAIN.validate();
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EditorToolAction {
     PrimaryToolOrGizmo,
+    ToolSelect,
+    ToolBoxSelect,
     ToolPaint,
     ToolCarve,
     BrushSmaller,
     BrushLarger,
+    SelectionCopy,
+    SelectionCut,
+    SelectionPaste,
+    SelectionFill,
+    SelectionRotateY,
+    SelectionMirrorX,
+    SelectionClear,
     GizmoTranslate,
     GizmoRotate,
     GizmoScale,
@@ -167,8 +176,18 @@ impl AppAction for LevelEditorAction {
             },
             Self::Editor(EditorToolAction::PrimaryToolOrGizmo) => ActionMeta {
                 id: "editor.primary_tool",
-                label: "Apply Brush / Gizmo",
-                description: "Apply active paint/carve brush or drag transform gizmo",
+                label: "Apply Tool / Select",
+                description: "Apply active select, box-select, paint/carve brush, or gizmo",
+            },
+            Self::Editor(EditorToolAction::ToolSelect) => ActionMeta {
+                id: "editor.tool_select",
+                label: "Select Tool",
+                description: "Click to select 3D entities or voxels (Shift+Click to multi-select)",
+            },
+            Self::Editor(EditorToolAction::ToolBoxSelect) => ActionMeta {
+                id: "editor.tool_box_select",
+                label: "Box Select Tool",
+                description: "Click and drag across voxels to define a 3D selection region",
             },
             Self::Editor(EditorToolAction::ToolPaint) => ActionMeta {
                 id: "editor.tool_paint",
@@ -189,6 +208,41 @@ impl AppAction for LevelEditorAction {
                 id: "editor.brush_larger",
                 label: "Brush +",
                 description: "Increase voxel brush radius by 1 cell",
+            },
+            Self::Editor(EditorToolAction::SelectionCopy) => ActionMeta {
+                id: "editor.selection_copy",
+                label: "Copy Voxel Region",
+                description: "Copy voxels in the active selection region to the clipboard",
+            },
+            Self::Editor(EditorToolAction::SelectionCut) => ActionMeta {
+                id: "editor.selection_cut",
+                label: "Cut Voxel Region",
+                description: "Copy voxels in the active selection region and clear them (undoable)",
+            },
+            Self::Editor(EditorToolAction::SelectionPaste) => ActionMeta {
+                id: "editor.selection_paste",
+                label: "Paste Voxel Clipboard",
+                description: "Paste copied voxels at the hovered voxel or selection origin (undoable)",
+            },
+            Self::Editor(EditorToolAction::SelectionFill) => ActionMeta {
+                id: "editor.selection_fill",
+                label: "Fill Voxel Region",
+                description: "Fill the active voxel selection region with the current material (undoable)",
+            },
+            Self::Editor(EditorToolAction::SelectionRotateY) => ActionMeta {
+                id: "editor.selection_rotate_y",
+                label: "Rotate Region 90° Y",
+                description: "Rotate the active voxel selection region 90° clockwise around Y (undoable)",
+            },
+            Self::Editor(EditorToolAction::SelectionMirrorX) => ActionMeta {
+                id: "editor.selection_mirror_x",
+                label: "Mirror Region X",
+                description: "Mirror the active voxel selection region along the X axis (undoable)",
+            },
+            Self::Editor(EditorToolAction::SelectionClear) => ActionMeta {
+                id: "editor.selection_clear",
+                label: "Clear Selection",
+                description: "Clear all selected entities and the active voxel region",
             },
             Self::Editor(EditorToolAction::GizmoTranslate) => ActionMeta {
                 id: "editor.gizmo_translate",
@@ -328,8 +382,16 @@ pub const LAYER_EDIT_FREEFLY: KeymapLayer<LevelEditorAction> = KeymapLayer {
             LevelEditorAction::Camera(CameraAction::LookHold),
         ),
         KeyBinding::hold(
-            KeyChord::mouse(MouseBtn::Left),
+            KeyChord::mouse_allow_shift(MouseBtn::Left),
             LevelEditorAction::Editor(EditorToolAction::PrimaryToolOrGizmo),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyV),
+            LevelEditorAction::Editor(EditorToolAction::ToolSelect),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyB),
+            LevelEditorAction::Editor(EditorToolAction::ToolBoxSelect),
         ),
         KeyBinding::press(
             KeyChord::key(Key::Digit1),
@@ -346,6 +408,34 @@ pub const LAYER_EDIT_FREEFLY: KeymapLayer<LevelEditorAction> = KeymapLayer {
         KeyBinding::press(
             KeyChord::key(Key::BracketRight),
             LevelEditorAction::Editor(EditorToolAction::BrushLarger),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::KeyC),
+            LevelEditorAction::Editor(EditorToolAction::SelectionCopy),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::KeyX),
+            LevelEditorAction::Editor(EditorToolAction::SelectionCut),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::KeyV),
+            LevelEditorAction::Editor(EditorToolAction::SelectionPaste),
+        ),
+        KeyBinding::press(
+            KeyChord::shift(Key::KeyF),
+            LevelEditorAction::Editor(EditorToolAction::SelectionFill),
+        ),
+        KeyBinding::press(
+            KeyChord::shift(Key::KeyR),
+            LevelEditorAction::Editor(EditorToolAction::SelectionRotateY),
+        ),
+        KeyBinding::press(
+            KeyChord::shift(Key::KeyM),
+            LevelEditorAction::Editor(EditorToolAction::SelectionMirrorX),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Escape),
+            LevelEditorAction::Editor(EditorToolAction::SelectionClear),
         ),
         KeyBinding::press(
             KeyChord::key(Key::KeyG),
@@ -382,12 +472,20 @@ pub const LAYER_EDIT_ORBIT: KeymapLayer<LevelEditorAction> = KeymapLayer {
             LevelEditorAction::Camera(CameraAction::ZoomOut),
         ),
         KeyBinding::hold(
-            KeyChord::mouse(MouseBtn::Left),
+            KeyChord::mouse_allow_shift(MouseBtn::Left),
             LevelEditorAction::Editor(EditorToolAction::PrimaryToolOrGizmo),
         ),
         KeyBinding::press(
             KeyChord::key(Key::KeyF),
             LevelEditorAction::Camera(CameraAction::FocusSelection),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyV),
+            LevelEditorAction::Editor(EditorToolAction::ToolSelect),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyB),
+            LevelEditorAction::Editor(EditorToolAction::ToolBoxSelect),
         ),
         KeyBinding::press(
             KeyChord::key(Key::Digit1),
@@ -404,6 +502,34 @@ pub const LAYER_EDIT_ORBIT: KeymapLayer<LevelEditorAction> = KeymapLayer {
         KeyBinding::press(
             KeyChord::key(Key::BracketRight),
             LevelEditorAction::Editor(EditorToolAction::BrushLarger),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::KeyC),
+            LevelEditorAction::Editor(EditorToolAction::SelectionCopy),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::KeyX),
+            LevelEditorAction::Editor(EditorToolAction::SelectionCut),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::KeyV),
+            LevelEditorAction::Editor(EditorToolAction::SelectionPaste),
+        ),
+        KeyBinding::press(
+            KeyChord::shift(Key::KeyF),
+            LevelEditorAction::Editor(EditorToolAction::SelectionFill),
+        ),
+        KeyBinding::press(
+            KeyChord::shift(Key::KeyR),
+            LevelEditorAction::Editor(EditorToolAction::SelectionRotateY),
+        ),
+        KeyBinding::press(
+            KeyChord::shift(Key::KeyM),
+            LevelEditorAction::Editor(EditorToolAction::SelectionMirrorX),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Escape),
+            LevelEditorAction::Editor(EditorToolAction::SelectionClear),
         ),
     ],
 };
