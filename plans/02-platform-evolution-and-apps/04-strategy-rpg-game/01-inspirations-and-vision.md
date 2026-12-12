@@ -1,0 +1,47 @@
+# 4.1 — Inspiration Classification & Refined Game Vision
+
+> Parent: [Phase 4 Index](./README.md) · [Plan 02 Index](../README.md)
+
+---
+
+## 1. Classification of the 8 Inspiration Games
+
+Each inspiration contributes specific mechanical pillars while leaving out elements we do *not* need:
+
+| Game | Primary Pillar(s) We Adopt | Core Mechanics / Feel | What We Adapt or Defer |
+|---|---|---|---|
+| **Supreme Commander: Forged Alliance** | Strategic Zoom, Physical Ballistics, Flow Economy, Command UX | Seamless zoom from single unit to full theater; true 3D projectile arcs affected by voxel terrain; continuous rate-based resource flow & opportunity-cost balancing; command queuing, formations, and spreading; 3 clean tech tiers; commander-death stakes. | Replace global instant resource pool with Anno/Syx local physical stocks for material goods (keep flow-rate telemetry for energy/logistics). |
+| **Anno 1503** | Local-Stock Settlement Economy, Production Chains, Peaceful Trade | Each settlement & facility holds its own physical inventory and requires transport/reach to restock; multi-step refinement chains; citizen desires & happiness driving productivity; multi-island (→ multi-biome/planet) specialization and faction trade. | Integrate seamlessly with combat/exploration rather than isolating military as a minor side system. |
+| **Teleglitch** | View-Shadow Fog of War, Top-Down Tactical Tension, Roguelike Stakes, Lo-Fi Functional Aesthetic | Real-time line-of-sight shadow casting from character's eyes behind obstacles even in birds-eye view; tense exploration of derelict/hostile interiors; inventory/crafting survival; crisp lo-fi/pixel-art visual clarity; high-stakes roguelike runs & procedural replayability. | Allow seamless switching between top-down view-shadow, first-person, and strategic RTS camera. |
+| **Songs of Syx** | Individual Agent Fidelity at Massive Scale, Indirect Logistics, Multi-Species Sociology | Every citizen/soldier is an individual agent with needs, skills, health, and morale; smooth micro-to-macro transition from 10 people to tens of thousands; indirect priority/workplace assignment; facility wear & maintenance; markets & regional diplomacy. | Use hierarchical LOD simulation (full physics/AI near camera, statistical/GPU-batched simulation at macro distance) to scale toward millions. |
+| **Spore** | Continuous Scale Progression & Character/Asset Customization | Start as a single personal actor and continuously scale influence into a tribe/squad → settlement → planetary faction → space-faring empire; carry and customize your character, gear, buildings, and vehicles across all stages. | Avoid hard genre walls/disconnected mini-games — all scales coexist in the **same continuous world** and can be zoomed between at any time. |
+| **Minecraft** | Destructible Procedural Voxel World, Gathering & Creative Building | Fully destructible/constructible 3D voxel terrain; manual harvesting → tool/gear crafting → base construction; complete player agency blending survival, exploration, combat, and creative blueprints. | Combine freehand voxel editing with Factorio/Level-Editor reusable **asset blueprints** so large bases are manageable. |
+| **Factorio** | Spatial Logistics Automation, Tech Research, Ecosystem Backlash | Personal RPG character physically present in the world; automated extraction, belts/drones/convoys, refining, and research packs; industrial activity/pollution triggering native wildlife/hostile backlash; tower-defense & spatial bottleneck solving. | Blend automated machines with living citizen workers (Songs of Syx / Anno) so factions can mix biological labor and automation. |
+| **No Man's Sky** | Deterministic Procedural Universe, Seamless Space-to-Surface Planets | 64-bit seed-generated planets with unique biomes, ecosystems, and resource compositions; volumetric voxel terrain with caves, overhangs, and real-time deformation; dynamic LOD from orbit to surface; spacecraft travel between worlds. | Start with a single rich procedural planet (M1–M6) before expanding to multi-planet orbital travel (M8). |
+
+---
+
+## 2. Cross-Cutting Themes & Design Tensions Resolved
+
+### Shared Themes
+1. **Continuous Scale (1 Actor → Millions):** Spore + Songs of Syx + Supreme Commander + Factorio.
+2. **Physicality & Locality:** Real voxel terrain (Minecraft/NMS), real 3D projectile arcs (SupCom), real line-of-sight shadows (Teleglitch), real local resource stocks & transport (Anno/Factorio/Syx).
+3. **Emergent Replayability:** Procedural worlds, ecosystems, factions, and roguelike stakes (Teleglitch + Minecraft + NMS).
+4. **Functional Visuals:** Information-rich, lo-fi / pixel-art / crisp voxel clarity (Teleglitch + SupCom tactical icons + `voxel-render` SDF meshlets) rather than expensive photorealistic art pipelines.
+
+### Key Design Tensions & How We Resolve Them
+- **Roguelike Permadeath (Teleglitch/SupCom Commander) vs. Long-Term Empire Building (Anno/Factorio/Syx):**
+  - *Resolution:* The player's personal character has real mortality/injury stakes. In **Survival/Roguelike mode**, losing your commander without a successor/clone facility ends the run (SupCom ACU / Teleglitch tension). In **Empire/Sandbox mode** (or once cloning/succession is unlocked), you can inhabit another unit in your faction and continue while paying a real strategic cost.
+- **Individual Agent Fidelity (Syx/Anno) vs. Millions of Agents + GPU Scale:**
+  - *Resolution:* **3-Tier Simulation LOD**:
+    - *Tier 0 (Active Bubble):* Full 3D voxel physics, line-of-sight, individual limb/status/inventory, ballistic projectiles.
+    - *Tier 1 (Regional / GPU Batched):* GPU compute-updated positions, flow-field movement, simplified combat & transport ticks.
+    - *Tier 2 (Off-Planet / Strategic):* Deterministic rate-based stock/production/population equations reconciled cleanly when the player zooms in or lands.
+- **Manual RPG Micro vs. Macro RTS Management:**
+  - *Resolution:* **Seamless Control-Mode Switching** + **Deterministic Delegation AI**. When you zoom into FPS/top-down personal mode, your standing RTS orders, workplace priorities, and automated logistics keep running deterministically. When you zoom out to RTS mode, your personal character becomes a selectable command unit.
+
+---
+
+## 3. Refined Game Vision Statement
+
+> **A seamless, real-time voxel Strategy RPG where you begin as a single customizable character on a procedurally generated, destructible planet — fighting with physical ballistics and line-of-sight tension, gathering and crafting to survive, and scaling organically through local-stock colony building, automated supply chains, and multi-species faction leadership into a multi-planet empire where every citizen, creature, and projectile obeys real physical and economic rules.**
