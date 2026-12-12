@@ -3,7 +3,16 @@
 
 use dioxus::prelude::*;
 
-use crate::bridge::set_ui_pointer_over;
+use crate::{
+    bridge::{
+        set_ui_pointer_dragging,
+        set_ui_pointer_over,
+    },
+    components::hint::{
+        use_hover_hint_provider,
+        HintBar,
+    },
+};
 
 /// Multi-region dockable workbench layout over a transparent 3D viewport.
 ///
@@ -23,7 +32,10 @@ pub fn DockLayout(
     #[props(default = "Console".to_string())] bottom_title: String,
     #[props(default = false)] default_bottom_open: bool,
     #[props(default)] center_overlay: Option<Element>,
+    #[props(default = "Ctrl+K Command Palette · Tab Toggle Edit / Play · RMB Drag Camera".to_string())]
+    default_hint: String,
 ) -> Element {
+    let _hint_provider = use_hover_hint_provider();
     let mut left_open = use_signal(move || default_left_open);
     let mut right_open = use_signal(move || default_right_open);
     let mut bottom_open = use_signal(move || default_bottom_open);
@@ -33,6 +45,7 @@ pub fn DockLayout(
             if let Some(toolbar_el) = toolbar {
                 header {
                     class: "dock-toolbar ui-interactive pointer-events-auto flex items-center justify-between gap-2 px-3 py-1.5 border-b border-white/15 bg-slate-950/90 backdrop-blur-md",
+                    onpointerdown: move |_| set_ui_pointer_dragging(true),
                     onmouseenter: move |_| set_ui_pointer_over(true),
                     onmouseleave: move |_| set_ui_pointer_over(false),
                     {toolbar_el}
@@ -44,6 +57,7 @@ pub fn DockLayout(
                     if *left_open.read() {
                         aside {
                             class: "dock-sidebar-left ui-interactive pointer-events-auto w-72 max-w-[30vw] flex flex-col border-r border-white/15 bg-slate-950/85 backdrop-blur-md",
+                            onpointerdown: move |_| set_ui_pointer_dragging(true),
                             onmouseenter: move |_| set_ui_pointer_over(true),
                             onmouseleave: move |_| set_ui_pointer_over(false),
                             div { class: "dock-panel-header flex items-center justify-between px-3 py-1.5 border-b border-white/10 text-xs font-semibold uppercase tracking-wide text-slate-300",
@@ -61,6 +75,7 @@ pub fn DockLayout(
                     } else {
                         div {
                             class: "dock-collapsed-left ui-interactive pointer-events-auto flex flex-col items-center p-1 bg-slate-950/80 border-r border-white/15",
+                            onpointerdown: move |_| set_ui_pointer_dragging(true),
                             onmouseenter: move |_| set_ui_pointer_over(true),
                             onmouseleave: move |_| set_ui_pointer_over(false),
                             button {
@@ -86,6 +101,7 @@ pub fn DockLayout(
                     if *right_open.read() {
                         aside {
                             class: "dock-sidebar-right ui-interactive pointer-events-auto w-80 max-w-[32vw] flex flex-col border-l border-white/15 bg-slate-950/85 backdrop-blur-md",
+                            onpointerdown: move |_| set_ui_pointer_dragging(true),
                             onmouseenter: move |_| set_ui_pointer_over(true),
                             onmouseleave: move |_| set_ui_pointer_over(false),
                             div { class: "dock-panel-header flex items-center justify-between px-3 py-1.5 border-b border-white/10 text-xs font-semibold uppercase tracking-wide text-slate-300",
@@ -103,6 +119,7 @@ pub fn DockLayout(
                     } else {
                         div {
                             class: "dock-collapsed-right ui-interactive pointer-events-auto flex flex-col items-center p-1 bg-slate-950/80 border-l border-white/15",
+                            onpointerdown: move |_| set_ui_pointer_dragging(true),
                             onmouseenter: move |_| set_ui_pointer_over(true),
                             onmouseleave: move |_| set_ui_pointer_over(false),
                             button {
@@ -120,6 +137,7 @@ pub fn DockLayout(
                 if *bottom_open.read() {
                     section {
                         class: "dock-bottom ui-interactive pointer-events-auto h-44 flex flex-col border-t border-white/15 bg-slate-950/90 backdrop-blur-md",
+                        onpointerdown: move |_| set_ui_pointer_dragging(true),
                         onmouseenter: move |_| set_ui_pointer_over(true),
                         onmouseleave: move |_| set_ui_pointer_over(false),
                         div { class: "dock-panel-header flex items-center justify-between px-3 py-1 border-b border-white/10 text-xs font-semibold uppercase tracking-wide text-slate-300",
@@ -137,6 +155,7 @@ pub fn DockLayout(
                 } else {
                     div {
                         class: "dock-collapsed-bottom ui-interactive pointer-events-auto flex items-center justify-between px-3 py-1 border-t border-white/15 bg-slate-950/85",
+                        onpointerdown: move |_| set_ui_pointer_dragging(true),
                         onmouseenter: move |_| set_ui_pointer_over(true),
                         onmouseleave: move |_| set_ui_pointer_over(false),
                         span { class: "text-[11px] uppercase tracking-wide text-slate-400", "{bottom_title}" }
@@ -148,6 +167,8 @@ pub fn DockLayout(
                     }
                 }
             }
+
+            HintBar { default_hint: default_hint }
         }
     }
 }

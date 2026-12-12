@@ -2,14 +2,29 @@
 
 use bevy::prelude::*;
 
+use crate::Inspectable;
+
 /// Rolling per-frame performance and scene statistics.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Inspectable)]
+#[inspect(id = "frame_metrics", title = "Frame Metrics", default_open = false)]
 pub struct FrameMetrics {
+    /// Smoothed frames per second.
+    #[inspect(read_only, label = "FPS")]
     pub fps: f32,
+    /// Smoothed frame duration in milliseconds.
+    #[inspect(read_only, label = "Frame (ms)")]
     pub frame_ms: f32,
+    /// CPU time spent preparing SVO upload buffers in milliseconds.
+    #[inspect(read_only, label = "CPU Prepare (ms)")]
     pub cpu_prepare_ms: f32,
+    /// Active SVO octree node count uploaded to the GPU.
+    #[inspect(read_only, label = "SVO Nodes")]
     pub svo_node_count: usize,
+    /// Active SVO voxel brick count uploaded to the GPU.
+    #[inspect(read_only, label = "SVO Bricks")]
     pub svo_brick_count: usize,
+    /// Total live Bevy ECS entities in the world.
+    #[inspect(read_only, label = "Entities")]
     pub entity_count: usize,
 }
 

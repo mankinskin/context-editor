@@ -29,6 +29,8 @@ bevy = { version = "0.18", default-features = false, features = [
 ] }
 dioxus = { version = "0.7" }
 futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }
+kernel-input = { path = "../kernel-input" }
+kernel-introspect = { path = "../kernel-introspect" }
 
 [target.'cfg(windows)'.dependencies]
 bevy = { version = "0.18", default-features = false, features = ["bevy_winit"] }
@@ -45,7 +47,8 @@ keyboard-types = { version = "0.7", optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { version = "0.18", default-features = false, features = ["bevy_winit", "webgpu"] }
 dioxus = { version = "0.7", features = ["web"] }
-web-sys = { version = "0.3.92", features = ["Window", "Document", "Element", "HtmlElement"] }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3.92", features = ["Window", "Document", "Element", "Event", "EventTarget", "HtmlElement"] }
 
 [dev-dependencies]
 bevy = { version = "0.18", default-features = false, features = ["bevy_pbr"] }

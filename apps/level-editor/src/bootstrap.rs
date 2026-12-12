@@ -70,6 +70,7 @@ fn setup_baseline_scene(mut commands: Commands) {
     // Keep as invisible physics ground plane; voxel terrain is rendered by the
     // splat pipeline from the SVO data painted in paint_palette_voxels().
     commands.spawn((
+        Name::new("Ground Collider"),
         Transform::from_xyz(SCENE_X, FLOOR_Y - 0.15, SCENE_Z),
         RigidBody::Fixed,
         Collider::cuboid(160.0, 0.15, 160.0),
@@ -80,6 +81,7 @@ fn setup_baseline_scene(mut commands: Commands) {
 
     // Lights
     commands.spawn((
+        Name::new("Point Light"),
         PointLight {
             intensity: 200_000.0,
             shadows_enabled: true,
@@ -89,6 +91,7 @@ fn setup_baseline_scene(mut commands: Commands) {
     ));
 
     commands.spawn((
+        Name::new("Sun Light"),
         DirectionalLight {
             illuminance: 9_000.0,
             shadows_enabled: true,
@@ -100,6 +103,7 @@ fn setup_baseline_scene(mut commands: Commands) {
 
     // Camera — first-person character controller with physics
     commands.spawn((
+        Name::new("Main Camera"),
         Camera3d::default(),
         bevy::core_pipeline::tonemapping::Tonemapping::None,
         Transform::from_xyz(SCENE_X, FLOOR_Y + 20.0, SCENE_Z + 60.0)

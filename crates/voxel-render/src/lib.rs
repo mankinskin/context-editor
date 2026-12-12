@@ -28,6 +28,11 @@ use bevy::{
     },
 };
 
+use kernel_introspect::{
+    InspectEnum,
+    Inspectable,
+};
+
 use depth_bridge::DepthBridgeNode;
 use svo_ray_march::SvoRayMarchNode;
 
@@ -37,7 +42,7 @@ use svo_ray_march::SvoRayMarchNode;
 
 /// Graphics debugger visualization mode for the SVO ray-marcher.
 #[repr(u32)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, InspectEnum)]
 pub enum DebugViewMode {
     /// Standard PBR lighting + shadows + reflections.
     #[default]
@@ -47,8 +52,10 @@ pub enum DebugViewMode {
     /// Linearized hit depth grayscale.
     Depth = 2,
     /// Parametric DDA loop-iteration heatmap (green → yellow → red).
+    #[inspect(label = "Steps")]
     TraversalSteps = 3,
     /// Octree hit-depth / LOD level heatmap (blue = coarse, red = finest).
+    #[inspect(label = "LOD")]
     LodLevel = 4,
 }
 
@@ -73,7 +80,8 @@ impl DebugViewMode {
 }
 
 /// Runtime rendering settings consumed by the SVO ray-marcher each frame.
-#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Inspectable)]
+#[inspect(id = "voxel_render", title = "Voxel Render", default_open = true)]
 pub struct VoxelRenderSettings {
     /// Smooth-min neighbor blending for SDF seams (bit 0).
     pub neighbor_blend: bool,
@@ -84,14 +92,17 @@ pub struct VoxelRenderSettings {
     /// Stochastic hierarchical LOD cutoff (bit 3).
     pub lod_enabled: bool,
     /// Screen-space pixel size below which LOD stops descending.
+    #[inspect(range(min = 1.0, max = 64.0, step = 0.5))]
     pub lod_threshold: f32,
     /// Soft-band half-width in pixels around `lod_threshold`.
+    #[inspect(range(min = 0.0, max = 8.0, step = 0.1))]
     pub lod_softness: f32,
     /// Active graphics debugger visualization mode.
     pub debug_view_mode: DebugViewMode,
     /// Optional split-screen ratio in `[0.0, 1.0]` when `debug_view_mode != Lit`.
     /// Pixels left of `split_screen_ratio` render Lit; pixels right render `debug_view_mode`.
     /// `0.0` disables split-screen (full-frame debug view).
+    #[inspect(slider(min = 0.0, max = 1.0, step = 0.05))]
     pub split_screen_ratio: f32,
     /// When `true`, the GPU octree buffer uses popcount-packed Block-DAG indexing
     /// (`first_child + countOneBits(mask & ((1 << ci) - 1))`) instead of 8-slot
@@ -100,6 +111,7 @@ pub struct VoxelRenderSettings {
     /// Internal ray-march resolution multiplier in `[0.25, 1.0]`
     /// (e.g. `0.25`, `0.5`, `0.75`, `1.0`). Blit and depth bridge automatically
     /// upscale to the swapchain `ViewTarget`.
+    #[inspect(slider(min = 0.25, max = 1.0, step = 0.05))]
     pub render_scale: f32,
 }
 

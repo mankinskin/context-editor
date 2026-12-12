@@ -1,31 +1,44 @@
 //! Shared multi-mode camera rig (`FreeFly`, `FpsCharacter`, `OrbitFocus`,
-//! `Orthographic`) with FOV, `render_scale`, and camera bookmarks.
+//! `Orthographic`) with FOV and camera bookmarks.
 //!
-//! Respects [`ui_shell::UiInputState`] so UI pointer/keyboard interaction never
-//! leaks into camera movement.
+//! Reads shared [`kernel_input::ActionState<CameraAction>`], [`kernel_input::AxisState`],
+//! and [`kernel_input::PointerCaptureState`] (`CaptureTargetId::CAMERA_RIG`) so UI
+//! pointer/keyboard interaction and app-specific tools never collide with camera movement.
 
 use bevy::{
     camera::ScalingMode,
-    input::mouse::{
-        AccumulatedMouseMotion,
-        MouseWheel,
-    },
     prelude::*,
 };
-use ui_shell::UiInputState;
-use voxel_render::VoxelRenderSettings;
+use kernel_input::{
+    ActionState,
+    AxisState,
+    CameraAction,
+    CaptureTargetId,
+    InputSet,
+    KernelInputCorePlugin,
+    PointerCaptureState,
+    UiInputGate,
+};
+use kernel_introspect::{
+    InspectEnum,
+    Inspectable,
+};
 
 use crate::{
     character::CharacterController,
     debug_overlay::DebugOverlayState,
 };
 
-/// Canonical viewing direction for [`CameraRigMode::Orthographic`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Canonical viewing direction for [`CameraModeKind::Orthographic`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, InspectEnum)]
 pub enum OrthoAxis {
+    /// Top-down orthographic projection looking along -Y.
     Top,
+    /// Front orthographic projection looking along -Z.
     Front,
+    /// Right-side orthographic projection looking along -X.
     Right,
+    /// Isometric 3/4 orthographic projection.
     #[default]
     Isometric,
 }
@@ -52,32 +65,31 @@ impl OrthoAxis {
 }
 
 /// Active camera control & projection mode.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CameraRigMode {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, InspectEnum)]
+pub enum CameraModeKind {
+    /// Unconstrained 6-DoF fly camera (WASD + Q/E + mouse look).
+    #[default]
     FreeFly,
+    /// Physics-grounded first-person character controller with gravity and jump.
     FpsCharacter,
-    OrbitFocus { target: Vec3, distance: f32 },
-    Orthographic { axis: OrthoAxis, scale: f32 },
+    /// Spherical orbit camera focused on `orbit_target` at `orbit_distance`.
+    OrbitFocus,
+    /// Orthographic projection aligned to `ortho_axis` at `ortho_scale`.
+    Orthographic,
 }
 
-impl Default for CameraRigMode {
-    fn default() -> Self {
-        Self::FreeFly
-    }
-}
-
-impl CameraRigMode {
+impl CameraModeKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::FreeFly => "FreeFly",
             Self::FpsCharacter => "FpsCharacter",
-            Self::OrbitFocus { .. } => "OrbitFocus",
-            Self::Orthographic { .. } => "Orthographic",
+            Self::OrbitFocus => "OrbitFocus",
+            Self::Orthographic => "Orthographic",
         }
     }
 
     pub fn is_orthographic(self) -> bool {
-        matches!(self, Self::Orthographic { .. })
+        matches!(self, Self::Orthographic)
     }
 }
 
@@ -88,29 +100,46 @@ pub struct CameraBookmark {
     pub position: Vec3,
     pub yaw: f32,
     pub pitch: f32,
-    pub mode: CameraRigMode,
+    pub mode: CameraModeKind,
 }
 
 /// Shared camera rig configuration resource.
-#[derive(Resource, Clone, Debug, PartialEq)]
+#[derive(Resource, Clone, Debug, PartialEq, Inspectable)]
+#[inspect(id = "camera_rig", title = "Camera Rig", default_open = true)]
 pub struct CameraRigSettings {
-    pub mode: CameraRigMode,
+    /// Active camera control and projection mode.
+    pub mode: CameraModeKind,
+    /// World-space pivot point used when `mode == OrbitFocus`.
+    #[inspect(step = 0.25)]
+    pub orbit_target: Vec3,
+    /// Spherical distance from `orbit_target` in world units when `mode == OrbitFocus`.
+    #[inspect(range(min = 1.0, max = 512.0, step = 0.5))]
+    pub orbit_distance: f32,
+    /// Canonical viewing axis when `mode == Orthographic`.
+    pub ortho_axis: OrthoAxis,
+    /// Vertical world-unit height of the orthographic frustum.
+    #[inspect(range(min = 1.0, max = 256.0, step = 1.0))]
+    pub ortho_scale: f32,
     /// Vertical field of view in degrees (clamped to `[25.0, 120.0]`).
+    #[inspect(slider(min = 25.0, max = 120.0, step = 1.0), label = "FOV (deg)")]
     pub fov_degrees: f32,
-    /// Internal ray-march resolution multiplier (`0.25 | 0.5 | 0.75 | 1.0`).
-    pub render_scale: f32,
     /// Base camera movement speed in world units per second.
+    #[inspect(range(min = 1.0, max = 64.0, step = 0.5))]
     pub move_speed: f32,
     /// Saved camera bookmarks.
+    #[inspect(skip)]
     pub bookmarks: Vec<CameraBookmark>,
 }
 
 impl Default for CameraRigSettings {
     fn default() -> Self {
         Self {
-            mode: CameraRigMode::FreeFly,
+            mode: CameraModeKind::FreeFly,
+            orbit_target: Vec3::new(2048.0, 1028.0, 2060.0),
+            orbit_distance: 48.0,
+            ortho_axis: OrthoAxis::Isometric,
+            ortho_scale: 32.0,
             fov_degrees: 60.0,
-            render_scale: 1.0,
             move_speed: 8.0,
             bookmarks: Vec::new(),
         }
@@ -118,9 +147,6 @@ impl Default for CameraRigSettings {
 }
 
 impl CameraRigSettings {
-    /// Allowed discrete render-scale presets.
-    pub const RENDER_SCALE_PRESETS: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
-
     /// Save a named bookmark.
     pub fn save_bookmark(
         &mut self,
@@ -158,8 +184,8 @@ pub fn orbit_pose(
 /// Build the Bevy [`Projection`] corresponding to a [`CameraRigSettings`].
 pub fn projection_for_settings(settings: &CameraRigSettings) -> Projection {
     match settings.mode {
-        CameraRigMode::Orthographic { scale, .. } => {
-            let clamped_scale = scale.clamp(1.0, 256.0);
+        CameraModeKind::Orthographic => {
+            let clamped_scale = settings.ortho_scale.clamp(1.0, 256.0);
             Projection::Orthographic(OrthographicProjection {
                 near: -512.0,
                 far: 512.0,
@@ -184,7 +210,12 @@ impl Plugin for CameraRigPlugin {
         &self,
         app: &mut App,
     ) {
+        app.add_plugins(KernelInputCorePlugin);
         app.init_resource::<CameraRigSettings>();
+        app.add_systems(
+            PreUpdate,
+            propose_camera_rig_capture.in_set(InputSet::ProposeCapture),
+        );
         app.add_systems(
             Update,
             (sync_camera_rig_settings, camera_rig_orbit_and_ortho_system),
@@ -192,25 +223,49 @@ impl Plugin for CameraRigPlugin {
     }
 }
 
-/// Sync `CameraRigSettings` → `VoxelRenderSettings::render_scale`,
-/// `DebugOverlayState::free_fly`, and the primary `Camera3d`'s `Projection`.
+/// Propose [`CaptureTargetId::CAMERA_RIG`] on `RMB` (or `MMB` in Orbit/Ortho)
+/// when the pointer is over the 3D viewport (not UI).
+fn propose_camera_rig_capture(
+    settings: Res<CameraRigSettings>,
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    ui_gate: Res<UiInputGate>,
+    mut capture: ResMut<PointerCaptureState>,
+) {
+    if ui_gate.pointer_over_ui || ui_gate.pointer_dragging_ui {
+        return;
+    }
+    match settings.mode {
+        CameraModeKind::FreeFly => {
+            if mouse_buttons.just_pressed(MouseButton::Right) {
+                capture.propose(CaptureTargetId::CAMERA_RIG, MouseButton::Right);
+            }
+        },
+        CameraModeKind::OrbitFocus | CameraModeKind::Orthographic => {
+            if mouse_buttons.just_pressed(MouseButton::Right) {
+                capture.propose(CaptureTargetId::CAMERA_RIG, MouseButton::Right);
+            } else if mouse_buttons.just_pressed(MouseButton::Middle) {
+                capture.propose(
+                    CaptureTargetId::CAMERA_RIG,
+                    MouseButton::Middle,
+                );
+            }
+        },
+        CameraModeKind::FpsCharacter => {},
+    }
+}
+
+/// Sync `CameraRigSettings` → `DebugOverlayState::free_fly` and the primary
+/// `Camera3d`'s `Projection`.
 fn sync_camera_rig_settings(
     settings: Res<CameraRigSettings>,
-    mut render_settings: Option<ResMut<VoxelRenderSettings>>,
     mut debug_state: Option<ResMut<DebugOverlayState>>,
     mut cameras: Query<&mut Projection, With<Camera3d>>,
 ) {
     if !settings.is_changed() {
         return;
     }
-    if let Some(ref mut rs) = render_settings {
-        let clamped = settings.render_scale.clamp(0.25, 1.0);
-        if (rs.render_scale - clamped).abs() > f32::EPSILON {
-            rs.render_scale = clamped;
-        }
-    }
     if let Some(ref mut dbg) = debug_state {
-        dbg.free_fly = !matches!(settings.mode, CameraRigMode::FpsCharacter);
+        dbg.free_fly = !matches!(settings.mode, CameraModeKind::FpsCharacter);
     }
     let next_proj = projection_for_settings(&settings);
     for mut proj in &mut cameras {
@@ -218,38 +273,37 @@ fn sync_camera_rig_settings(
     }
 }
 
-/// Interactive orbit and orthographic camera controls gated by [`UiInputState`].
+/// Interactive orbit and orthographic camera controls driven by `kernel-input`.
 fn camera_rig_orbit_and_ortho_system(
     mut settings: ResMut<CameraRigSettings>,
-    ui_input: Option<Res<UiInputState>>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
-    mouse_motion: Res<AccumulatedMouseMotion>,
-    mut wheel_events: MessageReader<MouseWheel>,
+    axes: Res<AxisState>,
+    cam_actions: Res<ActionState<CameraAction>>,
+    capture: Res<PointerCaptureState>,
     mut query: Query<(&mut Transform, &mut CharacterController), With<Camera3d>>,
 ) {
-    let ui_blocked = ui_input
-        .as_deref()
-        .is_some_and(|u| u.pointer_over_ui || u.keyboard_captured);
-    if ui_blocked {
-        wheel_events.clear();
-        return;
-    }
-
-    let scroll_y: f32 = wheel_events.read().map(|e| e.y).sum();
-    let delta = mouse_motion.delta;
+    let camera_captured = capture.is_owned_by(CaptureTargetId::CAMERA_RIG);
+    let delta = if camera_captured {
+        axes.look_delta
+    } else {
+        Vec2::ZERO
+    };
+    let scroll_y = axes.zoom_delta;
 
     match settings.mode {
-        CameraRigMode::OrbitFocus {
-            mut target,
-            mut distance,
-        } => {
+        CameraModeKind::OrbitFocus => {
+            let mut target = settings.orbit_target;
+            let mut distance = settings.orbit_distance;
             let mut changed = false;
             for (mut tf, mut ctrl) in &mut query {
-                if mouse_buttons.pressed(MouseButton::Left) && delta != Vec2::ZERO {
+                if camera_captured
+                    && cam_actions.pressed(CameraAction::OrbitHold)
+                    && delta != Vec2::ZERO
+                {
                     ctrl.yaw -= delta.x * 0.005;
                     ctrl.pitch = (ctrl.pitch - delta.y * 0.005).clamp(-1.52, 1.52);
                     changed = true;
-                } else if mouse_buttons.pressed(MouseButton::Right)
+                } else if camera_captured
+                    && cam_actions.pressed(CameraAction::PanHold)
                     && delta != Vec2::ZERO
                 {
                     let right = *tf.right();
@@ -268,10 +322,13 @@ fn camera_rig_orbit_and_ortho_system(
                 tf.rotation = rot;
             }
             if changed {
-                settings.mode = CameraRigMode::OrbitFocus { target, distance };
+                settings.orbit_target = target;
+                settings.orbit_distance = distance;
             }
         },
-        CameraRigMode::Orthographic { axis, mut scale } => {
+        CameraModeKind::Orthographic => {
+            let axis = settings.ortho_axis;
+            let mut scale = settings.ortho_scale;
             let (yaw, pitch) = axis.yaw_pitch();
             let rot = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
             let mut changed = false;
@@ -279,8 +336,9 @@ fn camera_rig_orbit_and_ortho_system(
                 ctrl.yaw = yaw;
                 ctrl.pitch = pitch;
                 tf.rotation = rot;
-                if (mouse_buttons.pressed(MouseButton::Left)
-                    || mouse_buttons.pressed(MouseButton::Right))
+                if camera_captured
+                    && (cam_actions.pressed(CameraAction::OrbitHold)
+                        || cam_actions.pressed(CameraAction::PanHold))
                     && delta != Vec2::ZERO
                 {
                     let right = *tf.right();
@@ -295,10 +353,10 @@ fn camera_rig_orbit_and_ortho_system(
                 }
             }
             if changed {
-                settings.mode = CameraRigMode::Orthographic { axis, scale };
+                settings.ortho_scale = scale;
             }
         },
-        CameraRigMode::FreeFly | CameraRigMode::FpsCharacter => {},
+        CameraModeKind::FreeFly | CameraModeKind::FpsCharacter => {},
     }
 }
 
@@ -323,7 +381,7 @@ mod tests {
     #[test]
     fn projection_switches_between_perspective_and_orthographic() {
         let mut settings = CameraRigSettings {
-            mode: CameraRigMode::FreeFly,
+            mode: CameraModeKind::FreeFly,
             fov_degrees: 75.0,
             ..default()
         };
@@ -334,10 +392,9 @@ mod tests {
             _ => panic!("expected perspective projection"),
         }
 
-        settings.mode = CameraRigMode::Orthographic {
-            axis: OrthoAxis::Top,
-            scale: 48.0,
-        };
+        settings.mode = CameraModeKind::Orthographic;
+        settings.ortho_axis = OrthoAxis::Top;
+        settings.ortho_scale = 48.0;
         match projection_for_settings(&settings) {
             Projection::Orthographic(o) => match o.scaling_mode {
                 ScalingMode::FixedVertical { viewport_height } => {

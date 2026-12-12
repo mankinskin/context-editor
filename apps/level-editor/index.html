@@ -74,7 +74,38 @@
           if (typeof canvas.focus === "function") canvas.focus();
         }
 
-        window.addEventListener("load", focusCanvas);
+        window.addEventListener("load", function () {
+          focusCanvas();
+          var canvas = document.getElementById("bevy-canvas");
+          if (canvas) {
+            // Suppress browser context menu on RMB camera drag.
+            canvas.addEventListener("contextmenu", function (evt) {
+              evt.preventDefault();
+            });
+          }
+        });
+        window.addEventListener("keydown", function (evt) {
+          var active = document.activeElement;
+          var inTextField =
+            active &&
+            (active.tagName === "INPUT" ||
+              active.tagName === "TEXTAREA" ||
+              active.tagName === "SELECT" ||
+              active.isContentEditable);
+          if (
+            inTextField ||
+            document.body.dataset.uiKeyboardCaptured === "true"
+          ) {
+            return;
+          }
+          if (
+            evt.key === "Tab" ||
+            evt.key === " " ||
+            ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === "k")
+          ) {
+            evt.preventDefault();
+          }
+        });
         window.addEventListener("pointerdown", function (evt) {
           var target = evt.target;
           if (

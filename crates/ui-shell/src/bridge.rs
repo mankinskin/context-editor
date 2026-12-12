@@ -25,6 +25,7 @@ use bevy::prelude::{
     ResMut,
     Resource,
 };
+use kernel_input::UiInputGate;
 
 use crate::UiInputState;
 
@@ -33,6 +34,7 @@ use crate::UiInputState;
 // ---------------------------------------------------------------------------
 
 static UI_POINTER_OVER: AtomicBool = AtomicBool::new(false);
+static UI_POINTER_DRAGGING: AtomicBool = AtomicBool::new(false);
 static UI_KEYBOARD_CAPTURED: AtomicBool = AtomicBool::new(false);
 
 /// Mark whether the pointer is currently over an interactive 2D UI element.
@@ -40,10 +42,32 @@ pub fn set_ui_pointer_over(captured: bool) {
     UI_POINTER_OVER.store(captured, Ordering::Relaxed);
 }
 
+/// Mark whether a DOM pointer drag started on an interactive 2D UI element.
+/// On `wasm32`, a one-time `window` `pointerup`/`pointercancel` listener clears
+/// this automatically even if the pointer leaves the UI panel onto the canvas.
+pub fn set_ui_pointer_dragging(dragging: bool) {
+    UI_POINTER_DRAGGING.store(dragging, Ordering::Relaxed);
+    #[cfg(target_arch = "wasm32")]
+    if dragging {
+        ensure_web_pointer_release_listeners();
+    }
+}
+
 /// Mark whether a 2D UI control or modal (such as `CommandPalette` or a text
-/// input) currently captures keyboard input.
+/// input) currently captures keyboard input. Mirrors onto
+/// `document.body.dataset.uiKeyboardCaptured` on `wasm32`.
 pub fn set_ui_keyboard_captured(captured: bool) {
     UI_KEYBOARD_CAPTURED.store(captured, Ordering::Relaxed);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(body) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.body())
+    {
+        let _ = body.set_attribute(
+            "data-ui-keyboard-captured",
+            if captured { "true" } else { "false" },
+        );
+    }
 }
 
 /// Read the explicit UI pointer-capture flag.
@@ -51,17 +75,65 @@ pub fn ui_pointer_over() -> bool {
     UI_POINTER_OVER.load(Ordering::Relaxed)
 }
 
+/// Read the explicit UI pointer-drag flag.
+pub fn ui_pointer_dragging() -> bool {
+    UI_POINTER_DRAGGING.load(Ordering::Relaxed)
+}
+
 /// Read the explicit UI keyboard-capture flag.
 pub fn ui_keyboard_captured() -> bool {
     UI_KEYBOARD_CAPTURED.load(Ordering::Relaxed)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn ensure_web_pointer_release_listeners() {
+    use std::sync::Once;
+    use wasm_bindgen::{
+        closure::Closure,
+        JsCast,
+    };
+
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(
+            |_evt: web_sys::Event| {
+                UI_POINTER_DRAGGING.store(false, Ordering::Relaxed);
+            },
+        );
+        let _ = window.add_event_listener_with_callback(
+            "pointerup",
+            cb.as_ref().unchecked_ref(),
+        );
+        let _ = window.add_event_listener_with_callback(
+            "pointercancel",
+            cb.as_ref().unchecked_ref(),
+        );
+        cb.forget();
+    });
+}
+
 /// Bevy `PreUpdate` system that propagates DOM/modal UI capture flags into
-/// [`UiInputState`]. On native targets, `NativeUiPlugin` also ORs its Blitz
-/// hit-test & focus state on top of these flags.
-pub fn sync_ui_input_state(mut ui_input: ResMut<UiInputState>) {
-    ui_input.pointer_over_ui = ui_pointer_over();
-    ui_input.keyboard_captured = ui_keyboard_captured();
+/// [`UiInputState`] and [`kernel_input::UiInputGate`]. On native targets,
+/// `NativeUiPlugin` also ORs its Blitz hit-test & focus state on top.
+pub fn sync_ui_input_state(
+    mut ui_input: ResMut<UiInputState>,
+    mut ui_gate: Option<ResMut<UiInputGate>>,
+) {
+    let pointer_over = ui_pointer_over();
+    let pointer_dragging = ui_pointer_dragging();
+    let keyboard_captured = ui_keyboard_captured();
+
+    ui_input.pointer_over_ui = pointer_over || pointer_dragging;
+    ui_input.keyboard_captured = keyboard_captured;
+
+    if let Some(ref mut gate) = ui_gate {
+        gate.pointer_over_ui = pointer_over;
+        gate.pointer_dragging_ui = pointer_dragging;
+        gate.keyboard_captured = keyboard_captured;
+    }
 }
 
 // ---------------------------------------------------------------------------

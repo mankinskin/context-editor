@@ -7,25 +7,40 @@ use diagram_render::{
 };
 use dioxus::prelude::*;
 use editor_tools::{
+    apply_registered_preset,
     camera_rig::{
-        CameraRigMode,
+        CameraModeKind,
         CameraRigSettings,
-        OrthoAxis,
     },
     core::{
         EditorState,
         EditorTool,
     },
-    debug_overlay::{
-        DebugOverlayState,
-        DebugPanel,
-    },
+    world_preset_names,
+    EditorToolAction,
     EditorToolsPlugin,
+    LevelEditorAction,
     VoxelUndoStack,
+    LEVEL_EDITOR_CAPTURE_CHAIN,
+    PROFILE_EDIT_FREEFLY,
+    PROFILE_EDIT_ORBIT,
+    PROFILE_EDIT_ORTHO,
+    PROFILE_MODAL_UI,
+    PROFILE_PLAY_FPS,
+};
+use kernel_input::{
+    ActionState,
+    ActiveProfile,
+    AppAction,
+    GlobalAction,
+    KernelInputPlugin,
+    KeymapProfile,
 };
 use kernel_introspect::{
+    AppIntrospectExt,
     CapturedLogLevel,
     FrameMetrics,
+    Inspectable,
     InspectableRegistry,
     InspectorEdit,
     InspectorField,
@@ -34,32 +49,32 @@ use kernel_introspect::{
     InspectorValue,
     KernelIntrospectPlugin,
     LogRingBuffer,
+    SelectedEntities,
+    UiSceneSpec,
+    UiSlotSpec,
 };
 use ui_shell::{
     launch_app,
     ui_command_channel,
     ui_state_channel,
+    ActionButton,
     AppShellConfig,
     CommandPalette,
     DockLayout,
+    HudOverlayLayout,
     LogConsole,
     LogEntry,
     LogLevel,
     PaletteAction,
-    PropertyChange,
-    PropertyField,
     PropertyGrid,
-    PropertyKind,
-    PropertySection,
-    PropertyValue,
     ReadOnlyBadge,
+    TreeSection,
     UiCommandSender,
     UiCommands,
     UiState,
     UiStateHandle,
 };
 use voxel_render::{
-    DebugViewMode,
     VoxelRenderPlugin,
     VoxelRenderSettings,
 };
@@ -68,33 +83,92 @@ use voxel_svo::{
     VoxelWorld,
 };
 
+// ---------------------------------------------------------------------------
+// Compile-Time Validated UI Scenes (Zero Accidental Duplicate Controls)
+// ---------------------------------------------------------------------------
+
+const LEVEL_EDITOR_EDIT_SCENE: UiSceneSpec = UiSceneSpec {
+    scene_id: "level_editor_edit",
+    slots: &[
+        // Promoted top-toolbar control (Mode toggle):
+        UiSlotSpec::fields("toolbar", &[EditorState::FIELD_ENABLED]),
+        // Right-hand Inspector owns all remaining EditorState fields + all global parameter structs:
+        UiSlotSpec::section_except(
+            "right_inspector",
+            EditorState::SCHEMA,
+            &[EditorState::FIELD_ENABLED],
+        ),
+        UiSlotSpec::section("right_inspector", VoxelRenderSettings::SCHEMA),
+        UiSlotSpec::section("right_inspector", CameraRigSettings::SCHEMA),
+        UiSlotSpec::section("right_inspector", FrameMetrics::SCHEMA),
+        // Explicit read-only telemetry mirror in Left panel header:
+        UiSlotSpec::duplicate_fields(
+            "left_badges",
+            &[FrameMetrics::FIELD_FPS, FrameMetrics::FIELD_SVO_NODE_COUNT],
+        ),
+    ],
+};
+
+const LEVEL_EDITOR_PLAY_SCENE: UiSceneSpec = UiSceneSpec {
+    scene_id: "level_editor_play",
+    slots: &[UiSlotSpec::fields(
+        "hud_top_left",
+        &[FrameMetrics::FIELD_FPS, FrameMetrics::FIELD_FRAME_MS],
+    )],
+};
+
+const _: () = {
+    LEVEL_EDITOR_EDIT_SCENE.validate();
+    LEVEL_EDITOR_PLAY_SCENE.validate();
+};
+
+// ---------------------------------------------------------------------------
+// Bridge State & Commands
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SceneEntityEntry {
+    bits: u64,
+    name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TelemetrySnapshot {
+    fps: f32,
+    frame_ms: f32,
+    svo_nodes: usize,
+    left_badges: Vec<InspectorField>,
+    play_hud_fields: Vec<InspectorField>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct LevelEditorSnapshot {
     editor_enabled: bool,
-    paint_mode: bool,
-    brush_size: u32,
+    camera_mode: CameraModeKind,
     undo_len: usize,
     redo_len: usize,
-    saved_bytes: Option<usize>,
     show_test_gizmo: bool,
-    fps: f32,
+    palette_open: bool,
     status: String,
-    inspector_sections: Vec<PropertySection>,
+    scene_entities: Vec<SceneEntityEntry>,
+    selected_entity_bits: Option<u64>,
+    inspector_sections: Vec<InspectorSection>,
     logs: Vec<LogEntry>,
 }
 
 impl Default for LevelEditorSnapshot {
     fn default() -> Self {
         Self {
-            editor_enabled: false,
-            paint_mode: true,
-            brush_size: 2,
+            editor_enabled: true,
+            camera_mode: CameraModeKind::FreeFly,
             undo_len: 0,
             redo_len: 0,
-            saved_bytes: None,
             show_test_gizmo: false,
-            fps: 0.0,
-            status: "Ready (press E to edit)".to_string(),
+            palette_open: false,
+            status: "EDIT mode (Tab: Play · RMB: Look · Ctrl+K: Commands)"
+                .to_string(),
+            scene_entities: Vec::new(),
+            selected_entity_bits: None,
             inspector_sections: Vec::new(),
             logs: Vec::new(),
         }
@@ -105,15 +179,17 @@ impl Default for LevelEditorSnapshot {
 enum LevelEditorCommand {
     ToggleEditMode,
     SetPaintMode(bool),
-    AdjustBrush(i32),
     Undo,
     Redo,
     SaveSvo,
     LoadSvo,
     ToggleTestGizmo,
-    SetCameraMode(CameraRigMode),
+    SetCameraMode(CameraModeKind),
     SetRenderScale(f32),
     ApplyInspectorEdit(InspectorEdit),
+    SelectEntity(Option<u64>),
+    ApplyPreset(usize),
+    SetPaletteOpen(bool),
     ClearLogs,
 }
 
@@ -122,10 +198,40 @@ struct SavedSvoSlot {
     bytes: Option<Vec<u8>>,
     status: String,
     show_test_gizmo: bool,
+    palette_open: bool,
+}
+
+#[derive(Resource)]
+struct EditModeCameraMemory {
+    last_edit_mode: CameraModeKind,
+    was_editor_enabled: bool,
+}
+
+impl Default for EditModeCameraMemory {
+    fn default() -> Self {
+        Self {
+            last_edit_mode: CameraModeKind::FreeFly,
+            was_editor_enabled: true,
+        }
+    }
+}
+
+#[derive(Resource)]
+struct TelemetryThrottle {
+    timer: Timer,
+}
+
+impl Default for TelemetryThrottle {
+    fn default() -> Self {
+        Self {
+            timer: Timer::from_seconds(0.2, TimerMode::Repeating),
+        }
+    }
 }
 
 struct LevelEditorBridge {
     state: UiStateHandle<LevelEditorSnapshot>,
+    telemetry: UiStateHandle<TelemetrySnapshot>,
     commands: UiCommandSender<LevelEditorCommand>,
 }
 
@@ -137,168 +243,93 @@ fn editor_bridge() -> &'static LevelEditorBridge {
         .expect("LevelEditorBridge initialized before launch_app")
 }
 
-fn to_property_section(sec: InspectorSection) -> PropertySection {
-    PropertySection {
-        id: sec.id,
-        title: sec.title,
-        default_open: sec.default_open,
-        fields: sec
-            .fields
-            .into_iter()
-            .map(|f| PropertyField {
-                id: f.id,
-                label: f.label,
-                kind: match f.kind {
-                    InspectorFieldKind::FloatScrubber { min, max, step } => {
-                        PropertyKind::FloatScrubber { min, max, step }
-                    },
-                    InspectorFieldKind::Slider { min, max, step } => {
-                        PropertyKind::Slider { min, max, step }
-                    },
-                    InspectorFieldKind::Toggle => PropertyKind::Toggle,
-                    InspectorFieldKind::Select { options } => {
-                        PropertyKind::Select { options }
-                    },
-                    InspectorFieldKind::ColorSwatch => {
-                        PropertyKind::ColorSwatch
-                    },
-                    InspectorFieldKind::ReadOnlyBadge => {
-                        PropertyKind::ReadOnlyBadge
-                    },
-                },
-                value: match f.value {
-                    InspectorValue::Float(v) => PropertyValue::Float(v),
-                    InspectorValue::Int(v) => PropertyValue::Int(v),
-                    InspectorValue::Bool(b) => PropertyValue::Bool(b),
-                    InspectorValue::Enum(s) => PropertyValue::Enum(s),
-                    InspectorValue::Color(c) => PropertyValue::Color(c),
-                    InspectorValue::ReadOnly(s) => PropertyValue::ReadOnly(s),
-                },
-            })
-            .collect(),
+fn active_static_profile(
+    editor_enabled: bool,
+    camera_mode: CameraModeKind,
+    palette_open: bool,
+) -> &'static KeymapProfile<LevelEditorAction> {
+    if palette_open {
+        &PROFILE_MODAL_UI
+    } else if !editor_enabled {
+        &PROFILE_PLAY_FPS
+    } else {
+        match camera_mode {
+            CameraModeKind::OrbitFocus => &PROFILE_EDIT_ORBIT,
+            CameraModeKind::Orthographic => &PROFILE_EDIT_ORTHO,
+            CameraModeKind::FreeFly | CameraModeKind::FpsCharacter => {
+                &PROFILE_EDIT_FREEFLY
+            },
+        }
     }
 }
 
-fn from_property_change(change: PropertyChange) -> InspectorEdit {
-    InspectorEdit {
-        section_id: change.section_id,
-        field_id: change.field_id,
-        value: match change.value {
-            PropertyValue::Float(v) => InspectorValue::Float(v),
-            PropertyValue::Int(v) => InspectorValue::Int(v),
-            PropertyValue::Bool(b) => InspectorValue::Bool(b),
-            PropertyValue::Enum(s) => InspectorValue::Enum(s),
-            PropertyValue::Color(c) => InspectorValue::Color(c),
-            PropertyValue::ReadOnly(s) => InspectorValue::ReadOnly(s),
-        },
-    }
-}
-
-fn register_level_editor_inspectors(
+fn register_foreign_component_inspectors(
     mut registry: ResMut<InspectableRegistry>,
     logs: Res<LogRingBuffer>,
 ) {
     logs.push(
         CapturedLogLevel::Info,
         "level_editor",
-        "Workbench initialized (DockLayout + PropertyGrid + CommandPalette + DiagramRender)",
+        "Workbench initialized (Compile-time UiSceneSpec + kernel-input + DockLayout/HudOverlayLayout)",
     );
 
+    // Foreign Bevy component adapter: Transform (for selected entity)
     registry.register_section(
-        "camera_rig",
-        "Camera Rig",
+        "selected_transform",
+        "Selected Transform",
         true,
         |world| {
-            let Some(rig) = world.get_resource::<CameraRigSettings>() else {
+            let Some(entity) = world
+                .get_resource::<SelectedEntities>()
+                .and_then(SelectedEntities::primary)
+            else {
+                return Vec::new();
+            };
+            let Some(tf) = world.get::<Transform>(entity) else {
                 return Vec::new();
             };
             vec![
                 InspectorField {
-                    id: "mode".into(),
-                    label: "Mode".into(),
-                    kind: InspectorFieldKind::Select {
-                        options: vec![
-                            "FreeFly".into(),
-                            "FpsCharacter".into(),
-                            "OrbitFocus".into(),
-                            "Orthographic".into(),
-                        ],
-                    },
-                    value: InspectorValue::Enum(rig.mode.label().into()),
+                    id: "translation".into(),
+                    label: "Position".into(),
+                    tooltip: "World-space XYZ translation of the selected entity."
+                        .into(),
+                    kind: InspectorFieldKind::Vec3 { step: 0.5 },
+                    value: InspectorValue::Vec3([
+                        tf.translation.x,
+                        tf.translation.y,
+                        tf.translation.z,
+                    ]),
                 },
                 InspectorField {
-                    id: "fov_degrees".into(),
-                    label: "FOV (deg)".into(),
-                    kind: InspectorFieldKind::Slider {
-                        min: 30.0,
-                        max: 110.0,
-                        step: 1.0,
-                    },
-                    value: InspectorValue::Float(rig.fov_degrees),
-                },
-                InspectorField {
-                    id: "render_scale".into(),
-                    label: "Render Scale".into(),
-                    kind: InspectorFieldKind::Select {
-                        options: vec![
-                            "0.25".into(),
-                            "0.50".into(),
-                            "0.75".into(),
-                            "1.00".into(),
-                        ],
-                    },
-                    value: InspectorValue::Enum(format!(
-                        "{:.2}",
-                        rig.render_scale
-                    )),
-                },
-                InspectorField {
-                    id: "move_speed".into(),
-                    label: "Move Speed".into(),
-                    kind: InspectorFieldKind::FloatScrubber {
-                        min: 1.0,
-                        max: 40.0,
-                        step: 1.0,
-                    },
-                    value: InspectorValue::Float(rig.move_speed),
+                    id: "scale".into(),
+                    label: "Scale".into(),
+                    tooltip: "Local XYZ scale multiplier of the selected entity."
+                        .into(),
+                    kind: InspectorFieldKind::Vec3 { step: 0.1 },
+                    value: InspectorValue::Vec3([
+                        tf.scale.x, tf.scale.y, tf.scale.z,
+                    ]),
                 },
             ]
         },
-        |world, field_id, val| {
-            let Some(mut rig) = world.get_resource_mut::<CameraRigSettings>()
+        |world, field_id, value| {
+            let Some(entity) = world
+                .get_resource::<SelectedEntities>()
+                .and_then(SelectedEntities::primary)
             else {
                 return false;
             };
-            match (field_id, val) {
-                ("mode", InspectorValue::Enum(s)) => {
-                    rig.mode = match s.as_str() {
-                        "FpsCharacter" => CameraRigMode::FpsCharacter,
-                        "OrbitFocus" => CameraRigMode::OrbitFocus {
-                            target: Vec3::new(2048.0, 1028.0, 2060.0),
-                            distance: 48.0,
-                        },
-                        "Orthographic" => CameraRigMode::Orthographic {
-                            axis: OrthoAxis::Isometric,
-                            scale: 32.0,
-                        },
-                        _ => CameraRigMode::FreeFly,
-                    };
+            let Some(mut tf) = world.get_mut::<Transform>(entity) else {
+                return false;
+            };
+            match (field_id, value) {
+                ("translation", InspectorValue::Vec3([x, y, z])) => {
+                    tf.translation = Vec3::new(*x, *y, *z);
                     true
                 },
-                ("fov_degrees", InspectorValue::Float(v)) => {
-                    rig.fov_degrees = *v;
-                    true
-                },
-                ("render_scale", InspectorValue::Enum(s)) => {
-                    if let Ok(scale) = s.parse::<f32>() {
-                        rig.render_scale = scale.clamp(0.25, 1.0);
-                        true
-                    } else {
-                        false
-                    }
-                },
-                ("move_speed", InspectorValue::Float(v)) => {
-                    rig.move_speed = *v;
+                ("scale", InspectorValue::Vec3([x, y, z])) => {
+                    tf.scale = Vec3::new(x.max(0.01), y.max(0.01), z.max(0.01));
                     true
                 },
                 _ => false,
@@ -306,173 +337,108 @@ fn register_level_editor_inspectors(
         },
     );
 
+    // Foreign Bevy component adapter: DirectionalLight (for selected entity)
     registry.register_section(
-        "voxel_render",
-        "Voxel Render",
+        "selected_directional_light",
+        "Directional Light",
         true,
         |world| {
-            let Some(rs) = world.get_resource::<VoxelRenderSettings>() else {
+            let Some(entity) = world
+                .get_resource::<SelectedEntities>()
+                .and_then(SelectedEntities::primary)
+            else {
+                return Vec::new();
+            };
+            let Some(light) = world.get::<DirectionalLight>(entity) else {
                 return Vec::new();
             };
             vec![
                 InspectorField {
-                    id: "shadow_rays".into(),
-                    label: "Shadow Rays".into(),
-                    kind: InspectorFieldKind::Toggle,
-                    value: InspectorValue::Bool(rs.shadow_rays),
-                },
-                InspectorField {
-                    id: "reflection_rays".into(),
-                    label: "Reflections".into(),
-                    kind: InspectorFieldKind::Toggle,
-                    value: InspectorValue::Bool(rs.reflection_rays),
-                },
-                InspectorField {
-                    id: "lod_enabled".into(),
-                    label: "LOD Enabled".into(),
-                    kind: InspectorFieldKind::Toggle,
-                    value: InspectorValue::Bool(rs.lod_enabled),
-                },
-                InspectorField {
-                    id: "lod_threshold".into(),
-                    label: "LOD Thresh".into(),
-                    kind: InspectorFieldKind::Slider {
-                        min: 1.0,
-                        max: 32.0,
-                        step: 0.5,
-                    },
-                    value: InspectorValue::Float(rs.lod_threshold),
-                },
-                InspectorField {
-                    id: "split_screen_ratio".into(),
-                    label: "Split Screen".into(),
-                    kind: InspectorFieldKind::Slider {
+                    id: "illuminance".into(),
+                    label: "Illuminance".into(),
+                    tooltip: "Directional sun illuminance in lux.".into(),
+                    kind: InspectorFieldKind::FloatScrubber {
                         min: 0.0,
-                        max: 1.0,
-                        step: 0.05,
+                        max: 100_000.0,
+                        step: 500.0,
                     },
-                    value: InspectorValue::Float(rs.split_screen_ratio),
+                    value: InspectorValue::Float(light.illuminance),
                 },
                 InspectorField {
-                    id: "compact_dag".into(),
-                    label: "Compact DAG".into(),
+                    id: "shadows_enabled".into(),
+                    label: "Shadows".into(),
+                    tooltip: "Enable shadow map casting for this directional light."
+                        .into(),
                     kind: InspectorFieldKind::Toggle,
-                    value: InspectorValue::Bool(rs.compact_dag),
-                },
-                InspectorField {
-                    id: "debug_view_mode".into(),
-                    label: "Debug View".into(),
-                    kind: InspectorFieldKind::Select {
-                        options: DebugViewMode::ALL
-                            .iter()
-                            .map(|(name, _)| (*name).to_string())
-                            .collect(),
-                    },
-                    value: InspectorValue::Enum(
-                        DebugViewMode::ALL
-                            .iter()
-                            .find(|(_, v)| *v == rs.debug_view_mode as u32)
-                            .map_or("Lit", |(name, _)| *name)
-                            .to_string(),
-                    ),
+                    value: InspectorValue::Bool(light.shadows_enabled),
                 },
             ]
         },
-        |world, field_id, val| {
-            let Some(mut rs) = world.get_resource_mut::<VoxelRenderSettings>()
+        |world, field_id, value| {
+            let Some(entity) = world
+                .get_resource::<SelectedEntities>()
+                .and_then(SelectedEntities::primary)
             else {
                 return false;
             };
-            let mut applied = true;
-            match (field_id, val) {
-                ("shadow_rays", InspectorValue::Bool(b)) => rs.shadow_rays = *b,
-                ("reflection_rays", InspectorValue::Bool(b)) => {
-                    rs.reflection_rays = *b
+            let Some(mut light) = world.get_mut::<DirectionalLight>(entity)
+            else {
+                return false;
+            };
+            match (field_id, value) {
+                ("illuminance", InspectorValue::Float(v)) => {
+                    light.illuminance = *v;
+                    true
                 },
-                ("lod_enabled", InspectorValue::Bool(b)) => rs.lod_enabled = *b,
-                ("lod_threshold", InspectorValue::Float(v)) => {
-                    rs.lod_threshold = *v
+                ("shadows_enabled", InspectorValue::Bool(b)) => {
+                    light.shadows_enabled = *b;
+                    true
                 },
-                ("split_screen_ratio", InspectorValue::Float(v)) => {
-                    rs.split_screen_ratio = *v
-                },
-                ("compact_dag", InspectorValue::Bool(b)) => rs.compact_dag = *b,
-                ("debug_view_mode", InspectorValue::Enum(name)) => {
-                    if let Some((_, code)) =
-                        DebugViewMode::ALL.iter().find(|(n, _)| n == name)
-                    {
-                        rs.debug_view_mode = DebugViewMode::from_u32(*code);
-                    } else {
-                        applied = false;
-                    }
-                },
-                _ => applied = false,
+                _ => false,
             }
-            if applied {
-                let rs_copy = *rs;
-                if let Some(mut dbg) =
-                    world.get_resource_mut::<DebugOverlayState>()
-                {
-                    dbg.shadow_rays = rs_copy.shadow_rays;
-                    dbg.reflection_rays = rs_copy.reflection_rays;
-                    dbg.lod_enabled = rs_copy.lod_enabled;
-                    dbg.lod_threshold = rs_copy.lod_threshold;
-                    dbg.debug_view_mode = rs_copy.debug_view_mode as u32;
-                }
-            }
-            applied
         },
     );
+}
 
-    registry.register_section(
-        "telemetry",
-        "Telemetry",
-        false,
-        |world| {
-            let metrics = world
-                .get_resource::<FrameMetrics>()
-                .copied()
-                .unwrap_or_default();
-            let nodes = world
-                .get_resource::<VoxelWorld>()
-                .map_or(0, |v| v.nodes.len());
-            vec![
-                InspectorField {
-                    id: "fps".into(),
-                    label: "FPS".into(),
-                    kind: InspectorFieldKind::ReadOnlyBadge,
-                    value: InspectorValue::ReadOnly(format!(
-                        "{:.1}",
-                        metrics.fps
-                    )),
-                },
-                InspectorField {
-                    id: "frame_ms".into(),
-                    label: "Frame ms".into(),
-                    kind: InspectorFieldKind::ReadOnlyBadge,
-                    value: InspectorValue::ReadOnly(format!(
-                        "{:.2} ms",
-                        metrics.frame_ms
-                    )),
-                },
-                InspectorField {
-                    id: "entities".into(),
-                    label: "Entities".into(),
-                    kind: InspectorFieldKind::ReadOnlyBadge,
-                    value: InspectorValue::ReadOnly(
-                        metrics.entity_count.to_string(),
-                    ),
-                },
-                InspectorField {
-                    id: "svo_nodes".into(),
-                    label: "SVO Nodes".into(),
-                    kind: InspectorFieldKind::ReadOnlyBadge,
-                    value: InspectorValue::ReadOnly(nodes.to_string()),
-                },
-            ]
-        },
-        |_world, _field_id, _val| false,
-    );
+fn sync_active_input_profile(
+    global_actions: Res<ActionState<GlobalAction>>,
+    editor: Res<EditorState>,
+    mut rig: ResMut<CameraRigSettings>,
+    mut slot: ResMut<SavedSvoSlot>,
+    mut cam_mem: ResMut<EditModeCameraMemory>,
+    mut active_profile: ResMut<ActiveProfile<LevelEditorAction>>,
+) {
+    if global_actions.just_pressed(GlobalAction::OpenCommandPalette) {
+        slot.palette_open = !slot.palette_open;
+    } else if global_actions.just_pressed(GlobalAction::CloseModal)
+        && slot.palette_open
+    {
+        slot.palette_open = false;
+    }
+
+    // Switching EDIT <-> PLAY automatically switches between FPS Character and
+    // the remembered EDIT camera mode (FreeFly / Orbit / Ortho).
+    if editor.enabled != cam_mem.was_editor_enabled {
+        if editor.enabled {
+            rig.mode = cam_mem.last_edit_mode;
+            slot.status =
+                "EDIT mode (Tab: Play · RMB: Look · Ctrl+K: Commands)".into();
+        } else {
+            if rig.mode != CameraModeKind::FpsCharacter {
+                cam_mem.last_edit_mode = rig.mode;
+            }
+            rig.mode = CameraModeKind::FpsCharacter;
+            slot.status =
+                "PLAY mode (LMB: Lock Look · WASD: Move · Tab: Edit)".into();
+        }
+        cam_mem.was_editor_enabled = editor.enabled;
+    } else if editor.enabled && rig.mode != CameraModeKind::FpsCharacter {
+        cam_mem.last_edit_mode = rig.mode;
+    }
+
+    let desired =
+        active_static_profile(editor.enabled, rig.mode, slot.palette_open);
+    active_profile.set_static(desired);
 }
 
 fn process_editor_hud_commands(world: &mut World) {
@@ -512,19 +478,6 @@ fn process_editor_hud_commands(world: &mut World) {
                     CapturedLogLevel::Info,
                     "editor",
                     if paint { "Tool: Paint" } else { "Tool: Carve" },
-                );
-            },
-            LevelEditorCommand::AdjustBrush(delta) => {
-                let next = {
-                    let mut editor = world.resource_mut::<EditorState>();
-                    editor.brush_size =
-                        (editor.brush_size as i32 + delta).clamp(1, 8) as u32;
-                    editor.brush_size
-                };
-                world.resource::<LogRingBuffer>().push(
-                    CapturedLogLevel::Info,
-                    "editor",
-                    format!("Brush size set to {next}"),
                 );
             },
             LevelEditorCommand::Undo => {
@@ -661,7 +614,7 @@ fn process_editor_hud_commands(world: &mut World) {
             },
             LevelEditorCommand::SetRenderScale(scale) => {
                 let clamped = scale.clamp(0.25, 1.0);
-                world.resource_mut::<CameraRigSettings>().render_scale =
+                world.resource_mut::<VoxelRenderSettings>().render_scale =
                     clamped;
                 world.resource::<LogRingBuffer>().push(
                     CapturedLogLevel::Info,
@@ -685,6 +638,32 @@ fn process_editor_hud_commands(world: &mut World) {
                         ),
                     );
                 }
+            },
+            LevelEditorCommand::SelectEntity(maybe_bits) => {
+                let valid_entity = maybe_bits
+                    .map(Entity::from_bits)
+                    .filter(|&e| world.get_entity(e).is_ok());
+                let mut selected = world.resource_mut::<SelectedEntities>();
+                selected.clear_entities();
+                if let Some(entity) = valid_entity {
+                    selected.select_single(entity);
+                }
+            },
+            LevelEditorCommand::ApplyPreset(index) => {
+                if let Some(name) = world_preset_names().get(index).cloned() {
+                    apply_registered_preset(index as u32, world);
+                    world.resource_mut::<VoxelUndoStack>().clear();
+                    let msg = format!("Loaded preset: {name}");
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "preset",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SetPaletteOpen(open) => {
+                world.resource_mut::<SavedSvoSlot>().palette_open = open;
             },
             LevelEditorCommand::ClearLogs => {
                 world.resource::<LogRingBuffer>().clear();
@@ -720,20 +699,110 @@ fn draw_test_diagram_gizmo(
     );
 }
 
-fn sync_editor_hud_state(world: &World) {
+fn sync_editor_hud_state(world: &mut World) {
+    // Keep FrameMetrics::svo_node_count synced with VoxelWorld.
+    let node_count = world
+        .get_resource::<VoxelWorld>()
+        .map_or(0, |v| v.nodes.len());
+    if let Some(mut metrics) = world.get_resource_mut::<FrameMetrics>() {
+        metrics.svo_node_count = node_count;
+    }
+
+    // Throttle high-frequency telemetry (FPS / frame_ms / FrameMetrics) to ~5 Hz
+    // so Dioxus never re-renders PropertyGrid dropdowns/sliders at 60 FPS.
+    let dt = world
+        .get_resource::<Time>()
+        .map(|t| t.delta())
+        .unwrap_or_default();
+    let telemetry_tick = world
+        .resource_mut::<TelemetryThrottle>()
+        .timer
+        .tick(dt)
+        .just_finished();
+
+    if telemetry_tick {
+        let metrics = *world.resource::<FrameMetrics>();
+        let registry = world.resource::<InspectableRegistry>();
+        let left_badges: Vec<InspectorField> = registry
+            .snapshot_for_slot(world, &LEVEL_EDITOR_EDIT_SCENE, "left_badges")
+            .into_iter()
+            .flat_map(|s| s.fields)
+            .collect();
+        let play_hud_fields: Vec<InspectorField> = registry
+            .snapshot_for_slot(world, &LEVEL_EDITOR_PLAY_SCENE, "hud_top_left")
+            .into_iter()
+            .flat_map(|s| s.fields)
+            .collect();
+
+        let next_tel = TelemetrySnapshot {
+            fps: (metrics.fps * 10.0).round() / 10.0,
+            frame_ms: (metrics.frame_ms * 100.0).round() / 100.0,
+            svo_nodes: node_count,
+            left_badges,
+            play_hud_fields,
+        };
+        if editor_bridge().telemetry.snapshot() != next_tel {
+            world
+                .resource::<UiState<TelemetrySnapshot>>()
+                .set(next_tel);
+        }
+    }
+
+    // Collect named scene entities for the Left Scene Tree.
+    let mut scene_entities = {
+        let mut q = world.query::<(Entity, &Name)>();
+        q.iter(world)
+            .map(|(e, name)| SceneEntityEntry {
+                bits: e.to_bits(),
+                name: name.as_str().to_string(),
+            })
+            .collect::<Vec<_>>()
+    };
+    scene_entities.sort_by(|a, b| a.name.cmp(&b.name));
+
     let editor = world.resource::<EditorState>();
+    let rig = world.resource::<CameraRigSettings>();
     let undo = world.resource::<VoxelUndoStack>();
     let slot = world.resource::<SavedSvoSlot>();
-    let metrics = world.resource::<FrameMetrics>();
+    let selected = world.resource::<SelectedEntities>();
     let registry = world.resource::<InspectableRegistry>();
     let log_ring = world.resource::<LogRingBuffer>();
-    let state = world.resource::<UiState<LevelEditorSnapshot>>();
 
-    let inspector_sections = registry
-        .snapshot(world)
-        .into_iter()
-        .map(to_property_section)
-        .collect();
+    let mut inspector_sections = registry.snapshot_for_slot(
+        world,
+        &LEVEL_EDITOR_EDIT_SCENE,
+        "right_inspector",
+    );
+
+    // Avoid 60 FPS PropertyGrid churn from FrameMetrics: keep previous
+    // FrameMetrics values between 200ms telemetry ticks.
+    if !telemetry_tick {
+        let prev_snap = editor_bridge().state.snapshot();
+        if let Some(prev_fm) = prev_snap
+            .inspector_sections
+            .iter()
+            .find(|s| s.id == FrameMetrics::SCHEMA.id)
+        {
+            if let Some(cur_fm) = inspector_sections
+                .iter_mut()
+                .find(|s| s.id == FrameMetrics::SCHEMA.id)
+            {
+                cur_fm.fields = prev_fm.fields.clone();
+            }
+        }
+    }
+
+    // Append selected entity foreign component sections (Transform / DirectionalLight).
+    for extra_id in ["selected_transform", "selected_directional_light"] {
+        if let Some(sec) = registry
+            .snapshot(world)
+            .into_iter()
+            .find(|s| s.id == extra_id)
+        {
+            inspector_sections.push(sec);
+        }
+    }
+
     let logs = log_ring
         .snapshot()
         .into_iter()
@@ -751,110 +820,126 @@ fn sync_editor_hud_state(world: &World) {
 
     let next = LevelEditorSnapshot {
         editor_enabled: editor.enabled,
-        paint_mode: editor.active_tool == EditorTool::Paint,
-        brush_size: editor.brush_size,
+        camera_mode: rig.mode,
         undo_len: undo.undo_len(),
         redo_len: undo.redo_len(),
-        saved_bytes: slot.bytes.as_ref().map(Vec::len),
         show_test_gizmo: slot.show_test_gizmo,
-        fps: (metrics.fps * 10.0).round() / 10.0,
+        palette_open: slot.palette_open,
         status: if slot.status.is_empty() {
-            "Ready (press E to edit)".to_string()
+            "EDIT mode (Tab: Play · RMB: Look · Ctrl+K: Commands)".to_string()
         } else {
             slot.status.clone()
         },
+        scene_entities,
+        selected_entity_bits: selected.primary().map(Entity::to_bits),
         inspector_sections,
         logs,
     };
-    let prev = editor_bridge().state.snapshot();
-    if prev != next {
-        state.set(next);
+
+    if editor_bridge().state.snapshot() != next {
+        world.resource::<UiState<LevelEditorSnapshot>>().set(next);
     }
 }
 
-fn palette_actions() -> Vec<PaletteAction> {
+fn palette_actions(
+    profile: &KeymapProfile<LevelEditorAction>
+) -> Vec<PaletteAction> {
+    let from_action = |id: &str, category: &str, action: LevelEditorAction| {
+        let meta = action.meta();
+        PaletteAction {
+            id: id.into(),
+            label: meta.label.into(),
+            description: Some(meta.description.into()),
+            category: category.into(),
+            shortcut: profile.shortcut_label(action),
+        }
+    };
     vec![
-        PaletteAction {
-            id: "toggle-edit".into(),
-            label: "Toggle Edit / Play Mode".into(),
-            category: "Editor".into(),
-            shortcut: Some("E".into()),
-        },
-        PaletteAction {
-            id: "tool-paint".into(),
-            label: "Select Paint Brush".into(),
-            category: "Editor".into(),
-            shortcut: None,
-        },
-        PaletteAction {
-            id: "tool-carve".into(),
-            label: "Select Carve Brush".into(),
-            category: "Editor".into(),
-            shortcut: None,
-        },
-        PaletteAction {
-            id: "undo".into(),
-            label: "Undo Last Voxel Stroke".into(),
-            category: "Edit".into(),
-            shortcut: Some("Ctrl+Z".into()),
-        },
-        PaletteAction {
-            id: "redo".into(),
-            label: "Redo Voxel Stroke".into(),
-            category: "Edit".into(),
-            shortcut: Some("Ctrl+Y".into()),
-        },
+        from_action(
+            "toggle-edit",
+            "Editor",
+            LevelEditorAction::Global(GlobalAction::ToggleMode),
+        ),
+        from_action(
+            "tool-paint",
+            "Editor",
+            LevelEditorAction::Editor(EditorToolAction::ToolPaint),
+        ),
+        from_action(
+            "tool-carve",
+            "Editor",
+            LevelEditorAction::Editor(EditorToolAction::ToolCarve),
+        ),
+        from_action(
+            "undo",
+            "Edit",
+            LevelEditorAction::Global(GlobalAction::Undo),
+        ),
+        from_action(
+            "redo",
+            "Edit",
+            LevelEditorAction::Global(GlobalAction::Redo),
+        ),
         PaletteAction {
             id: "cam-freefly".into(),
             label: "Camera: Free-Fly".into(),
+            description: Some("Unconstrained 6-DoF fly camera (WASD + Q/E + RMB)".into()),
             category: "Camera".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "cam-fps".into(),
             label: "Camera: FPS Character".into(),
+            description: Some("Physics-grounded first-person character controller".into()),
             category: "Camera".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "cam-orbit".into(),
             label: "Camera: Orbit Focus".into(),
+            description: Some("Spherical orbit camera around focus target".into()),
             category: "Camera".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "cam-ortho".into(),
             label: "Camera: Orthographic Isometric".into(),
+            description: Some("Orthographic projection aligned to ortho_axis".into()),
             category: "Camera".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "scale-050".into(),
             label: "Render Scale: 0.50x".into(),
+            description: Some("Half-resolution internal ray-march for high FPS".into()),
             category: "Render".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "scale-100".into(),
             label: "Render Scale: 1.00x".into(),
+            description: Some("Native full-resolution internal ray-march".into()),
             category: "Render".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "toggle-gizmo".into(),
             label: "Toggle Test AABB + X-Ray Gizmo".into(),
+            description: Some("Draw depth-tested AABB and X-ray 3-axis gizmo".into()),
             category: "Debug".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "save-svo".into(),
             label: "Save Scene (.svo)".into(),
+            description: Some("Serialize the live SVO voxel world to .svo bytes".into()),
             category: "File".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "load-svo".into(),
             label: "Load Scene (.svo)".into(),
+            description: Some("Restore the last saved .svo voxel snapshot".into()),
             category: "File".into(),
             shortcut: None,
         },
@@ -872,22 +957,16 @@ fn dispatch_palette_action(
         "undo" => sender.send(LevelEditorCommand::Undo),
         "redo" => sender.send(LevelEditorCommand::Redo),
         "cam-freefly" => {
-            sender.send(LevelEditorCommand::SetCameraMode(CameraRigMode::FreeFly))
+            sender.send(LevelEditorCommand::SetCameraMode(CameraModeKind::FreeFly))
         },
         "cam-fps" => sender.send(LevelEditorCommand::SetCameraMode(
-            CameraRigMode::FpsCharacter,
+            CameraModeKind::FpsCharacter,
         )),
         "cam-orbit" => sender.send(LevelEditorCommand::SetCameraMode(
-            CameraRigMode::OrbitFocus {
-                target: Vec3::new(2048.0, 1028.0, 2060.0),
-                distance: 48.0,
-            },
+            CameraModeKind::OrbitFocus,
         )),
         "cam-ortho" => sender.send(LevelEditorCommand::SetCameraMode(
-            CameraRigMode::Orthographic {
-                axis: OrthoAxis::Isometric,
-                scale: 32.0,
-            },
+            CameraModeKind::Orthographic,
         )),
         "scale-050" => sender.send(LevelEditorCommand::SetRenderScale(0.5)),
         "scale-100" => sender.send(LevelEditorCommand::SetRenderScale(1.0)),
@@ -902,130 +981,249 @@ fn dispatch_palette_action(
 fn sandbox_root_ui() -> Element {
     let bridge = editor_bridge();
     let mut snap = use_signal(|| bridge.state.snapshot());
-    let mut palette_open = use_signal(|| false);
+    let mut tel = use_signal(|| bridge.telemetry.snapshot());
 
     use_future(move || async move {
         let mut last_ver = bridge.state.version();
+        let mut last_tel_ver = bridge.telemetry.version();
         loop {
-            futures_timer::Delay::new(std::time::Duration::from_millis(100))
+            futures_timer::Delay::new(std::time::Duration::from_millis(60))
                 .await;
             let ver = bridge.state.version();
             if ver != last_ver {
                 last_ver = ver;
                 snap.set(bridge.state.snapshot());
             }
+            let tel_ver = bridge.telemetry.version();
+            if tel_ver != last_tel_ver {
+                last_tel_ver = tel_ver;
+                tel.set(bridge.telemetry.snapshot());
+            }
         }
     });
 
     let s = snap();
+    let t = tel();
     let send = |cmd: LevelEditorCommand| {
         bridge.commands.send(cmd);
     };
 
+    let profile = active_static_profile(
+        s.editor_enabled,
+        s.camera_mode,
+        s.palette_open,
+    );
+    let toggle_action = LevelEditorAction::Global(GlobalAction::ToggleMode);
+    let undo_action = LevelEditorAction::Global(GlobalAction::Undo);
+    let redo_action = LevelEditorAction::Global(GlobalAction::Redo);
+    let palette_action =
+        LevelEditorAction::Global(GlobalAction::OpenCommandPalette);
+
+    let preset_names = world_preset_names();
+
+    if !s.editor_enabled {
+        // PLAY MODE — First-class in-game UI scene (`HudOverlayLayout`)
+        return rsx! {
+            HudOverlayLayout {
+                top_left: Some(rsx! {
+                    div { class: "flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-950/75 border border-white/15 backdrop-blur-md text-xs font-mono",
+                        for field in t.play_hud_fields.clone() {
+                            if let InspectorValue::ReadOnly(val) = field.value {
+                                span { class: "text-emerald-300", "{field.label}: {val}" }
+                            }
+                        }
+                        if t.play_hud_fields.is_empty() {
+                            span { class: "text-emerald-300", "{t.fps:.0} FPS" }
+                        }
+                    }
+                }),
+                top_right: Some(rsx! {
+                    ActionButton {
+                        id: Some("btn-toggle-mode".to_string()),
+                        label: "Edit Mode",
+                        description: toggle_action.meta().description,
+                        shortcut: profile.shortcut_label(toggle_action),
+                        onclick: move |_| send(LevelEditorCommand::ToggleEditMode),
+                    }
+                }),
+                center: Some(rsx! {
+                    div { class: "w-4 h-4 flex items-center justify-center text-white/75 font-mono text-sm pointer-events-none",
+                        "+"
+                    }
+                }),
+                bottom_center: Some(rsx! {
+                    div { class: "px-3 py-1 rounded-full bg-slate-950/75 border border-white/15 backdrop-blur-md text-[11px] font-mono text-slate-300",
+                        "[LMB] Lock Look · [WASD] Move · [Space] Jump · [Esc] Unlock · [Tab] Edit Mode"
+                    }
+                }),
+                modal: if s.palette_open {
+                    Some(rsx! {
+                        CommandPalette {
+                            open: true,
+                            actions: palette_actions(profile),
+                            on_select: move |id: String| {
+                                dispatch_palette_action(&id, &bridge.commands);
+                                send(LevelEditorCommand::SetPaletteOpen(false));
+                            },
+                            on_close: move |_| send(LevelEditorCommand::SetPaletteOpen(false)),
+                        }
+                    })
+                } else {
+                    None
+                },
+                show_hint_bar: false,
+            }
+        };
+    }
+
+    // EDIT MODE — Compile-time-deduplicated Workbench (`DockLayout`)
     rsx! {
         DockLayout {
-            left_title: "Scene & Debug".to_string(),
+            left_title: "Scene & World".to_string(),
             right_title: "Inspector".to_string(),
             bottom_title: "Console".to_string(),
             default_left_open: true,
             default_right_open: true,
             default_bottom_open: false,
             toolbar: Some(rsx! {
-                div { class: "flex items-center gap-2 text-xs font-mono",
-                    span { class: "font-bold text-slate-100 mr-1", "Level Editor" }
-                    button {
-                        id: "btn-toggle-mode",
-                        class: if s.editor_enabled {
-                            "px-2 py-0.5 rounded bg-emerald-500/40 border border-emerald-400/60"
-                        } else {
-                            "px-2 py-0.5 rounded bg-white/10 border border-white/20"
-                        },
+                div { class: "flex items-center gap-1.5 text-xs",
+                    span { class: "font-bold font-mono text-slate-100 mr-1", "Level Editor" }
+                    ActionButton {
+                        id: Some("btn-toggle-mode".to_string()),
+                        label: "EDIT",
+                        description: toggle_action.meta().description,
+                        shortcut: profile.shortcut_label(toggle_action),
+                        active: true,
                         onclick: move |_| send(LevelEditorCommand::ToggleEditMode),
-                        if s.editor_enabled { "EDIT" } else { "PLAY" }
                     }
-                    button {
-                        class: if s.paint_mode {
-                            "px-2 py-0.5 rounded bg-sky-500/40 border border-sky-400/60"
-                        } else {
-                            "px-2 py-0.5 rounded bg-white/10 border border-white/20"
-                        },
-                        onclick: move |_| send(LevelEditorCommand::SetPaintMode(true)),
-                        "Paint"
+                    ActionButton {
+                        label: "FreeFly",
+                        description: "Unconstrained 6-DoF fly camera (WASD + Q/E + RMB)",
+                        active: s.camera_mode == CameraModeKind::FreeFly,
+                        onclick: move |_| send(LevelEditorCommand::SetCameraMode(CameraModeKind::FreeFly)),
                     }
-                    button {
-                        class: if !s.paint_mode {
-                            "px-2 py-0.5 rounded bg-rose-500/40 border border-rose-400/60"
-                        } else {
-                            "px-2 py-0.5 rounded bg-white/10 border border-white/20"
-                        },
-                        onclick: move |_| send(LevelEditorCommand::SetPaintMode(false)),
-                        "Carve"
+                    ActionButton {
+                        label: "Orbit",
+                        description: "Spherical orbit camera around focus target (RMB Orbit · MMB Pan · Scroll Zoom)",
+                        active: s.camera_mode == CameraModeKind::OrbitFocus,
+                        onclick: move |_| send(LevelEditorCommand::SetCameraMode(CameraModeKind::OrbitFocus)),
                     }
-                    span { class: "text-slate-300 ml-1", "Brush:{s.brush_size}" }
-                    button {
-                        class: "px-1.5 py-0.5 rounded bg-white/10",
-                        onclick: move |_| send(LevelEditorCommand::AdjustBrush(-1)),
-                        "-"
+                    ActionButton {
+                        label: "Ortho",
+                        description: "Orthographic projection aligned to ortho_axis",
+                        active: s.camera_mode == CameraModeKind::Orthographic,
+                        onclick: move |_| send(LevelEditorCommand::SetCameraMode(CameraModeKind::Orthographic)),
                     }
-                    button {
-                        class: "px-1.5 py-0.5 rounded bg-white/10",
-                        onclick: move |_| send(LevelEditorCommand::AdjustBrush(1)),
-                        "+"
-                    }
-                    button {
-                        class: "px-2 py-0.5 rounded bg-white/10 disabled:opacity-40",
+                    ActionButton {
+                        label: format!("Undo ({})", s.undo_len),
+                        description: undo_action.meta().description,
+                        shortcut: profile.shortcut_label(undo_action),
                         disabled: s.undo_len == 0,
                         onclick: move |_| send(LevelEditorCommand::Undo),
-                        "Undo({s.undo_len})"
                     }
-                    button {
-                        class: "px-2 py-0.5 rounded bg-white/10 disabled:opacity-40",
+                    ActionButton {
+                        label: format!("Redo ({})", s.redo_len),
+                        description: redo_action.meta().description,
+                        shortcut: profile.shortcut_label(redo_action),
                         disabled: s.redo_len == 0,
                         onclick: move |_| send(LevelEditorCommand::Redo),
-                        "Redo({s.redo_len})"
                     }
                 }
-                div { class: "flex items-center gap-2 text-xs font-mono",
-                    button {
-                        id: "btn-toggle-gizmo",
-                        class: if s.show_test_gizmo {
-                            "px-2 py-0.5 rounded bg-cyan-500/40 border border-cyan-400/60"
-                        } else {
-                            "px-2 py-0.5 rounded bg-white/10 border border-white/20"
-                        },
+                div { class: "flex items-center gap-1.5 text-xs",
+                    ActionButton {
+                        id: Some("btn-toggle-gizmo".to_string()),
+                        label: "Gizmo",
+                        description: "Toggle depth-tested AABB and X-ray 3-axis reference gizmo",
+                        active: s.show_test_gizmo,
                         onclick: move |_| send(LevelEditorCommand::ToggleTestGizmo),
-                        "Gizmo"
                     }
-                    button {
-                        class: "px-2 py-0.5 rounded bg-indigo-500/30 border border-indigo-400/50",
+                    ActionButton {
+                        label: "Save .svo",
+                        description: "Serialize live SVO voxel world to binary .svo snapshot",
                         onclick: move |_| send(LevelEditorCommand::SaveSvo),
-                        "Save .svo"
                     }
-                    button {
-                        class: "px-2 py-0.5 rounded bg-amber-500/30 border border-amber-400/50",
+                    ActionButton {
+                        label: "Load .svo",
+                        description: "Restore the last saved .svo voxel snapshot",
                         onclick: move |_| send(LevelEditorCommand::LoadSvo),
-                        "Load .svo"
                     }
-                    button {
-                        id: "btn-open-palette",
-                        class: "px-2 py-0.5 rounded bg-sky-500/30 border border-sky-400/50 text-sky-100",
-                        onclick: move |_| palette_open.set(true),
-                        "Commands"
+                    ActionButton {
+                        id: Some("btn-open-palette".to_string()),
+                        label: palette_action.meta().label,
+                        description: palette_action.meta().description,
+                        shortcut: profile.shortcut_label(palette_action),
+                        onclick: move |_| send(LevelEditorCommand::SetPaletteOpen(true)),
                     }
-                    ReadOnlyBadge { text: format!("{:.0} FPS", s.fps) }
                 }
             }),
             left: Some(rsx! {
-                DebugPanel {}
+                div { class: "space-y-3 text-xs",
+                    // Explicit duplicate_fields telemetry mirror
+                    div { class: "flex flex-wrap items-center gap-1.5 pb-2 border-b border-white/10",
+                        for badge in t.left_badges.clone() {
+                            if let InspectorValue::ReadOnly(val) = badge.value {
+                                ReadOnlyBadge { text: format!("{}: {val}", badge.label) }
+                            }
+                        }
+                        if t.left_badges.is_empty() {
+                            ReadOnlyBadge { text: format!("FPS: {:.1}", t.fps) }
+                            ReadOnlyBadge { text: format!("SVO Nodes: {}", t.svo_nodes) }
+                        }
+                    }
+
+                    // Scene Tree wired to SelectedEntities
+                    TreeSection {
+                        label: "Scene Entities".to_string(),
+                        default_open: true,
+                        for ent in s.scene_entities.clone() {
+                            {
+                                let is_sel = s.selected_entity_bits == Some(ent.bits);
+                                let bits = ent.bits;
+                                rsx! {
+                                    button {
+                                        key: "{ent.bits}",
+                                        class: if is_sel {
+                                            "w-full text-left px-2 py-1 rounded bg-sky-500/30 border border-sky-400/50 text-sky-100 text-xs"
+                                        } else {
+                                            "w-full text-left px-2 py-1 rounded hover:bg-white/10 text-slate-300 text-xs"
+                                        },
+                                        onclick: move |_| {
+                                            if is_sel {
+                                                send(LevelEditorCommand::SelectEntity(None));
+                                            } else {
+                                                send(LevelEditorCommand::SelectEntity(Some(bits)));
+                                            }
+                                        },
+                                        "{ent.name}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // World Presets
+                    TreeSection {
+                        label: "World Presets".to_string(),
+                        default_open: true,
+                        div { class: "flex flex-wrap gap-1.5 pt-1",
+                            for (idx, preset_name) in preset_names.iter().enumerate() {
+                                ActionButton {
+                                    key: "{preset_name}",
+                                    label: preset_name.clone(),
+                                    description: format!("Replace voxel world with the {preset_name} preset"),
+                                    onclick: move |_| send(LevelEditorCommand::ApplyPreset(idx)),
+                                }
+                            }
+                        }
+                    }
+                }
             }),
             right: Some(rsx! {
                 div { class: "space-y-3",
                     PropertyGrid {
                         sections: s.inspector_sections.clone(),
-                        on_change: move |change: PropertyChange| {
-                            send(LevelEditorCommand::ApplyInspectorEdit(
-                                from_property_change(change),
-                            ));
+                        on_change: move |edit: InspectorEdit| {
+                            send(LevelEditorCommand::ApplyInspectorEdit(edit));
                         },
                     }
                     p { class: "text-[11px] font-mono text-slate-400 border-t border-white/10 pt-2",
@@ -1047,13 +1245,13 @@ fn sandbox_root_ui() -> Element {
             }),
         }
         CommandPalette {
-            open: *palette_open.read(),
-            actions: palette_actions(),
+            open: s.palette_open,
+            actions: palette_actions(profile),
             on_select: move |id: String| {
                 dispatch_palette_action(&id, &bridge.commands);
-                palette_open.set(false);
+                send(LevelEditorCommand::SetPaletteOpen(false));
             },
-            on_close: move |_| palette_open.set(false),
+            on_close: move |_| send(LevelEditorCommand::SetPaletteOpen(false)),
         }
     }
 }
@@ -1085,9 +1283,12 @@ pub fn run() {
 
     let (ui_state, state_handle) =
         ui_state_channel(LevelEditorSnapshot::default());
+    let (ui_telemetry, telemetry_handle) =
+        ui_state_channel(TelemetrySnapshot::default());
     let (ui_commands, cmd_sender) = ui_command_channel::<LevelEditorCommand>();
     let _ = EDITOR_BRIDGE.set(LevelEditorBridge {
         state: state_handle,
+        telemetry: telemetry_handle,
         commands: cmd_sender,
     });
 
@@ -1099,9 +1300,16 @@ pub fn run() {
     launch_app(config, sandbox_root_ui, |app| {
         app.insert_resource(VoxelWorld::new(12));
         app.insert_resource(ui_state);
+        app.insert_resource(ui_telemetry);
         app.insert_resource(ui_commands);
         app.init_resource::<SavedSvoSlot>();
+        app.init_resource::<EditModeCameraMemory>();
+        app.init_resource::<TelemetryThrottle>();
         app.add_plugins((
+            KernelInputPlugin::new(
+                &PROFILE_EDIT_FREEFLY,
+                LEVEL_EDITOR_CAPTURE_CHAIN,
+            ),
             VoxelRenderPlugin,
             DiagramRenderPlugin,
             KernelIntrospectPlugin,
@@ -1109,11 +1317,21 @@ pub fn run() {
             EditorToolsPlugin,
             super::bootstrap::BootstrapPlugin,
         ));
-        app.add_systems(Startup, register_level_editor_inspectors);
+        // Start Level Editor in EDIT mode so the workbench DockLayout is immediately active.
+        app.insert_resource(EditorState {
+            enabled: true,
+            ..Default::default()
+        });
+        app.register_inspectable_resource::<CameraRigSettings>()
+            .register_inspectable_resource::<VoxelRenderSettings>()
+            .register_inspectable_resource::<EditorState>()
+            .register_inspectable_resource::<FrameMetrics>();
+        app.add_systems(Startup, register_foreign_component_inspectors);
         app.add_systems(
             Update,
             (
                 process_editor_hud_commands,
+                sync_active_input_profile,
                 draw_test_diagram_gizmo,
                 sync_editor_hud_state,
             )

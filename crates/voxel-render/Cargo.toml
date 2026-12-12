@@ -5,6 +5,7 @@ edition = "2021"
 description = "GPU SVO double-buffering, paged upload, direct SVO ray-marcher, and hardware depth bridge"
 
 [dependencies]
+kernel-introspect = { path = "../kernel-introspect" }
 voxel-svo = { path = "../voxel-svo", default-features = false }
 wgpu = { version = "27.0.1", default-features = false, features = ["webgpu", "webgl"] }
 bytemuck = { version = "1", features = ["derive"] }

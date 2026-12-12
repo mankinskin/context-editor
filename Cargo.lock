@@ -3312,6 +3312,8 @@ dependencies = [
  "bytemuck",
  "dioxus",
  "futures-timer",
+ "kernel-input",
+ "kernel-introspect",
  "naga",
  "ui-shell",
  "voxel-render",
@@ -5044,12 +5046,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernel-introspect"
+name = "kernel-input"
 version = "0.1.0"
 dependencies = [
  "bevy",
  "tracing",
+ "web-sys",
+]
+
+[[package]]
+name = "kernel-introspect"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "kernel-introspect-derive",
+ "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "kernel-introspect-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5141,6 +5162,7 @@ dependencies = [
  "editor-tools",
  "futures-timer",
  "getrandom 0.3.4",
+ "kernel-input",
  "kernel-introspect",
  "log",
  "serde",
@@ -8800,7 +8822,10 @@ dependencies = [
  "dioxus",
  "dioxus-native-dom",
  "futures-timer",
+ "kernel-input",
+ "kernel-introspect",
  "keyboard-types",
+ "wasm-bindgen",
  "web-sys",
 ]
 
@@ -9040,6 +9065,7 @@ dependencies = [
  "bevy",
  "bytemuck",
  "criterion",
+ "kernel-introspect",
  "naga",
  "voxel-svo",
  "wgpu",

@@ -305,6 +305,7 @@ fn handle_input(
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut ui_input: ResMut<UiInputState>,
+    mut ui_gate: Option<ResMut<kernel_input::UiInputGate>>,
 ) -> Result {
     for event in focus_events.read() {
         if !event.focused {
@@ -463,11 +464,18 @@ fn handle_input(
     let keyboard_captured = ui_focused || modal_kbd;
     ui_input.pointer_over_ui = pointer_captured;
     ui_input.keyboard_captured = keyboard_captured;
+    if let Some(ref mut gate) = ui_gate {
+        gate.pointer_over_ui = over_panel;
+        gate.pointer_dragging_ui =
+            ui.mouse_captured || crate::bridge::ui_pointer_dragging();
+        gate.keyboard_captured = keyboard_captured;
+    }
     if pointer_captured {
         mouse.reset_all();
     }
     if ui.buttons == MouseEventButtons::None {
         ui.mouse_captured = false;
+        crate::bridge::set_ui_pointer_dragging(false);
     }
     if keyboard_captured {
         keys.reset_all();
@@ -671,38 +679,43 @@ mod tests {
     static PALETTE_SELECTED: AtomicUsize = AtomicUsize::new(0);
 
     fn workbench_fixture() -> Element {
-        use crate::components::{
-            CommandPalette,
-            DockLayout,
-            LogConsole,
-            LogEntry,
-            LogLevel,
-            PaletteAction,
-            PropertyChange,
-            PropertyField,
-            PropertyGrid,
-            PropertyKind,
-            PropertySection,
-            PropertyValue,
+        use crate::{
+            components::{
+                ActionButton,
+                CommandPalette,
+                DockLayout,
+                LogConsole,
+                LogEntry,
+                LogLevel,
+                PaletteAction,
+                PropertyGrid,
+            },
+            InspectorEdit,
+            InspectorField,
+            InspectorFieldKind,
+            InspectorSection,
+            InspectorValue,
         };
 
         let mut palette_open = use_signal(|| false);
         let mut enabled = use_signal(|| false);
 
-        let sections = vec![PropertySection {
+        let sections = vec![InspectorSection {
             id: "render".into(),
             title: "Render".into(),
             default_open: true,
-            fields: vec![PropertyField {
+            fields: vec![InspectorField {
                 id: "wireframe".into(),
                 label: "Wireframe".into(),
-                kind: PropertyKind::Toggle,
-                value: PropertyValue::Bool(*enabled.read()),
+                tooltip: "Draw SVO octree wireframe overlay.".into(),
+                kind: InspectorFieldKind::Toggle,
+                value: InspectorValue::Bool(*enabled.read()),
             }],
         }];
         let actions = vec![PaletteAction {
             id: "reset-cam".into(),
             label: "Reset Camera".into(),
+            description: Some("Reset camera to spawn pose".into()),
             category: "Camera".into(),
             shortcut: Some("R".into()),
         }];
@@ -724,18 +737,20 @@ mod tests {
         rsx! {
             DockLayout {
                 toolbar: Some(rsx! {
-                    button {
-                        id: "open-palette",
+                    ActionButton {
+                        id: Some("open-palette".to_string()),
+                        label: "Commands",
+                        description: "Open fuzzy command palette",
+                        shortcut: Some("Ctrl+K".to_string()),
                         onclick: move |_| palette_open.set(true),
-                        "Commands"
                     }
                 }),
                 left: Some(rsx! { div { id: "left-content", "Scene Tree" } }),
                 right: Some(rsx! {
                     PropertyGrid {
                         sections: sections,
-                        on_change: move |change: PropertyChange| {
-                            if let PropertyValue::Bool(next) = change.value {
+                        on_change: move |change: InspectorEdit| {
+                            if let InspectorValue::Bool(next) = change.value {
                                 enabled.set(next);
                                 PROP_TOGGLE_COUNT.fetch_add(1, Ordering::SeqCst);
                             }
@@ -757,6 +772,94 @@ mod tests {
                 on_close: move |_| palette_open.set(false),
             }
         }
+    }
+
+    fn hud_fixture() -> Element {
+        use crate::components::{
+            ActionButton,
+            HudOverlayLayout,
+        };
+        let mut show_modal = use_signal(|| false);
+
+        rsx! {
+            HudOverlayLayout {
+                top_left: Some(rsx! {
+                    ActionButton {
+                        id: Some("hud-pause".to_string()),
+                        label: "Pause",
+                        description: "Open pause modal",
+                        shortcut: Some("Esc".to_string()),
+                        onclick: move |_| show_modal.set(true),
+                    }
+                }),
+                top_right: Some(rsx! { span { id: "hud-fps", "60.0 FPS" } }),
+                center: Some(rsx! { div { id: "hud-reticle", "+" } }),
+                bottom_center: Some(rsx! { span { id: "hud-hotbar", "1: Paint · 2: Carve" } }),
+                modal: if *show_modal.read() {
+                    Some(rsx! {
+                        div { id: "pause-modal", "Paused" }
+                    })
+                } else {
+                    None
+                },
+                show_hint_bar: true,
+            }
+        }
+    }
+
+    #[test]
+    fn hud_overlay_layout_passes_center_clicks_and_blocks_when_modal_open() {
+        crate::bridge::set_ui_keyboard_captured(false);
+
+        let mut document = DioxusDocument::new(
+            VirtualDom::new(hud_fixture),
+            DocumentConfig {
+                viewport: Some(Viewport::new(1000, 700, 1.0, ColorScheme::Dark)),
+                ..default()
+            },
+        );
+        document.add_user_agent_stylesheet(include_str!("native_ui.css"));
+        document.initial_build();
+        document.resolve(0.0);
+
+        // Center of the 3x3 CSS Grid HUD must pass through to 3D when no modal is open.
+        let center_hit = document.hit(500.0, 350.0);
+        assert!(
+            !center_hit
+                .is_some_and(|h| in_interactive_ui(&document, h.node_id)),
+            "HudOverlayLayout center must pass clicks through when modal is None"
+        );
+
+        // Hover over top-left ActionButton updates HintBar (Blitz hover pre-flight check).
+        let btn_id = document.query_selector("#hud-pause").unwrap().unwrap();
+        let btn_node = document.get_node(btn_id).unwrap();
+        let btn_pos = btn_node.absolute_position(0.0, 0.0);
+        document.handle_ui_event(UiEvent::MouseMove(BlitzMouseButtonEvent {
+            x: btn_pos.x + btn_node.final_layout.size.width / 2.0,
+            y: btn_pos.y + btn_node.final_layout.size.height / 2.0,
+            button: MouseEventButton::Main,
+            buttons: MouseEventButtons::None,
+            mods: Modifiers::empty(),
+        }));
+        document.poll(None);
+        document.resolve(0.0);
+        assert!(
+            document
+                .query_selector(".hint-bar-active")
+                .unwrap()
+                .is_some(),
+            "Hovering ActionButton must activate HintBar in Blitz"
+        );
+
+        // Clicking Pause opens modal -> center is now captured + keyboard_captured == true.
+        click(&mut document, "#hud-pause");
+        assert!(crate::bridge::ui_keyboard_captured());
+        let modal_hit = document.hit(500.0, 350.0);
+        assert!(
+            modal_hit.is_some_and(|h| in_interactive_ui(&document, h.node_id)),
+            "HudOverlayLayout modal backdrop must capture center clicks"
+        );
+        crate::bridge::set_ui_keyboard_captured(false);
     }
 
     #[test]

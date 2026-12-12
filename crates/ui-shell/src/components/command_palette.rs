@@ -12,6 +12,7 @@ use crate::bridge::{
 pub struct PaletteAction {
     pub id: String,
     pub label: String,
+    pub description: Option<String>,
     pub category: String,
     pub shortcut: Option<String>,
 }
@@ -143,12 +144,17 @@ pub fn CommandPalette(
                                             set_ui_keyboard_captured(false);
                                             on_select.call(action_id.clone());
                                         },
-                                        div { class: "flex items-center gap-2",
-                                            span { class: "px-1.5 py-0.5 rounded bg-white/10 text-[10px] uppercase text-slate-300", "{action.category}" }
-                                            span { "{action.label}" }
+                                        div { class: "flex flex-col gap-0.5 min-w-0",
+                                            div { class: "flex items-center gap-2",
+                                                span { class: "px-1.5 py-0.5 rounded bg-white/10 text-[10px] uppercase text-slate-300", "{action.category}" }
+                                                span { "{action.label}" }
+                                            }
+                                            if let Some(desc) = action.description {
+                                                span { class: "text-[11px] text-slate-400 truncate", "{desc}" }
+                                            }
                                         }
                                         if let Some(shortcut) = action.shortcut {
-                                            span { class: "font-mono text-[10px] text-slate-400", "{shortcut}" }
+                                            span { class: "px-1.5 py-0.5 rounded bg-white/10 font-mono text-[10px] text-amber-200 shrink-0", "{shortcut}" }
                                         }
                                     }
                                 }
@@ -179,12 +185,14 @@ mod tests {
             PaletteAction {
                 id: "undo".into(),
                 label: "Undo Stroke".into(),
+                description: Some("Undo the last voxel stroke".into()),
                 category: "Edit".into(),
                 shortcut: Some("Ctrl+Z".into()),
             },
             PaletteAction {
                 id: "orbit".into(),
                 label: "Switch to Orbit Camera".into(),
+                description: None,
                 category: "Camera".into(),
                 shortcut: None,
             },

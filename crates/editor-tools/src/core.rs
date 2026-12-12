@@ -8,32 +8,97 @@
 //! ```
 
 use bevy::prelude::*;
+use kernel_input::{
+    ActionState,
+    GlobalAction,
+    InputSet,
+    KernelInputCorePlugin,
+    PointerCaptureState,
+    UiInputGate,
+};
+use kernel_introspect::{
+    InspectEnum,
+    Inspectable,
+};
 
 use voxel_svo::svo::{
     VoxelMaterial,
     VoxelWorld,
 };
 
-use crate::undo::VoxelUndoStack;
+use crate::{
+    input_actions::{
+        EditorToolAction,
+        LevelEditorAction,
+        CAPTURE_VOXEL_TOOL,
+    },
+    undo::VoxelUndoStack,
+};
+
+/// Introspection adapter for foreign [`VoxelMaterial`] (maps RGB to `[f32; 4]`
+/// color swatch while preserving roughness/metallic/sdf_type).
+pub mod voxel_material_adapter {
+    use kernel_introspect::{
+        FieldMeta,
+        InspectorFieldKind,
+        InspectorValue,
+    };
+    use voxel_svo::svo::VoxelMaterial;
+
+    pub fn field_kind(_meta: &FieldMeta) -> InspectorFieldKind {
+        InspectorFieldKind::ColorSwatch
+    }
+
+    pub fn to_inspector_value(mat: &VoxelMaterial) -> InspectorValue {
+        InspectorValue::Color([
+            f32::from(mat.r) / 255.0,
+            f32::from(mat.g) / 255.0,
+            f32::from(mat.b) / 255.0,
+            1.0,
+        ])
+    }
+
+    pub fn apply_inspector_value(
+        mat: &mut VoxelMaterial,
+        value: &InspectorValue,
+    ) -> bool {
+        if let InspectorValue::Color([r, g, b, _]) = value {
+            mat.r = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
+            mat.g = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
+            mat.b = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Resources
 // ---------------------------------------------------------------------------
 
 /// Which editing tool is active.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, InspectEnum)]
 pub enum EditorTool {
+    /// Add voxels with the active brush material.
     Paint,
+    /// Remove voxels inside the active brush radius.
     Carve,
 }
 
 /// Per-frame editor state.
-#[derive(Resource)]
+#[derive(Resource, Inspectable)]
+#[inspect(id = "editor_state", title = "Editor State", default_open = true)]
 pub struct EditorState {
+    /// Active voxel authoring tool (`Paint` or `Carve`).
     pub active_tool: EditorTool,
+    /// Voxel brush radius in cells (`1..=8`).
+    #[inspect(range(min = 1, max = 8, step = 1))]
     pub brush_size: u32,
+    /// Voxel material color applied when painting.
+    #[inspect(with = "voxel_material_adapter")]
     pub current_material: VoxelMaterial,
-    /// Whether the editor is enabled (false while navigating)
+    /// Whether voxel editing mode is active (`false` while navigating in PLAY mode).
     pub enabled: bool,
 }
 
@@ -72,9 +137,14 @@ impl Plugin for EditorPlugin {
         &self,
         app: &mut App,
     ) {
+        app.add_plugins(KernelInputCorePlugin);
         app.init_resource::<EditorState>();
         app.init_resource::<VoxelHit>();
         app.init_resource::<VoxelUndoStack>();
+        app.add_systems(
+            PreUpdate,
+            propose_voxel_tool_capture.in_set(InputSet::ProposeCapture),
+        );
         app.add_systems(
             Update,
             (
@@ -94,44 +164,73 @@ impl Plugin for EditorPlugin {
 // Systems
 // ---------------------------------------------------------------------------
 
-/// Press E to toggle the editor on/off.
+/// Propose [`CAPTURE_VOXEL_TOOL`] on `LMB` when EDIT mode is enabled over the
+/// 3D viewport.
+fn propose_voxel_tool_capture(
+    state: Res<EditorState>,
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    ui_gate: Res<UiInputGate>,
+    mut capture: ResMut<PointerCaptureState>,
+) {
+    if !state.enabled || ui_gate.pointer_over_ui || ui_gate.pointer_dragging_ui
+    {
+        return;
+    }
+    if mouse_buttons.just_pressed(MouseButton::Left) {
+        capture.propose(CAPTURE_VOXEL_TOOL, MouseButton::Left);
+    }
+}
+
+/// Toggle EDIT / PLAY mode via [`GlobalAction::ToggleMode`] (`Tab`).
 fn toggle_editor(
-    keys: Res<ButtonInput<KeyCode>>,
+    global_actions: Res<ActionState<GlobalAction>>,
     mut state: ResMut<EditorState>,
 ) {
-    if keys.just_pressed(KeyCode::KeyE) {
+    if global_actions.just_pressed(GlobalAction::ToggleMode) {
         state.enabled = !state.enabled;
     }
 }
 
-/// Press 1 for paint, 2 for carve.
+/// Switch between Paint (`1`) and Carve (`2`) via [`LevelEditorAction`].
 fn toggle_tool(
-    keys: Res<ButtonInput<KeyCode>>,
+    editor_actions: Option<Res<ActionState<LevelEditorAction>>>,
     mut state: ResMut<EditorState>,
 ) {
     if !state.enabled {
         return;
     }
-    if keys.just_pressed(KeyCode::Digit1) {
+    let Some(actions) = editor_actions else {
+        return;
+    };
+    if actions.just_pressed(LevelEditorAction::Editor(EditorToolAction::ToolPaint))
+    {
         state.active_tool = EditorTool::Paint;
     }
-    if keys.just_pressed(KeyCode::Digit2) {
+    if actions.just_pressed(LevelEditorAction::Editor(EditorToolAction::ToolCarve))
+    {
         state.active_tool = EditorTool::Carve;
     }
 }
 
-/// Scroll wheel (or +/−) to adjust brush size.
+/// Adjust brush radius (`[` / `]`) via [`LevelEditorAction`].
 fn adjust_brush_size(
-    keys: Res<ButtonInput<KeyCode>>,
+    editor_actions: Option<Res<ActionState<LevelEditorAction>>>,
     mut state: ResMut<EditorState>,
 ) {
     if !state.enabled {
         return;
     }
-    if keys.just_pressed(KeyCode::BracketRight) {
+    let Some(actions) = editor_actions else {
+        return;
+    };
+    if actions
+        .just_pressed(LevelEditorAction::Editor(EditorToolAction::BrushLarger))
+    {
         state.brush_size = (state.brush_size + 1).min(8);
     }
-    if keys.just_pressed(KeyCode::BracketLeft) {
+    if actions
+        .just_pressed(LevelEditorAction::Editor(EditorToolAction::BrushSmaller))
+    {
         state.brush_size = state.brush_size.saturating_sub(1).max(1);
     }
 }
@@ -165,16 +264,16 @@ fn editor_raycast(
     }
 }
 
-/// Apply paint/carve when right-click is held (and editor is active),
-/// recording each drag as an atomic undo stroke.
+/// Apply paint/carve when [`CAPTURE_VOXEL_TOOL`] owns pointer capture (and
+/// editor is active), recording each drag as an atomic undo stroke.
 fn apply_tool(
-    mouse: Res<ButtonInput<MouseButton>>,
+    capture: Res<PointerCaptureState>,
     state: Res<EditorState>,
     hit: Res<VoxelHit>,
     mut svo: ResMut<VoxelWorld>,
     mut undo: ResMut<VoxelUndoStack>,
 ) {
-    if !state.enabled || !mouse.pressed(MouseButton::Right) {
+    if !state.enabled || !capture.is_owned_by(CAPTURE_VOXEL_TOOL) {
         if undo.has_active_stroke() {
             undo.commit_stroke();
         }
@@ -208,26 +307,15 @@ fn apply_tool(
     }
 }
 
-/// Ctrl+Z to undo, Ctrl+Y or Ctrl+Shift+Z to redo.
+/// Undo (`Ctrl+Z`) and Redo (`Ctrl+Y`) via [`GlobalAction`].
 fn undo_redo_shortcuts(
-    keys: Res<ButtonInput<KeyCode>>,
+    global_actions: Res<ActionState<GlobalAction>>,
     mut svo: ResMut<VoxelWorld>,
     mut undo: ResMut<VoxelUndoStack>,
 ) {
-    let ctrl = keys.pressed(KeyCode::ControlLeft)
-        || keys.pressed(KeyCode::ControlRight);
-    if !ctrl {
-        return;
-    }
-    let shift =
-        keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    if keys.just_pressed(KeyCode::KeyZ) {
-        if shift {
-            undo.redo(&mut svo);
-        } else {
-            undo.undo(&mut svo);
-        }
-    } else if keys.just_pressed(KeyCode::KeyY) {
+    if global_actions.just_pressed(GlobalAction::Undo) {
+        undo.undo(&mut svo);
+    } else if global_actions.just_pressed(GlobalAction::Redo) {
         undo.redo(&mut svo);
     }
 }

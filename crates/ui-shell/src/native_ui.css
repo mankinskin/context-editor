@@ -74,3 +74,23 @@ label { margin-top: 6px; }
 .log-level-warn { color: #fcd34d; }
 .log-level-error { color: #fb7185; }
 
+/* Phase 1A.5 tooltips, HintBar, ActionButton, and HudOverlayLayout */
+.hint-bar { height: 24px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid #1e293b; background: #020617f2; font-size: 11px; color: #cbd5e1; }
+.hint-bar-shortcut { padding: 1px 6px; border-radius: 4px; background: #1e293b; font-family: monospace; font-size: 10px; color: #fde68a; }
+.action-btn { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 4px; font-size: 12px; background: #1e293b; color: #f1f5f9; border: 1px solid #334155; }
+.action-btn-active { background: #0369a1; border-color: #38bdf8; color: #e0f2fe; }
+.action-btn-shortcut { padding: 1px 4px; border-radius: 3px; background: #02061766; font-family: monospace; font-size: 10px; color: #cbd5e1; }
+.int-stepper, .vec3-control { display: flex; align-items: center; gap: 4px; font-family: monospace; font-size: 11px; }
+
+.hud-overlay-root { width: 100vw; height: 100vh; display: flex; flex-direction: column; }
+.hud-overlay { flex: 1; display: grid; grid-template-columns: 1fr auto 1fr; grid-template-rows: auto 1fr auto; padding: 12px; gap: 8px; }
+.hud-anchor-tl { display: flex; align-items: flex-start; justify-content: flex-start; }
+.hud-anchor-tc { display: flex; align-items: flex-start; justify-content: center; }
+.hud-anchor-tr { display: flex; align-items: flex-start; justify-content: flex-end; }
+.hud-anchor-center { display: flex; align-items: center; justify-content: center; }
+.hud-anchor-bl { display: flex; align-items: flex-end; justify-content: flex-start; }
+.hud-anchor-bc { display: flex; align-items: flex-end; justify-content: center; }
+.hud-anchor-br { display: flex; align-items: flex-end; justify-content: flex-end; }
+.hud-modal-backdrop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #00000099; }
+
+

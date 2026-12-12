@@ -15,10 +15,12 @@ pub mod native_ui;
 
 pub use bridge::{
     set_ui_keyboard_captured,
+    set_ui_pointer_dragging,
     set_ui_pointer_over,
     sync_ui_input_state,
     ui_command_channel,
     ui_keyboard_captured,
+    ui_pointer_dragging,
     ui_pointer_over,
     ui_state_channel,
     UiCommandSender,
@@ -33,27 +35,36 @@ pub use canvas::{
 #[cfg(target_arch = "wasm32")]
 pub use canvas::sync_canvas_resolution;
 pub use components::{
+    ActionButton,
     ColorSwatch,
     CommandPalette,
     DockLayout,
+    FieldControl,
     FloatScrubber,
     GlassPanel,
+    HintBar,
+    HoverHint,
+    HudOverlayLayout,
     InspectorRow,
+    IntStepper,
     LogConsole,
     LogEntry,
     LogLevel,
     PaletteAction,
-    PropertyChange,
-    PropertyField,
     PropertyGrid,
-    PropertyKind,
-    PropertySection,
-    PropertyValue,
     ReadOnlyBadge,
     Select,
     Slider,
     Toggle,
     TreeSection,
+    Vec3Control,
+};
+pub use kernel_introspect::{
+    InspectorEdit,
+    InspectorField,
+    InspectorFieldKind,
+    InspectorSection,
+    InspectorValue,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
 pub use native_ui::NativeUiPlugin;

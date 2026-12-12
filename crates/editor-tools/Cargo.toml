@@ -8,6 +8,8 @@ description = "Opt-in voxel authoring tools, SDF cutting, wireframe overlay, fre
 native-ui = ["ui-shell/native-ui"]
 
 [dependencies]
+kernel-input = { path = "../kernel-input" }
+kernel-introspect = { path = "../kernel-introspect" }
 ui-shell = { path = "../ui-shell" }
 voxel-svo = { path = "../voxel-svo" }
 voxel-render = { path = "../voxel-render" }

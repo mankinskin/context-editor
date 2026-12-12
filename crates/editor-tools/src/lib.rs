@@ -6,6 +6,7 @@ pub mod camera_rig;
 pub mod character;
 pub mod core;
 pub mod debug_overlay;
+pub mod input_actions;
 pub mod presets;
 pub mod sdf_cutting;
 pub mod undo;
@@ -14,10 +15,27 @@ pub mod wireframe_overlay;
 
 pub use camera_rig::{
     CameraBookmark,
-    CameraRigMode,
+    CameraModeKind,
     CameraRigPlugin,
     CameraRigSettings,
     OrthoAxis,
+};
+pub use input_actions::{
+    EditorToolAction,
+    LevelEditorAction,
+    CAPTURE_GIZMO_HANDLE,
+    CAPTURE_VOXEL_TOOL,
+    LAYER_EDIT_FREEFLY,
+    LAYER_EDIT_ORBIT,
+    LAYER_GLOBAL,
+    LAYER_MODAL_UI,
+    LAYER_PLAY_FPS,
+    LEVEL_EDITOR_CAPTURE_CHAIN,
+    PROFILE_EDIT_FREEFLY,
+    PROFILE_EDIT_ORBIT,
+    PROFILE_EDIT_ORTHO,
+    PROFILE_MODAL_UI,
+    PROFILE_PLAY_FPS,
 };
 pub use undo::VoxelUndoStack;
 
@@ -125,6 +143,7 @@ impl Plugin for EditorToolsPlugin {
         app: &mut App,
     ) {
         app.add_plugins((
+            kernel_input::KernelInputCorePlugin,
             WireframeOverlayRenderPlugin,
             camera_rig::CameraRigPlugin,
             core::EditorPlugin,

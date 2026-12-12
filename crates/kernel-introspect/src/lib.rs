@@ -3,18 +3,34 @@
 //!
 //! Zero UI or rendering dependencies; works identically on Native and `wasm32`.
 
+extern crate self as kernel_introspect;
+
 pub mod inspector;
 pub mod logs;
 pub mod metrics;
 pub mod selection;
 
 pub use inspector::{
+    AppIntrospectExt,
+    FieldMeta,
+    FieldRef,
+    InspectEnum,
+    InspectValue,
+    Inspectable,
     InspectableRegistry,
     InspectorEdit,
     InspectorField,
     InspectorFieldKind,
     InspectorSection,
     InspectorValue,
+    SectionSchema,
+    UiSceneSpec,
+    UiSlotSource,
+    UiSlotSpec,
+};
+pub use kernel_introspect_derive::{
+    InspectEnum,
+    Inspectable,
 };
 pub use logs::{
     CapturedLogLevel,

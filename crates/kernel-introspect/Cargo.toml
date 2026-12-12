@@ -6,5 +6,6 @@ description = "Shared entity/parameter introspection registry, selection state, 
 
 [dependencies]
 bevy = { version = "0.18", default-features = false }
+kernel-introspect-derive = { path = "../kernel-introspect-derive" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }

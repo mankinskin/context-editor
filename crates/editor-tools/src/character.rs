@@ -1,19 +1,24 @@
 //! First-person character controller with physics-based movement.
 //!
 //! Uses `bevy_rapier3d`'s kinematic character controller for gravity,
-//! grounding, wall sliding, and jumping. Mouse look uses pointer lock
-//! on WASM targets.
+//! grounding, wall sliding, and jumping. Driven by [`kernel_input::AxisState`],
+//! [`kernel_input::ActionState<CameraAction>`], and
+//! [`kernel_input::PointerLockController`].
 
-use bevy::{
-    input::mouse::AccumulatedMouseMotion,
-    prelude::*,
-};
+use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
-use ui_shell::UiInputState;
+use kernel_input::{
+    ActionState,
+    AxisState,
+    CameraAction,
+    KernelInputCorePlugin,
+    PointerLockController,
+    UiInputGate,
+};
 
 use crate::{
     camera_rig::{
-        CameraRigMode,
+        CameraModeKind,
         CameraRigSettings,
     },
     debug_overlay::DebugOverlayState,
@@ -25,42 +30,17 @@ const MOVE_SPEED: f32 = 8.0;
 const SPRINT_MULT: f32 = 2.0;
 const MOUSE_SENSITIVITY: f32 = 0.003;
 
-fn movement_input(
-    keys: &ButtonInput<KeyCode>,
+fn free_fly_displacement(
+    ctrl: &mut CharacterController,
+    move_2d: Vec2,
+    vertical: f32,
     forward: Vec3,
     right: Vec3,
-) -> Vec3 {
-    let mut move_dir = Vec3::ZERO;
-    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
-        move_dir += forward;
-    }
-    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
-        move_dir -= forward;
-    }
-    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
-        move_dir += right;
-    }
-    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
-        move_dir -= right;
-    }
-    move_dir
-}
-
-fn free_fly_displacement(
-    keys: &ButtonInput<KeyCode>,
-    ctrl: &mut CharacterController,
-    mut move_dir: Vec3,
+    up: Vec3,
     speed: f32,
     delta_secs: f32,
-    up: Vec3,
 ) -> Vec3 {
-    if keys.pressed(KeyCode::KeyQ) {
-        move_dir -= up;
-    }
-    if keys.pressed(KeyCode::KeyE) {
-        move_dir += up;
-    }
-
+    let move_dir = forward * move_2d.y + right * move_2d.x + up * vertical;
     ctrl.vertical_velocity = 0.0;
 
     if move_dir.length_squared() > 0.0 {
@@ -71,19 +51,22 @@ fn free_fly_displacement(
 }
 
 fn physics_displacement(
-    keys: &ButtonInput<KeyCode>,
     ctrl: &mut CharacterController,
-    mut move_dir: Vec3,
+    move_2d: Vec2,
+    jump_pressed: bool,
+    forward: Vec3,
+    right: Vec3,
     speed: f32,
     delta_secs: f32,
     grounded: bool,
 ) -> Vec3 {
+    let mut move_dir = forward * move_2d.y + right * move_2d.x;
     move_dir.y = 0.0;
     if move_dir.length_squared() > 0.0 {
         move_dir = move_dir.normalize();
     }
 
-    if keys.pressed(KeyCode::Space) {
+    if jump_pressed {
         ctrl.vertical_velocity += FLY_THRUST * delta_secs;
     }
     ctrl.vertical_velocity -= GRAVITY * delta_secs;
@@ -118,6 +101,7 @@ impl Plugin for CharacterPlugin {
         &self,
         app: &mut App,
     ) {
+        app.add_plugins(KernelInputCorePlugin);
         app.add_systems(
             Update,
             (character_look, character_movement, pointer_lock_system),
@@ -129,37 +113,23 @@ impl Plugin for CharacterPlugin {
 // Systems
 // ---------------------------------------------------------------------------
 
-/// Mouse-look rotation. Active when pointer is locked (WASM) or when the
-/// left mouse button is held (native fallback), and UI is not capturing input.
+/// Mouse-look rotation driven by [`AxisState::look_delta`], which is already
+/// gated by `PointerLockController::is_locked || PointerCaptureState(CAMERA_RIG)`.
 fn character_look(
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
-    mouse_motion: Res<AccumulatedMouseMotion>,
-    ui_input: Option<Res<UiInputState>>,
+    axes: Res<AxisState>,
     rig: Option<Res<CameraRigSettings>>,
     mut query: Query<(&mut Transform, &mut CharacterController)>,
 ) {
-    if ui_input
-        .as_deref()
-        .is_some_and(|u| u.pointer_over_ui || u.keyboard_captured)
-    {
-        return;
-    }
     if rig.as_deref().is_some_and(|r| {
         matches!(
             r.mode,
-            CameraRigMode::OrbitFocus { .. } | CameraRigMode::Orthographic { .. }
+            CameraModeKind::OrbitFocus | CameraModeKind::Orthographic
         )
     }) {
         return;
     }
-    let delta = mouse_motion.delta;
+    let delta = axes.look_delta;
     if delta == Vec2::ZERO {
-        return;
-    }
-
-    let locked = is_pointer_locked();
-    let mouse_held = mouse_buttons.pressed(MouseButton::Left);
-    if !locked && !mouse_held {
         return;
     }
 
@@ -173,16 +143,11 @@ fn character_look(
 }
 
 /// Physics-based WASD + gravity + jump movement, or unconstrained free-fly
-/// when [`DebugOverlayState::free_fly`] or [`CameraRigMode::FreeFly`] is active.
-///
-/// Free-fly controls:
-/// - `WASD` / `Arrow` — move along camera forward / right axes (no gravity)
-/// - `Q` / `E` — move down / up in world-space
-/// - `Shift` — sprint multiplier
+/// when [`DebugOverlayState::free_fly`] or [`CameraModeKind::FreeFly`] is active.
 fn character_movement(
-    keys: Res<ButtonInput<KeyCode>>,
+    axes: Res<AxisState>,
+    cam_actions: Res<ActionState<CameraAction>>,
     time: Res<Time>,
-    ui_input: Option<Res<UiInputState>>,
     rig: Option<Res<CameraRigSettings>>,
     debug_state: Option<Res<DebugOverlayState>>,
     mut query: Query<(
@@ -192,45 +157,55 @@ fn character_movement(
         Option<&KinematicCharacterControllerOutput>,
     )>,
 ) {
-    if ui_input.as_deref().is_some_and(|u| u.keyboard_captured) {
-        return;
-    }
     if rig.as_deref().is_some_and(|r| {
         matches!(
             r.mode,
-            CameraRigMode::OrbitFocus { .. } | CameraRigMode::Orthographic { .. }
+            CameraModeKind::OrbitFocus | CameraModeKind::Orthographic
         )
     }) {
         return;
     }
     let free_fly = rig
         .as_deref()
-        .map(|r| matches!(r.mode, CameraRigMode::FreeFly))
+        .map(|r| matches!(r.mode, CameraModeKind::FreeFly))
         .unwrap_or_else(|| debug_state.as_deref().is_some_and(|s| s.free_fly));
     let base_speed = rig.as_deref().map_or(MOVE_SPEED, |r| r.move_speed);
-    let sprint = if keys.pressed(KeyCode::ShiftLeft) {
+    let sprint = if cam_actions.pressed(CameraAction::Sprint) {
         SPRINT_MULT
     } else {
         1.0
     };
     let speed = base_speed * sprint;
+    let jump_pressed = cam_actions.pressed(CameraAction::Jump);
 
     for (mut ctrl, mut kcc, transform, output) in &mut query {
         let forward = *transform.forward();
         let right = *transform.right();
         let up = Vec3::Y;
-
-        let move_dir = movement_input(&keys, forward, right);
         let delta_secs = time.delta_secs();
 
         let displacement = if free_fly {
             free_fly_displacement(
-                &keys, &mut ctrl, move_dir, speed, delta_secs, up,
+                &mut ctrl,
+                axes.move_2d,
+                axes.vertical,
+                forward,
+                right,
+                up,
+                speed,
+                delta_secs,
             )
         } else {
             let grounded = output.map_or(false, |o| o.grounded);
             physics_displacement(
-                &keys, &mut ctrl, move_dir, speed, delta_secs, grounded,
+                &mut ctrl,
+                axes.move_2d,
+                jump_pressed,
+                forward,
+                right,
+                speed,
+                delta_secs,
+                grounded,
             )
         };
 
@@ -238,69 +213,27 @@ fn character_movement(
     }
 }
 
-/// Request pointer lock on canvas click, release on Escape.
+/// Request pointer lock ONLY when in `FpsCharacter` (PLAY) mode and
+/// [`CameraAction::LookLock`] fires over the 3D viewport. Never locks in EDIT modes.
 fn pointer_lock_system(
-    mouse: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    ui_input: Option<Res<UiInputState>>,
+    cam_actions: Res<ActionState<CameraAction>>,
+    ui_gate: Res<UiInputGate>,
     rig: Option<Res<CameraRigSettings>>,
+    mut pointer_lock: ResMut<PointerLockController>,
 ) {
-    if keys.just_pressed(KeyCode::Escape) {
-        exit_pointer_lock();
-        return;
-    }
-    if ui_input
+    let in_fps = rig
         .as_deref()
-        .is_some_and(|u| u.pointer_over_ui || u.keyboard_captured)
-    {
+        .is_some_and(|r| matches!(r.mode, CameraModeKind::FpsCharacter));
+    if !in_fps {
+        if pointer_lock.desired_locked {
+            pointer_lock.release_lock();
+        }
         return;
     }
-    if rig.as_deref().is_some_and(|r| {
-        matches!(
-            r.mode,
-            CameraRigMode::OrbitFocus { .. } | CameraRigMode::Orthographic { .. }
-        )
-    }) {
+    if ui_gate.pointer_over_ui || ui_gate.keyboard_captured {
         return;
     }
-    if mouse.just_pressed(MouseButton::Left) {
-        request_pointer_lock();
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Pointer lock helpers (WASM)
-// ---------------------------------------------------------------------------
-
-fn is_pointer_locked() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        return web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.pointer_lock_element())
-            .is_some();
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    false
-}
-
-fn request_pointer_lock() {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if let Some(canvas) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.query_selector("#bevy-canvas").ok().flatten())
-        {
-            canvas.request_pointer_lock();
-        }
-    }
-}
-
-fn exit_pointer_lock() {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-            doc.exit_pointer_lock();
-        }
+    if cam_actions.just_pressed(CameraAction::LookLock) {
+        pointer_lock.request_lock();
     }
 }

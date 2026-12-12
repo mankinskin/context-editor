@@ -1,0 +1,12 @@
+[package]
+name = "kernel-input"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone layered compile-time-verified keymaps, open pointer-capture chain, focus-loss flushing, and FixedUpdate-safe input latching"
+
+[dependencies]
+bevy = { version = "0.18", default-features = false, features = ["bevy_window"] }
+tracing = "0.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3.92", features = ["Window", "Document", "Element", "HtmlElement"] }

@@ -1,10 +1,14 @@
 //! Generic reusable Dioxus UI primitives for `ui-shell` apps.
 
+pub mod action_button;
 pub mod command_palette;
 pub mod dock;
+pub mod hint;
+pub mod hud_layout;
 pub mod log_console;
 pub mod property_grid;
 
+pub use action_button::ActionButton;
 pub use command_palette::{
     filter_palette_actions,
     fuzzy_match_score,
@@ -12,6 +16,16 @@ pub use command_palette::{
     PaletteAction,
 };
 pub use dock::DockLayout;
+pub use hint::{
+    clear_hover_hint,
+    format_title_attr,
+    push_hover_hint,
+    use_hover_hint,
+    use_hover_hint_provider,
+    HintBar,
+    HoverHint,
+};
+pub use hud_layout::HudOverlayLayout;
 pub use log_console::{
     filter_log_entries,
     LogConsole,
@@ -20,18 +34,16 @@ pub use log_console::{
 };
 pub use property_grid::{
     ColorSwatch,
+    FieldControl,
     FloatScrubber,
     InspectorRow,
-    PropertyChange,
-    PropertyField,
+    IntStepper,
     PropertyGrid,
-    PropertyKind,
-    PropertySection,
-    PropertyValue,
     ReadOnlyBadge,
     Select,
     Slider,
     Toggle,
+    Vec3Control,
 };
 
 use dioxus::prelude::*;

@@ -1,78 +1,63 @@
-//! Typed inspector controls and data-driven [`PropertyGrid`].
+//! Typed inspector controls, standalone [`FieldControl`], and data-driven
+//! [`PropertyGrid`] unified directly on `kernel_introspect` schema types.
 
 use dioxus::prelude::*;
-
-use crate::{
-    bridge::set_ui_keyboard_captured,
-    components::TreeSection,
+use kernel_introspect::{
+    InspectorEdit,
+    InspectorField,
+    InspectorFieldKind,
+    InspectorSection,
+    InspectorValue,
 };
 
-/// Typed value carried by a [`PropertyField`] or [`PropertyChange`].
-#[derive(Clone, Debug, PartialEq)]
-pub enum PropertyValue {
-    Float(f32),
-    Int(i32),
-    Bool(bool),
-    Enum(String),
-    Color([f32; 4]),
-    ReadOnly(String),
-}
-
-/// Control metadata describing how a [`PropertyField`] should be rendered.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PropertyKind {
-    FloatScrubber {
-        min: f32,
-        max: f32,
-        step: f32,
+use crate::{
+    bridge::{
+        set_ui_keyboard_captured,
+        set_ui_pointer_dragging,
     },
-    Slider {
-        min: f32,
-        max: f32,
-        step: f32,
+    components::{
+        hint::{
+            clear_hover_hint,
+            push_hover_hint,
+            use_hover_hint,
+            HoverHint,
+        },
+        TreeSection,
     },
-    Toggle,
-    Select {
-        options: Vec<String>,
-    },
-    ColorSwatch,
-    ReadOnlyBadge,
-}
+};
 
-/// One row inside a [`PropertySection`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct PropertyField {
-    pub id: String,
-    pub label: String,
-    pub kind: PropertyKind,
-    pub value: PropertyValue,
-}
-
-/// A collapsible group of [`PropertyField`] rows rendered by [`PropertyGrid`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct PropertySection {
-    pub id: String,
-    pub title: String,
-    pub default_open: bool,
-    pub fields: Vec<PropertyField>,
-}
-
-/// Mutation emitted when the user edits a control inside [`PropertyGrid`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct PropertyChange {
-    pub section_id: String,
-    pub field_id: String,
-    pub value: PropertyValue,
-}
-
-/// Two-column label + control row for inspector panels.
+/// Two-column label + control row for inspector panels with integrated
+/// cross-platform tooltip (`title` + [`HoverHint`]).
 #[component]
 pub fn InspectorRow(
     label: String,
+    #[props(default)] tooltip: String,
     children: Element,
 ) -> Element {
+    let mut hint_ctx = use_hover_hint();
+    let hover_hint = HoverHint {
+        label: label.clone(),
+        description: tooltip.clone(),
+        shortcut: None,
+    };
+    let hover_hint_move = hover_hint.clone();
+    let leave_label = label.clone();
+
     rsx! {
-        div { class: "inspector-row grid grid-cols-2 items-center gap-x-2 py-1 text-xs min-w-0",
+        div {
+            class: "inspector-row grid grid-cols-2 items-center gap-x-2 py-1 text-xs min-w-0",
+            title: "{tooltip}",
+            onmouseenter: move |_| {
+                if !hover_hint.description.is_empty() {
+                    push_hover_hint(&mut hint_ctx, hover_hint.clone());
+                }
+            },
+            onmousemove: move |_| {
+                if !hover_hint_move.description.is_empty() {
+                    push_hover_hint(&mut hint_ctx, hover_hint_move.clone());
+                }
+            },
+            onmouseleave: move |_| clear_hover_hint(&mut hint_ctx, &leave_label),
             span { class: "inspector-label text-slate-300 truncate", "{label}" }
             div { class: "inspector-control flex items-center justify-end gap-1 min-w-0",
                 {children}
@@ -109,6 +94,86 @@ pub fn FloatScrubber(
     }
 }
 
+/// Step-based integer stepper (`−`, integer value, `+`).
+#[component]
+pub fn IntStepper(
+    value: i32,
+    min: i32,
+    max: i32,
+    step: i32,
+    on_change: EventHandler<i32>,
+) -> Element {
+    let step = step.max(1);
+    let clamped_dec = value.saturating_sub(step).clamp(min, max);
+    let clamped_inc = value.saturating_add(step).clamp(min, max);
+    rsx! {
+        div { class: "int-stepper flex items-center gap-1 font-mono text-xs",
+            button {
+                class: "px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-slate-200",
+                onclick: move |_| on_change.call(clamped_dec),
+                "-"
+            }
+            span { class: "min-w-[2.5rem] text-right text-emerald-300", "{value}" }
+            button {
+                class: "px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-slate-200",
+                onclick: move |_| on_change.call(clamped_inc),
+                "+"
+            }
+        }
+    }
+}
+
+/// Compact 3-axis numeric editor (`X`, `Y`, `Z` step buttons).
+#[component]
+pub fn Vec3Control(
+    value: [f32; 3],
+    step: f32,
+    on_change: EventHandler<[f32; 3]>,
+) -> Element {
+    let step = if step.is_finite() && step > 0.0 {
+        step
+    } else {
+        0.1
+    };
+    rsx! {
+        div { class: "vec3-control flex items-center gap-1 font-mono text-[10px]",
+            for (axis_idx, axis_label) in [(0usize, "X"), (1usize, "Y"), (2usize, "Z")] {
+                {
+                    let dec = {
+                        let mut next = value;
+                        next[axis_idx] -= step;
+                        next
+                    };
+                    let inc = {
+                        let mut next = value;
+                        next[axis_idx] += step;
+                        next
+                    };
+                    let cur = value[axis_idx];
+                    rsx! {
+                        div {
+                            key: "{axis_label}",
+                            class: "flex items-center gap-0.5 bg-white/5 rounded px-1 py-0.5",
+                            span { class: "text-slate-400", "{axis_label}" }
+                            button {
+                                class: "px-0.5 hover:text-white text-slate-300",
+                                onclick: move |_| on_change.call(dec),
+                                "-"
+                            }
+                            span { class: "text-emerald-300", "{cur:.1}" }
+                            button {
+                                class: "px-0.5 hover:text-white text-slate-300",
+                                onclick: move |_| on_change.call(inc),
+                                "+"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Range slider paired with a monospace value readout.
 #[component]
 pub fn Slider(
@@ -127,6 +192,7 @@ pub fn Slider(
                 max: "{max}",
                 step: "{step}",
                 value: "{value}",
+                onpointerdown: move |_| set_ui_pointer_dragging(true),
                 oninput: move |evt| {
                     if let Ok(parsed) = evt.value().parse::<f32>() {
                         on_change.call(parsed.clamp(min, max));
@@ -229,11 +295,163 @@ pub fn ReadOnlyBadge(text: String) -> Element {
     }
 }
 
-/// Data-driven collapsible property grid consuming [`PropertySection`] snapshots.
+/// Standalone schema-driven control for a single promoted [`InspectorField`].
+///
+/// Used both inside [`PropertyGrid`] rows and in toolbars / in-game HUDs so
+/// promoted parameters keep identical bounds, tooltips, and [`InspectorEdit`]
+/// dispatch.
+#[component]
+pub fn FieldControl(
+    section_id: String,
+    field: InspectorField,
+    on_change: EventHandler<InspectorEdit>,
+    #[props(default = false)] show_label: bool,
+) -> Element {
+    let mut hint_ctx = use_hover_hint();
+    let sec_id = section_id;
+    let field_id = field.id;
+    let label = field.label;
+    let tooltip = field.tooltip;
+    let hover_hint = HoverHint {
+        label: label.clone(),
+        description: tooltip.clone(),
+        shortcut: None,
+    };
+    let hover_hint_move = hover_hint.clone();
+    let leave_label = label.clone();
+
+    let control = match (field.kind, field.value) {
+        (
+            InspectorFieldKind::FloatScrubber { min, max, step },
+            InspectorValue::Float(v),
+        ) => rsx! {
+            FloatScrubber {
+                value: v,
+                min: min,
+                max: max,
+                step: step,
+                on_change: move |next| on_change.call(InspectorEdit {
+                    section_id: sec_id.clone(),
+                    field_id: field_id.clone(),
+                    value: InspectorValue::Float(next),
+                }),
+            }
+        },
+        (
+            InspectorFieldKind::Slider { min, max, step },
+            InspectorValue::Float(v),
+        ) => rsx! {
+            Slider {
+                value: v,
+                min: min,
+                max: max,
+                step: step,
+                on_change: move |next| on_change.call(InspectorEdit {
+                    section_id: sec_id.clone(),
+                    field_id: field_id.clone(),
+                    value: InspectorValue::Float(next),
+                }),
+            }
+        },
+        (
+            InspectorFieldKind::IntStepper { min, max, step },
+            InspectorValue::Int(v),
+        ) => rsx! {
+            IntStepper {
+                value: v,
+                min: min,
+                max: max,
+                step: step,
+                on_change: move |next| on_change.call(InspectorEdit {
+                    section_id: sec_id.clone(),
+                    field_id: field_id.clone(),
+                    value: InspectorValue::Int(next),
+                }),
+            }
+        },
+        (InspectorFieldKind::Toggle, InspectorValue::Bool(b)) => rsx! {
+            Toggle {
+                checked: b,
+                on_change: move |next| on_change.call(InspectorEdit {
+                    section_id: sec_id.clone(),
+                    field_id: field_id.clone(),
+                    value: InspectorValue::Bool(next),
+                }),
+            }
+        },
+        (
+            InspectorFieldKind::Select { options },
+            InspectorValue::Enum(current),
+        ) => rsx! {
+            Select {
+                value: current,
+                options: options,
+                on_change: move |next| on_change.call(InspectorEdit {
+                    section_id: sec_id.clone(),
+                    field_id: field_id.clone(),
+                    value: InspectorValue::Enum(next),
+                }),
+            }
+        },
+        (InspectorFieldKind::ColorSwatch, InspectorValue::Color(rgba)) => rsx! {
+            ColorSwatch {
+                rgba: rgba,
+                on_change: move |next| on_change.call(InspectorEdit {
+                    section_id: sec_id.clone(),
+                    field_id: field_id.clone(),
+                    value: InspectorValue::Color(next),
+                }),
+            }
+        },
+        (InspectorFieldKind::Vec3 { step }, InspectorValue::Vec3(v)) => rsx! {
+            Vec3Control {
+                value: v,
+                step: step,
+                on_change: move |next| on_change.call(InspectorEdit {
+                    section_id: sec_id.clone(),
+                    field_id: field_id.clone(),
+                    value: InspectorValue::Vec3(next),
+                }),
+            }
+        },
+        (_, InspectorValue::ReadOnly(text)) => rsx! {
+            ReadOnlyBadge { text: text }
+        },
+        (_, other) => rsx! {
+            ReadOnlyBadge { text: format!("{other:?}") }
+        },
+    };
+
+    if show_label {
+        rsx! {
+            div {
+                class: "field-control ui-interactive inline-flex items-center gap-1.5 text-xs",
+                title: "{tooltip}",
+                onmouseenter: move |_| {
+                    if !hover_hint.description.is_empty() {
+                        push_hover_hint(&mut hint_ctx, hover_hint.clone());
+                    }
+                },
+                onmousemove: move |_| {
+                    if !hover_hint_move.description.is_empty() {
+                        push_hover_hint(&mut hint_ctx, hover_hint_move.clone());
+                    }
+                },
+                onmouseleave: move |_| clear_hover_hint(&mut hint_ctx, &leave_label),
+                span { class: "text-slate-300", "{label}" }
+                {control}
+            }
+        }
+    } else {
+        control
+    }
+}
+
+/// Data-driven collapsible property grid consuming [`InspectorSection`] snapshots.
 #[component]
 pub fn PropertyGrid(
-    sections: Vec<PropertySection>,
-    on_change: EventHandler<PropertyChange>,
+    sections: Vec<InspectorSection>,
+    on_change: EventHandler<InspectorEdit>,
 ) -> Element {
     rsx! {
         div { class: "property-grid space-y-2",
@@ -250,74 +468,16 @@ pub fn PropertyGrid(
                                     let sec_id = section_id.clone();
                                     let field_id = field.id.clone();
                                     let label = field.label.clone();
+                                    let tooltip = field.tooltip.clone();
                                     rsx! {
                                         InspectorRow {
                                             key: "{field_id}",
                                             label: label,
-                                            match (field.kind, field.value) {
-                                                (PropertyKind::FloatScrubber { min, max, step }, PropertyValue::Float(v)) => rsx! {
-                                                    FloatScrubber {
-                                                        value: v,
-                                                        min: min,
-                                                        max: max,
-                                                        step: step,
-                                                        on_change: move |next| on_change.call(PropertyChange {
-                                                            section_id: sec_id.clone(),
-                                                            field_id: field_id.clone(),
-                                                            value: PropertyValue::Float(next),
-                                                        }),
-                                                    }
-                                                },
-                                                (PropertyKind::Slider { min, max, step }, PropertyValue::Float(v)) => rsx! {
-                                                    Slider {
-                                                        value: v,
-                                                        min: min,
-                                                        max: max,
-                                                        step: step,
-                                                        on_change: move |next| on_change.call(PropertyChange {
-                                                            section_id: sec_id.clone(),
-                                                            field_id: field_id.clone(),
-                                                            value: PropertyValue::Float(next),
-                                                        }),
-                                                    }
-                                                },
-                                                (PropertyKind::Toggle, PropertyValue::Bool(b)) => rsx! {
-                                                    Toggle {
-                                                        checked: b,
-                                                        on_change: move |next| on_change.call(PropertyChange {
-                                                            section_id: sec_id.clone(),
-                                                            field_id: field_id.clone(),
-                                                            value: PropertyValue::Bool(next),
-                                                        }),
-                                                    }
-                                                },
-                                                (PropertyKind::Select { options }, PropertyValue::Enum(current)) => rsx! {
-                                                    Select {
-                                                        value: current,
-                                                        options: options,
-                                                        on_change: move |next| on_change.call(PropertyChange {
-                                                            section_id: sec_id.clone(),
-                                                            field_id: field_id.clone(),
-                                                            value: PropertyValue::Enum(next),
-                                                        }),
-                                                    }
-                                                },
-                                                (PropertyKind::ColorSwatch, PropertyValue::Color(rgba)) => rsx! {
-                                                    ColorSwatch {
-                                                        rgba: rgba,
-                                                        on_change: move |next| on_change.call(PropertyChange {
-                                                            section_id: sec_id.clone(),
-                                                            field_id: field_id.clone(),
-                                                            value: PropertyValue::Color(next),
-                                                        }),
-                                                    }
-                                                },
-                                                (_, PropertyValue::ReadOnly(text)) => rsx! {
-                                                    ReadOnlyBadge { text: text }
-                                                },
-                                                (_, other) => rsx! {
-                                                    ReadOnlyBadge { text: format!("{other:?}") }
-                                                },
+                                            tooltip: tooltip,
+                                            FieldControl {
+                                                section_id: sec_id,
+                                                field: field,
+                                                on_change: on_change,
                                             }
                                         }
                                     }
