@@ -15,10 +15,11 @@ All three target applications — **Level & Asset Editor and Debugger**, **Conte
 | [02-rendering-svdag-and-diagrams.md](./02-rendering-svdag-and-diagrams.md) | Shared 3D rendering in `crates/voxel-svo` and `crates/voxel-render` (SVO → SVDAG & dense bricks, SDF meshlets, hybrid PBR+voxel depth bridge, GPU 3D diagram/edge/label primitives) |
 | [03-entity-introspection-and-replay.md](./03-entity-introspection-and-replay.md) | Entity/parameter introspection, structured tracing/logging, deterministic command journal, and timeline log replay engine |
 
-### Execution Split (Phase 1A vs. Phase 1B)
+### Execution Split (Phase 1A vs. Phase 1A.5 vs. Phase 1B)
 | Document | Focus |
 |---|---|
-| [04-phase-1a-task-breakdown.md](./04-phase-1a-task-breakdown.md) | **Execute Now (with Phase 2):** Concrete APIs, file targets, and test gates for `1A.1` (`ui-shell` core widgets), `1A.2` (camera rig + resize), `1A.3` (`diagram-render`), and `1A.4` (`kernel-introspect`) |
+| [04-phase-1a-task-breakdown.md](./04-phase-1a-task-breakdown.md) | **Completed (`4a30b5f`):** Core `1A.1` (`ui-shell` widgets), `1A.2` (camera rig + resize), `1A.3` (`diagram-render`), and `1A.4` (`kernel-introspect`) |
+| [06-phase-1a5-schema-introspection-and-keymaps.md](./06-phase-1a5-schema-introspection-and-keymaps.md) | **Next Stage:** Exhaustive `#[derive(Inspectable)]` macro with mandatory tooltips, layered keymaps with `const fn` compile-time collision checking, `EDIT` vs `PLAY` mouse separation, and deduplicated `level-editor` panels |
 | [05-phase-1b-deferred-scope.md](./05-phase-1b-deferred-scope.md) | **Deferred Just-in-Time (for Phases 3 & 4):** `TimelineScrubber`, `ProjectedOverlayLayer`, `kernel-replay`, instanced 3D diagram hulls, dense leaf bricks / `BrickPool`, and SVDAG bridge |
 
 See also: [Verification Strategy](../VERIFICATION-STRATEGY.md).

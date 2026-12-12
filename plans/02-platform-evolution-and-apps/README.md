@@ -13,7 +13,7 @@
 |---|---|---|
 | **Cross-Cutting** | [VERIFICATION-STRATEGY.md](./VERIFICATION-STRATEGY.md) | 4-layer verification pyramid (Rust/WASM gates, visual baselines, live agent browser tests, and human user test checkpoints) |
 | **Phase 0** | [00-inventory-and-migration](./00-inventory-and-migration/README.md) | **Completed (`e722e95`)** — Current repository audit, cleanup/consolidation, and classification/migration of `.workflow-tools` tickets, specs, and `transcripts/` |
-| **Phase 1** | [01-shared-kernel-and-platform](./01-shared-kernel-and-platform/README.md) | Common platform requirements split into **Phase 1A** (core kernel for Level Editor) and **Phase 1B** (replay, overlays & streaming deferred just-in-time for Phases 3–4) |
+| **Phase 1** | [01-shared-kernel-and-platform](./01-shared-kernel-and-platform/README.md) | Common platform requirements split into **Phase 1A** (**Completed `4a30b5f`**), **Phase 1A.5** (**Next:** `#[derive(Inspectable)]`, compile-time keymaps, tooltips & panel dedup), and **Phase 1B** (deferred JIT for Phases 3–4) |
 | **Phase 2** | [02-level-asset-editor-debugger](./02-level-asset-editor-debugger/README.md) | **App 1: Level & Asset Editor and Debugger** — ordered 8-task plan + `.svo` blueprint spec for `apps/level-editor` |
 | **Phase 3** | [03-context-graph-viewer-editor](./03-context-graph-viewer-editor/README.md) | **App 2: Context Graph Viewer & Editor** — 3D visualization, strict command editing, `graph-replay/v1` trace playback, and dD / SVDAG convergence with `context-stack` |
 | **Phase 4** | [04-strategy-rpg-game](./04-strategy-rpg-game/README.md) | **App 3: Strategy RPG Game** — classification of 8 inspiration games, unified vision, core gameplay loops & mechanics, and an incremental milestone roadmap (M0–M8) |
@@ -56,11 +56,14 @@ Level & Asset Editor           Context Graph Viewer           Strategy RPG Game
 
 ## Recommended Immediate Next Steps
 
-1. ~~**Execute Phase 0 cleanup & `.workflow-tools` migration**~~ — **Completed (`e722e95`)** ([00-inventory-and-migration/README.md](./00-inventory-and-migration/README.md)). Optional follow-up: update the 7 `draft` specs in `.workflow-tools/spec/specs/` to match the modular crate layout.
-2. **Execute Phase 1A + Phase 2 in tandem** (see [04-phase-1a-task-breakdown.md](./01-shared-kernel-and-platform/04-phase-1a-task-breakdown.md) and [03-execution-tasks-and-blueprint-spec.md](./02-level-asset-editor-debugger/03-execution-tasks-and-blueprint-spec.md)):
-   - Implement `1A.1`–`1A.4` (`ui-shell` core widgets, shared camera rig + resize safety, `diagram-render` X-ray/depth lines, `kernel-introspect`).
-   - Execute Phase 2 Tasks `2.1`–`2.8`, closing all 6 open Level Editor tickets (`9d754852`, `20670af1`, `bf84b044`, `95416cf9`, `c826b457`, `76f0bfec`), adding `.svo` blueprints, and validating each step via [VERIFICATION-STRATEGY.md](./VERIFICATION-STRATEGY.md).
-3. **Deepen Phase 1B + Phase 3 (3A/3B) and Phase 4 (M0/M1) just-in-time** once Phase 2 is signed off.
+1. ~~**Execute Phase 0 cleanup & `.workflow-tools` migration**~~ — **Completed (`e722e95`)** ([00-inventory-and-migration/README.md](./00-inventory-and-migration/README.md)).
+2. ~~**Execute Phase 1A (`1A.1`–`1A.4`) core kernel & initial `apps/level-editor` integration**~~ — **Completed (`4a30b5f`)** ([04-phase-1a-task-breakdown.md](./01-shared-kernel-and-platform/04-phase-1a-task-breakdown.md)).
+3. **Execute Phase 1A.5 (Next Stage)** ([06-phase-1a5-schema-introspection-and-keymaps.md](./01-shared-kernel-and-platform/06-phase-1a5-schema-introspection-and-keymaps.md)):
+   - Add `#[derive(Inspectable)]` / `#[derive(InspectEnum)]` with mandatory doc-comment tooltips and exhaustive `PropertyGrid` rendering.
+   - Add layered keymaps with `const fn` compile-time collision checking (fixing the `E` conflict and separating `EDIT` vs `PLAY` mouse controls so gizmos/selection own `LMB` in `EDIT` mode).
+   - Add cross-platform tooltips + `DockLayout` Hint Bar and deduplicate the Left (`Scene & World`) vs. Right (`Inspector`) panels in `apps/level-editor`.
+4. **Execute Phase 2 Tasks `2.4`–`2.8`** ([03-execution-tasks-and-blueprint-spec.md](./02-level-asset-editor-debugger/03-execution-tasks-and-blueprint-spec.md)): unified voxel/entity selection, interactive X-ray transform gizmo, dynamic Rapier voxel collision, `.svo` blueprints, and visual baseline scenarios.
+5. **Deepen Phase 1B + Phase 3 (3A/3B) and Phase 4 (M0/M1) just-in-time** once Phase 2 is signed off.
 
 ---
 

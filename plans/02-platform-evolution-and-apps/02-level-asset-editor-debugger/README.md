@@ -14,7 +14,7 @@ The **Level & Asset Editor and Debugger** is our primary dogfooding workbench fo
 | [02-voxel-authoring-and-debugger.md](./02-voxel-authoring-and-debugger.md) | Voxel/SDF authoring tools, reusable asset blueprints, physics/collision test scenarios, graphics debugger HUD, and automated visual/perf verification |
 | [03-execution-tasks-and-blueprint-spec.md](./03-execution-tasks-and-blueprint-spec.md) | Ordered 8-task execution plan (`2.1`–`2.8`), `.svo` `AssetBlueprint` schema, and L1–L4 automated/browser/human verification gates |
 
-See also: [Phase 1A Task Breakdown](../01-shared-kernel-and-platform/04-phase-1a-task-breakdown.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).
+See also: [Phase 1A Task Breakdown](../01-shared-kernel-and-platform/04-phase-1a-task-breakdown.md) · [Phase 1A.5 — Schema Introspection, Compile-Time Keymaps & Workbench UX](../01-shared-kernel-and-platform/06-phase-1a5-schema-introspection-and-keymaps.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).
 
 ---
 
