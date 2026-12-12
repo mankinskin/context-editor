@@ -7,13 +7,17 @@
 //!   → dirty ranges → upload → splat regen → visual update
 //! ```
 
-use bevy::prelude::*;
+use bevy::{
+    prelude::*,
+    window::PrimaryWindow,
+};
 use kernel_input::{
     ActionState,
     GlobalAction,
     InputSet,
     KernelInputCorePlugin,
     PointerCaptureState,
+    PointerLockController,
     UiInputGate,
 };
 use kernel_introspect::{
@@ -235,31 +239,88 @@ fn adjust_brush_size(
     }
 }
 
-/// Cast a ray from the camera centre into the SVO and store the hit.
+/// Compute the world-space picking ray for the active editor camera.
+///
+/// - When pointer lock is active (`pointer_locked == true`), casts from the
+///   camera centre along `cam_tf.forward()`.
+/// - Otherwise casts through the current cursor position via
+///   [`Camera::viewport_to_world`] (works for both Perspective and Orthographic
+///   projections). Returns `None` if no cursor position is available.
+pub fn editor_pick_ray(
+    camera: &Camera,
+    cam_tf: &GlobalTransform,
+    window: Option<&Window>,
+    pointer_locked: bool,
+) -> Option<Ray3d> {
+    if pointer_locked {
+        return Some(Ray3d::new(cam_tf.translation(), cam_tf.forward()));
+    }
+    let cursor_pos = window.and_then(Window::cursor_position)?;
+    camera.viewport_to_world(cam_tf, cursor_pos).ok()
+}
+
+/// Minimum raycast distance when the SVO is small.
+pub const DEFAULT_PICK_MAX_DIST: f32 = 200.0;
+
+/// Compute the maximum raycast distance for a camera [`Projection`] and
+/// [`VoxelWorld`].
+///
+/// With exact octree DDA ([`VoxelWorld::raycast_dda`]), tracing across the full
+/// SVO diagonal (`world_size * 1.75`) is `O(depth)` and ensures 1:1 agreement
+/// with the GPU ray-marcher at any distance or pitch angle. Orthographic
+/// cameras additionally ensure `(far - near)` is covered for negative near
+/// planes.
+pub fn editor_ray_max_dist(
+    projection: &Projection,
+    svo: &VoxelWorld,
+) -> f32 {
+    let svo_diag = (svo.world_size() * 1.75).max(DEFAULT_PICK_MAX_DIST);
+    match projection {
+        Projection::Orthographic(ortho) => {
+            (ortho.far - ortho.near).abs().max(svo_diag)
+        },
+        _ => svo_diag,
+    }
+}
+
+/// Cast a ray from the cursor (or camera centre when pointer-locked) into the
+/// SVO using exact parametric octree DDA and store the hit.
 fn editor_raycast(
     state: Res<EditorState>,
+    ui_gate: Res<UiInputGate>,
+    pointer_lock: Option<Res<PointerLockController>>,
     svo: Res<VoxelWorld>,
-    camera_q: Query<&Transform, With<Camera3d>>,
+    camera_q: Query<(&Camera, &Transform, &Projection), With<Camera3d>>,
+    window_q: Query<&Window, With<PrimaryWindow>>,
     mut hit: ResMut<VoxelHit>,
 ) {
     hit.hit = None;
-    if !state.enabled {
+    if !state.enabled || ui_gate.pointer_over_ui || ui_gate.pointer_dragging_ui
+    {
         return;
     }
 
-    let Ok(cam_tf) = camera_q.single() else {
+    let Ok((camera, cam_tf, projection)) = camera_q.single() else {
         return;
     };
 
-    let origin = cam_tf.translation;
-    let direction = *cam_tf.forward();
+    // Derive GlobalTransform directly from Transform so picking is never 1 frame
+    // behind camera movement in `Update`.
+    let cam_global_tf = GlobalTransform::from(*cam_tf);
+    let locked = pointer_lock.is_some_and(|pl| pl.is_locked);
+    let window = window_q.single().ok();
+    let Some(ray) = editor_pick_ray(camera, &cam_global_tf, window, locked)
+    else {
+        return;
+    };
 
-    if let Some((pos, normal)) = svo.raycast(origin, direction, 200.0) {
-        let cell = pos.floor().as_ivec3();
+    let max_dist = editor_ray_max_dist(projection, &svo);
+    if let Some(dda) = svo.raycast_dda(ray.origin, *ray.direction, max_dist) {
+        let position = ray.origin + *ray.direction * dda.t_enter;
         hit.hit = Some(HitInfo {
-            position: pos,
-            normal,
-            cell,
+            position,
+            normal: dda.normal,
+            cell: dda.cell,
         });
     }
 }
@@ -386,5 +447,112 @@ mod tests {
         let dir = Vec3::new(0.0, 0.0, -1.0);
         let result = world.raycast(origin, dir, 50.0);
         assert!(result.is_some());
+    }
+
+    #[test]
+    fn editor_pick_ray_uses_cursor_when_unlocked_and_center_when_locked() {
+        use bevy::camera::CameraProjection;
+
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(800, 600),
+            scale_factor: 1.0,
+        });
+        camera.computed.clip_from_view =
+            PerspectiveProjection::default().get_clip_from_view();
+        let cam_tf = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 10.0));
+
+        // Pointer locked → casts straight along camera forward even without a window.
+        let locked_ray = editor_pick_ray(&camera, &cam_tf, None, true)
+            .expect("locked ray");
+        assert!((locked_ray.origin - Vec3::new(0.0, 0.0, 10.0)).length() < 1e-4);
+        assert!((*locked_ray.direction - Vec3::NEG_Z).length() < 1e-4);
+
+        // Pointer unlocked with no cursor → None.
+        assert!(editor_pick_ray(&camera, &cam_tf, None, false).is_none());
+
+        // Pointer unlocked with cursor on right half of viewport → ray angles +X.
+        let mut window = Window {
+            resolution: (800, 600).into(),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(700.0, 300.0)));
+        let cursor_ray = editor_pick_ray(&camera, &cam_tf, Some(&window), false)
+            .expect("cursor ray");
+        assert!(cursor_ray.direction.x > 0.1);
+        assert!(cursor_ray.direction.z < 0.0);
+    }
+
+    #[test]
+    fn ortho_pick_ray_reaches_voxel_across_negative_near_plane() {
+        use bevy::camera::{
+            CameraProjection,
+            ScalingMode,
+        };
+
+        let ortho = OrthographicProjection {
+            near: -512.0,
+            far: 512.0,
+            scaling_mode: ScalingMode::FixedVertical {
+                viewport_height: 64.0,
+            },
+            ..OrthographicProjection::default_3d()
+        };
+        let mut proj = ortho.clone();
+        proj.update(800.0, 600.0);
+
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(800, 600),
+            scale_factor: 1.0,
+        });
+        camera.computed.clip_from_view = proj.get_clip_from_view();
+
+        let cam_tf =
+            GlobalTransform::from(Transform::from_xyz(128.5, 128.5, 160.0));
+        let mut window = Window {
+            resolution: (800, 600).into(),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(400.0, 300.0)));
+
+        let ray = editor_pick_ray(&camera, &cam_tf, Some(&window), false)
+            .expect("ortho ray");
+        // Ray origin starts on the negative near plane behind the camera.
+        assert!(ray.origin.z > 600.0);
+
+        let mut world = VoxelWorld::new(8);
+        world.set_voxel(
+            IVec3::new(128, 128, 128),
+            VoxelMaterial::new(255, 0, 0, 16),
+        );
+
+        let max_dist =
+            editor_ray_max_dist(&Projection::Orthographic(ortho), &world);
+        assert!(max_dist >= 1024.0);
+        let dda = world
+            .raycast_dda(ray.origin, *ray.direction, max_dist)
+            .expect("ortho DDA hit");
+        assert_eq!(dda.cell, IVec3::new(128, 128, 128));
+    }
+
+    #[test]
+    fn perspective_dda_pick_reaches_voxels_beyond_200_units() {
+        let mut world = VoxelWorld::new(10); // 1024³
+        world.set_voxel(
+            IVec3::new(500, 500, 200),
+            VoxelMaterial::new(100, 200, 255, 16),
+        );
+        let max_dist = editor_ray_max_dist(
+            &Projection::Perspective(PerspectiveProjection::default()),
+            &world,
+        );
+        assert!(max_dist > 1000.0);
+        // 350 units away — previously missed by the 200-unit linear raycast cutoff.
+        let hit = world
+            .raycast_dda(Vec3::new(500.5, 500.5, 550.0), Vec3::NEG_Z, max_dist)
+            .expect("long-range DDA hit");
+        assert_eq!(hit.cell, IVec3::new(500, 500, 200));
+        assert_eq!(hit.normal, Vec3::Z);
     }
 }

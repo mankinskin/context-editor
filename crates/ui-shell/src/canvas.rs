@@ -30,28 +30,54 @@ pub fn canvas_window_plugin() -> WindowPlugin {
     window_plugin_from_config(&AppShellConfig::default())
 }
 
-/// On WASM, force-sync the Bevy [`Window`] resolution from the actual canvas
-/// element dimensions each frame.
+/// On WASM, keep the Bevy [`Window`] logical resolution and scale factor in sync
+/// with the canvas parent container (or browser viewport) so resizing the window
+/// always updates both the WebGPU swapchain and the inline canvas dimensions.
 #[cfg(target_arch = "wasm32")]
 pub fn sync_canvas_resolution(mut windows: Query<&mut Window>) {
-    let Some(canvas) = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id("bevy-canvas"))
-    else {
+    let Some(web_window) = web_sys::window() else {
         return;
     };
-    let width = canvas.client_width().max(1) as f32;
-    let height = canvas.client_height().max(1) as f32;
+    let canvas = web_window
+        .document()
+        .and_then(|d| d.get_element_by_id("bevy-canvas"));
+
+    // Read the parent container (not `canvas.client_width()`, which is pinned by
+    // `bevy_winit`'s inline `style="width: ...px; height: ...px"`).
+    let parent_dims = canvas
+        .as_ref()
+        .and_then(|el| el.parent_element())
+        .map(|parent| (parent.client_width(), parent.client_height()))
+        .filter(|&(w, h)| w > 0 && h > 0);
+
+    let (logical_w, logical_h) = match parent_dims {
+        Some((w, h)) => (w as f32, h as f32),
+        None => {
+            let w = web_window
+                .inner_width()
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1280.0) as f32;
+            let h = web_window
+                .inner_height()
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(720.0) as f32;
+            (w.max(1.0), h.max(1.0))
+        },
+    };
+
+    let dpr = (web_window.device_pixel_ratio() as f32).max(1.0);
 
     for mut window in &mut windows {
-        let current_width = window.resolution.physical_width() as f32;
-        let current_height = window.resolution.physical_height() as f32;
-        if (current_width - width).abs() > 1.0
-            || (current_height - height).abs() > 1.0
-        {
-            window
-                .resolution
-                .set_physical_resolution(width as u32, height as u32);
+        let scale_changed = (window.resolution.scale_factor() - dpr).abs() > 0.01;
+        let size_changed = (window.width() - logical_w).abs() > 0.5
+            || (window.height() - logical_h).abs() > 0.5;
+        if scale_changed {
+            window.resolution.set_scale_factor(dpr);
+        }
+        if size_changed || scale_changed {
+            window.resolution.set(logical_w, logical_h);
         }
     }
 }

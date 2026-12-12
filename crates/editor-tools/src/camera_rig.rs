@@ -22,10 +22,13 @@ use kernel_input::{
 use kernel_introspect::{
     InspectEnum,
     Inspectable,
+    SelectedEntities,
 };
+use voxel_svo::svo::VoxelWorld;
 
 use crate::{
     character::CharacterController,
+    core::VoxelHit,
     debug_overlay::DebugOverlayState,
 };
 
@@ -274,12 +277,19 @@ fn sync_camera_rig_settings(
 }
 
 /// Interactive orbit and orthographic camera controls driven by `kernel-input`.
+#[allow(clippy::too_many_arguments)]
 fn camera_rig_orbit_and_ortho_system(
     mut settings: ResMut<CameraRigSettings>,
     axes: Res<AxisState>,
     cam_actions: Res<ActionState<CameraAction>>,
     capture: Res<PointerCaptureState>,
+    svo: Option<Res<VoxelWorld>>,
+    selected: Option<Res<SelectedEntities>>,
+    voxel_hit: Option<Res<VoxelHit>>,
+    transforms: Query<&Transform, Without<Camera3d>>,
     mut query: Query<(&mut Transform, &mut CharacterController), With<Camera3d>>,
+    mut last_ortho_snap: Local<Option<OrthoAxis>>,
+    mut last_mode: Local<Option<CameraModeKind>>,
 ) {
     let camera_captured = capture.is_owned_by(CaptureTargetId::CAMERA_RIG);
     let delta = if camera_captured {
@@ -288,13 +298,71 @@ fn camera_rig_orbit_and_ortho_system(
         Vec2::ZERO
     };
     let scroll_y = axes.zoom_delta;
+    let prev_mode = *last_mode;
+    *last_mode = Some(settings.mode);
+
+    let entered_orbit_from_free = matches!(
+        prev_mode,
+        Some(CameraModeKind::FreeFly | CameraModeKind::FpsCharacter)
+    );
+
+    // Helper: resolve focus point from selected entity or hovered voxel.
+    let resolve_focus_target = || -> Option<Vec3> {
+        if let Some(entity) =
+            selected.as_deref().and_then(SelectedEntities::primary)
+        {
+            if let Ok(tf) = transforms.get(entity) {
+                return Some(tf.translation);
+            }
+        }
+        voxel_hit
+            .as_deref()
+            .and_then(|h| h.hit.as_ref().map(|info| info.position))
+    };
 
     match settings.mode {
         CameraModeKind::OrbitFocus => {
+            *last_ortho_snap = None;
             let mut target = settings.orbit_target;
             let mut distance = settings.orbit_distance;
             let mut changed = false;
             for (mut tf, mut ctrl) in &mut query {
+                // Seamless FreeFly -> Orbit handoff: pivot around what the camera
+                // is currently looking at instead of teleporting to a stale target.
+                if entered_orbit_from_free {
+                    let forward = *tf.forward();
+                    let handoff = svo
+                        .as_deref()
+                        .and_then(|w| {
+                            w.raycast_dda(
+                                tf.translation,
+                                forward,
+                                w.world_size() * 1.75,
+                            )
+                            .map(|hit| {
+                                (
+                                    tf.translation + forward * hit.t_enter,
+                                    hit.t_enter.clamp(4.0, 512.0),
+                                )
+                            })
+                        })
+                        .unwrap_or_else(|| {
+                            let d = distance.clamp(4.0, 512.0);
+                            (tf.translation + forward * d, d)
+                        });
+                    target = handoff.0;
+                    distance = handoff.1;
+                    changed = true;
+                }
+
+                if cam_actions.just_pressed(CameraAction::FocusSelection) {
+                    if let Some(focus_pos) = resolve_focus_target() {
+                        target = focus_pos;
+                        distance = distance.clamp(8.0, 64.0);
+                        changed = true;
+                    }
+                }
+
                 if camera_captured
                     && cam_actions.pressed(CameraAction::OrbitHold)
                     && delta != Vec2::ZERO
@@ -328,35 +396,67 @@ fn camera_rig_orbit_and_ortho_system(
         },
         CameraModeKind::Orthographic => {
             let axis = settings.ortho_axis;
+            let should_snap = *last_ortho_snap != Some(axis);
+            if should_snap {
+                *last_ortho_snap = Some(axis);
+            }
+            let mut target = settings.orbit_target;
+            let distance = settings.orbit_distance;
             let mut scale = settings.ortho_scale;
-            let (yaw, pitch) = axis.yaw_pitch();
-            let rot = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
             let mut changed = false;
             for (mut tf, mut ctrl) in &mut query {
-                ctrl.yaw = yaw;
-                ctrl.pitch = pitch;
-                tf.rotation = rot;
+                if entered_orbit_from_free {
+                    if let Some(focus_pos) = resolve_focus_target() {
+                        target = focus_pos;
+                        changed = true;
+                    }
+                }
+                if cam_actions.just_pressed(CameraAction::FocusSelection) {
+                    if let Some(focus_pos) = resolve_focus_target() {
+                        target = focus_pos;
+                        changed = true;
+                    }
+                }
+                if should_snap {
+                    let (yaw, pitch) = axis.yaw_pitch();
+                    ctrl.yaw = yaw;
+                    ctrl.pitch = pitch;
+                }
                 if camera_captured
-                    && (cam_actions.pressed(CameraAction::OrbitHold)
-                        || cam_actions.pressed(CameraAction::PanHold))
+                    && cam_actions.pressed(CameraAction::OrbitHold)
+                    && delta != Vec2::ZERO
+                {
+                    ctrl.yaw -= delta.x * 0.005;
+                    ctrl.pitch =
+                        (ctrl.pitch - delta.y * 0.005).clamp(-1.52, 1.52);
+                } else if camera_captured
+                    && cam_actions.pressed(CameraAction::PanHold)
                     && delta != Vec2::ZERO
                 {
                     let right = *tf.right();
                     let up = *tf.up();
                     let pan = scale * 0.002;
-                    tf.translation -= right * delta.x * pan;
-                    tf.translation += up * delta.y * pan;
+                    target -= right * delta.x * pan;
+                    target += up * delta.y * pan;
+                    changed = true;
                 }
                 if scroll_y.abs() > f32::EPSILON {
                     scale = (scale * (1.0 - scroll_y * 0.1)).clamp(1.0, 256.0);
                     changed = true;
                 }
+                let (pos, rot) =
+                    orbit_pose(target, distance, ctrl.yaw, ctrl.pitch);
+                tf.translation = pos;
+                tf.rotation = rot;
             }
             if changed {
+                settings.orbit_target = target;
                 settings.ortho_scale = scale;
             }
         },
-        CameraModeKind::FreeFly | CameraModeKind::FpsCharacter => {},
+        CameraModeKind::FreeFly | CameraModeKind::FpsCharacter => {
+            *last_ortho_snap = None;
+        },
     }
 }
 
@@ -404,5 +504,147 @@ mod tests {
             },
             _ => panic!("expected orthographic projection"),
         }
+    }
+
+    #[test]
+    fn orthographic_mode_snaps_orbits_and_resnaps_on_axis_change() {
+        let mut app = App::new();
+        app.insert_resource(CameraRigSettings {
+            mode: CameraModeKind::Orthographic,
+            ortho_axis: OrthoAxis::Isometric,
+            orbit_target: Vec3::ZERO,
+            orbit_distance: 40.0,
+            ..default()
+        });
+        app.init_resource::<AxisState>();
+        app.init_resource::<ActionState<CameraAction>>();
+        app.init_resource::<PointerCaptureState>();
+        app.add_systems(Update, camera_rig_orbit_and_ortho_system);
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::default(),
+                CharacterController {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    vertical_velocity: 0.0,
+                },
+            ))
+            .id();
+
+        // First frame snaps to Isometric yaw/pitch.
+        app.update();
+        let (iso_yaw, iso_pitch) = OrthoAxis::Isometric.yaw_pitch();
+        let ctrl = app.world().get::<CharacterController>(cam).unwrap();
+        assert!((ctrl.yaw - iso_yaw).abs() < 1e-4);
+        assert!((ctrl.pitch - iso_pitch).abs() < 1e-4);
+
+        // RMB drag orbits away from the snapped preset without snapping back.
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        mouse.press(MouseButton::Right);
+        let chain = kernel_input::CaptureChain(&[CaptureTargetId::CAMERA_RIG]);
+        app.world_mut()
+            .resource_mut::<PointerCaptureState>()
+            .propose(CaptureTargetId::CAMERA_RIG, MouseButton::Right);
+        app.world_mut()
+            .resource_mut::<PointerCaptureState>()
+            .resolve(&chain, &mouse, &UiInputGate::default());
+        app.world_mut()
+            .resource_mut::<ActionState<CameraAction>>()
+            .update_from_active(
+                std::collections::HashSet::from([CameraAction::OrbitHold]),
+                std::collections::HashSet::new(),
+            );
+        app.world_mut().resource_mut::<AxisState>().look_delta =
+            Vec2::new(100.0, -40.0);
+        app.update();
+
+        let ctrl = app.world().get::<CharacterController>(cam).unwrap();
+        assert!((ctrl.yaw - (iso_yaw - 0.5)).abs() < 1e-4);
+        assert!((ctrl.pitch - (iso_pitch + 0.2)).abs() < 1e-4);
+
+        // Changing `ortho_axis` in settings re-snaps to the new preset.
+        app.world_mut().resource_mut::<AxisState>().look_delta = Vec2::ZERO;
+        app.world_mut()
+            .resource_mut::<CameraRigSettings>()
+            .ortho_axis = OrthoAxis::Top;
+        app.update();
+
+        let (top_yaw, top_pitch) = OrthoAxis::Top.yaw_pitch();
+        let ctrl = app.world().get::<CharacterController>(cam).unwrap();
+        assert!((ctrl.yaw - top_yaw).abs() < 1e-4);
+        assert!((ctrl.pitch - top_pitch).abs() < 1e-4);
+    }
+
+    #[test]
+    fn freefly_to_orbit_handoff_preserves_camera_position_and_focus_key_frames_selection()
+    {
+        let mut world = VoxelWorld::new(8);
+        world.set_voxel(
+            IVec3::new(128, 128, 128),
+            voxel_svo::svo::VoxelMaterial::new(255, 128, 0, 16),
+        );
+
+        let mut app = App::new();
+        app.insert_resource(world);
+        app.insert_resource(CameraRigSettings {
+            mode: CameraModeKind::FreeFly,
+            orbit_target: Vec3::new(0.0, 0.0, 0.0),
+            orbit_distance: 48.0,
+            ..default()
+        });
+        app.init_resource::<AxisState>();
+        app.init_resource::<ActionState<CameraAction>>();
+        app.init_resource::<PointerCaptureState>();
+        app.init_resource::<SelectedEntities>();
+        app.add_systems(Update, camera_rig_orbit_and_ortho_system);
+
+        let cam_start = Vec3::new(128.5, 128.5, 160.0);
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::from_translation(cam_start),
+                CharacterController {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    vertical_velocity: 0.0,
+                },
+            ))
+            .id();
+
+        // Run one frame in FreeFly so `last_mode` records FreeFly.
+        app.update();
+
+        // Switch to OrbitFocus — camera should stay at `cam_start` and pivot on voxel at z=129.
+        app.world_mut().resource_mut::<CameraRigSettings>().mode =
+            CameraModeKind::OrbitFocus;
+        app.update();
+
+        let tf = app.world().get::<Transform>(cam).unwrap();
+        assert!((tf.translation - cam_start).length() < 1e-3);
+        let rig = app.world().resource::<CameraRigSettings>();
+        assert!((rig.orbit_target.z - 129.0).abs() < 0.1);
+
+        // Press FocusSelection (`F`) with a selected entity at (200, 100, 50).
+        let target_ent = app
+            .world_mut()
+            .spawn(Transform::from_xyz(200.0, 100.0, 50.0))
+            .id();
+        app.world_mut()
+            .resource_mut::<SelectedEntities>()
+            .select_single(target_ent);
+        app.world_mut()
+            .resource_mut::<ActionState<CameraAction>>()
+            .update_from_active(
+                std::collections::HashSet::new(),
+                std::collections::HashSet::from([CameraAction::FocusSelection]),
+            );
+        app.update();
+
+        let rig = app.world().resource::<CameraRigSettings>();
+        assert!((rig.orbit_target - Vec3::new(200.0, 100.0, 50.0)).length() < 1e-4);
     }
 }

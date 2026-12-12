@@ -64,7 +64,10 @@ This document turns [01-architecture-and-ux.md](./01-architecture-and-ux.md) and
 - **Depends on:** Task 2.2, Task 2.4
 - **Scope:**
   - Verify and harden dynamic rigid bodies, kinematic FPS character, and test projectiles colliding against mutable `16³` SVO Rapier chunk colliders.
-  - Ensure voxel carving/stamping immediately marks affected chunks dirty and rebuilds Rapier colliders without frame stalls.
+  - Auto-spawn and despawn `VoxelChunkCollider` entities from `DirtyChunks` via a `HashMap<IVec3, Entity>` chunk-entity map in `crates/voxel-svo/src/physics.rs`, and remove/despawn `Collider` when a chunk becomes empty.
+  - Fix the single-box local `center` offset drop in `rebuild_chunk_collider` (always preserve `(center, Quat::IDENTITY, cuboid)` via `Collider::compound(boxes)`).
+  - Wire `DirtyChunks::mark` into all SVO mutation paths (initial scene bootstrap, world presets, brush Paint/Carve, group Fill/Paste, and Undo/Redo) without frame stalls, and reconcile `FLOOR_Y` / `SVO_GROUND_Y` so SVO chunk colliders replace the static flat `Ground Collider` in `apps/level-editor/src/bootstrap.rs`.
+  - Decouple the editor camera (`EditorCamera`, direct `Transform` control with zero Rapier collider so `FreeFly` is truly unconstrained) from the physical `PLAY`-mode `PlayerPawn` (owns capsule `Collider`, `KinematicCharacterController`, and `vertical_velocity`), and unify camera pose (`yaw`/`pitch`) under `CameraRigPlugin` while removing the legacy `DebugOverlayState::free_fly` mirror.
   - Add a "Dynamic Physics Drop" scenario preset in `apps/level-editor/src/presets.rs`.
 - **Verification:**
   - **L1:** Rapier integration tests (body rests on voxel floor, falls through after floor voxels are carved).
