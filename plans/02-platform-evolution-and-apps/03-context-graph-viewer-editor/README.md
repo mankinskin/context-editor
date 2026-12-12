@@ -15,6 +15,16 @@ The **Context Graph Viewer & Editor** visualizes, inspects, replays, and interac
 
 ---
 
+## Just-in-Time Deepening Note
+
+Before starting Phase 3 implementation, split [02-commands-and-log-replay.md](./02-commands-and-log-replay.md) into two concrete task files:
+- **Phase 3A:** 3D Containment Layout + in-process `context-stack` strict command execution (`read`, `search`, `insert`, `split`).
+- **Phase 3B:** `graph-replay/v1` upstream tracing bridge (aligned with `context-engine` tickets `61f78a57` and `1dffcf23`), `TimelineScrubber` playback, and visual workspace diffing (`19990e37`).
+
+See also: [Phase 1B Deferred Scope](../01-shared-kernel-and-platform/05-phase-1b-deferred-scope.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).
+
+---
+
 ## Cross-Repository References
 
 - `../context-stack/crates/context-trace/src/graph/vertex/` (`Token`, `Wide`, `Atom`)

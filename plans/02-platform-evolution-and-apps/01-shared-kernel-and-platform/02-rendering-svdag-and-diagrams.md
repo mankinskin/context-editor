@@ -1,6 +1,6 @@
 # 1.2 — Shared 3D Rendering: SVO/SVDAG, Hybrid Depth & 3D Diagrams
 
-> Parent: [Phase 1 Index](./README.md) · [Plan 02 Index](../README.md)
+> Parent: [Phase 1 Index](./README.md) · [Plan 02 Index](../README.md) · Execution Split: [Phase 1A Tasks](./04-phase-1a-task-breakdown.md) | [Phase 1B Deferred](./05-phase-1b-deferred-scope.md)
 
 ---
 

@@ -11,9 +11,10 @@
 
 | Phase | Sub-Folder Index | Focus |
 |---|---|---|
-| **Phase 0** | [00-inventory-and-migration](./00-inventory-and-migration/README.md) | Current repository audit, immediate cleanup/consolidation, and classification/migration of `.workflow-tools` tickets, specs, and `transcripts/` |
-| **Phase 1** | [01-shared-kernel-and-platform](./01-shared-kernel-and-platform/README.md) | Common platform requirements across all apps: unified functional UI shell, SVO/SVDAG + 3D diagram rendering, entity introspection, structured logging, and deterministic replay |
-| **Phase 2** | [02-level-asset-editor-debugger](./02-level-asset-editor-debugger/README.md) | **App 1: Level & Asset Editor and Debugger** — evolving `sandbox-app` into the primary authoring, scene-editing, and graphics-debugging workbench |
+| **Cross-Cutting** | [VERIFICATION-STRATEGY.md](./VERIFICATION-STRATEGY.md) | 4-layer verification pyramid (Rust/WASM gates, visual baselines, live agent browser tests, and human user test checkpoints) |
+| **Phase 0** | [00-inventory-and-migration](./00-inventory-and-migration/README.md) | **Completed (`e722e95`)** — Current repository audit, cleanup/consolidation, and classification/migration of `.workflow-tools` tickets, specs, and `transcripts/` |
+| **Phase 1** | [01-shared-kernel-and-platform](./01-shared-kernel-and-platform/README.md) | Common platform requirements split into **Phase 1A** (core kernel for Level Editor) and **Phase 1B** (replay, overlays & streaming deferred just-in-time for Phases 3–4) |
+| **Phase 2** | [02-level-asset-editor-debugger](./02-level-asset-editor-debugger/README.md) | **App 1: Level & Asset Editor and Debugger** — ordered 8-task plan + `.svo` blueprint spec for `apps/level-editor` |
 | **Phase 3** | [03-context-graph-viewer-editor](./03-context-graph-viewer-editor/README.md) | **App 2: Context Graph Viewer & Editor** — 3D visualization, strict command editing, `graph-replay/v1` trace playback, and dD / SVDAG convergence with `context-stack` |
 | **Phase 4** | [04-strategy-rpg-game](./04-strategy-rpg-game/README.md) | **App 3: Strategy RPG Game** — classification of 8 inspiration games, unified vision, core gameplay loops & mechanics, and an incremental milestone roadmap (M0–M8) |
 
@@ -55,15 +56,11 @@ Level & Asset Editor           Context Graph Viewer           Strategy RPG Game
 
 ## Recommended Immediate Next Steps
 
-1. **Execute Phase 0 cleanup** ([01-codebase-audit-and-cleanup.md](./00-inventory-and-migration/01-codebase-audit-and-cleanup.md)):
-   - Remove committed `dist/` build artifacts from `apps/*` and `sandbox-app` (add `dist/` to `.gitignore`).
-   - Rename/relocate `sandbox-app/` → `apps/level-editor/` (keeping `apps/svo-demo/` as a lightweight renderer benchmark/showcase).
-   - Triage `crates/experimental/` to separate reusable seeds from obsolete splat/UI archaeology.
-2. **Migrate & triage `.workflow-tools` backlog** ([02-tickets-specs-and-transcripts.md](./00-inventory-and-migration/02-tickets-specs-and-transcripts.md)):
-   - Move `e7da478e` and `c945101a` from `context-engine/.workflow-tools` into `context-editor/.workflow-tools` using `ticket move`.
-   - Close/archive superseded tickets and update the 7 draft specs in `context-editor/.workflow-tools/spec` to reflect the modular crate layout.
-3. **Start Phase 1 + Phase 2 in tandem**:
-   - Build out the shared functional UI kit (`ui-shell`) and entity/parameter introspection while closing the open Level Editor tickets (`20670af1`, `bf84b044`, `c826b457`, `95416cf9`, `76f0bfec`, `9d754852`).
+1. ~~**Execute Phase 0 cleanup & `.workflow-tools` migration**~~ — **Completed (`e722e95`)** ([00-inventory-and-migration/README.md](./00-inventory-and-migration/README.md)). Optional follow-up: update the 7 `draft` specs in `.workflow-tools/spec/specs/` to match the modular crate layout.
+2. **Execute Phase 1A + Phase 2 in tandem** (see [04-phase-1a-task-breakdown.md](./01-shared-kernel-and-platform/04-phase-1a-task-breakdown.md) and [03-execution-tasks-and-blueprint-spec.md](./02-level-asset-editor-debugger/03-execution-tasks-and-blueprint-spec.md)):
+   - Implement `1A.1`–`1A.4` (`ui-shell` core widgets, shared camera rig + resize safety, `diagram-render` X-ray/depth lines, `kernel-introspect`).
+   - Execute Phase 2 Tasks `2.1`–`2.8`, closing all 6 open Level Editor tickets (`9d754852`, `20670af1`, `bf84b044`, `95416cf9`, `c826b457`, `76f0bfec`), adding `.svo` blueprints, and validating each step via [VERIFICATION-STRATEGY.md](./VERIFICATION-STRATEGY.md).
+3. **Deepen Phase 1B + Phase 3 (3A/3B) and Phase 4 (M0/M1) just-in-time** once Phase 2 is signed off.
 
 ---
 
