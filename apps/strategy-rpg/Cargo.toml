@@ -12,6 +12,7 @@ bevy = { version = "0.18", default-features = false, features = [
     "bevy_core_pipeline",
     "bevy_pbr",
     "bevy_gizmos",
+    "bevy_winit",
     "bevy_window",
     "bevy_asset",
 ] }
@@ -21,7 +22,6 @@ futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ui-shell = { path = "../../crates/ui-shell", features = ["native-ui"] }
 bevy = { version = "0.18", default-features = false, features = [
-    "bevy_winit",
     "x11",
     "wayland",
     "bevy_log",
@@ -29,4 +29,5 @@ bevy = { version = "0.18", default-features = false, features = [
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 dioxus = { version = "0.7", features = ["web"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
 wasm-bindgen = "0.2"

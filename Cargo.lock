@@ -3959,6 +3959,7 @@ dependencies = [
  "bevy",
  "dioxus",
  "futures-timer",
+ "getrandom 0.3.4",
  "ui-shell",
  "wasm-bindgen",
 ]
@@ -7562,6 +7563,7 @@ dependencies = [
  "bevy",
  "dioxus",
  "futures-timer",
+ "getrandom 0.3.4",
  "ui-shell",
  "voxel-svo",
  "wasm-bindgen",
@@ -7849,6 +7851,7 @@ dependencies = [
  "bevy",
  "dioxus",
  "futures-timer",
+ "getrandom 0.3.4",
  "ui-shell",
  "voxel-render",
  "voxel-svo",
