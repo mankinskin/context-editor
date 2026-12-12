@@ -97,6 +97,10 @@ pub struct VoxelRenderSettings {
     /// (`first_child + countOneBits(mask & ((1 << ci) - 1))`) instead of 8-slot
     /// direct indexing (`first_child + ci`).
     pub compact_dag: bool,
+    /// Internal ray-march resolution multiplier in `[0.25, 1.0]`
+    /// (e.g. `0.25`, `0.5`, `0.75`, `1.0`). Blit and depth bridge automatically
+    /// upscale to the swapchain `ViewTarget`.
+    pub render_scale: f32,
 }
 
 impl Default for VoxelRenderSettings {
@@ -111,8 +115,26 @@ impl Default for VoxelRenderSettings {
             debug_view_mode: DebugViewMode::Lit,
             split_screen_ratio: 0.0,
             compact_dag: false,
+            render_scale: 1.0,
         }
     }
+}
+
+/// Compute clamped internal ray-march buffer dimensions `(width, height) >= (1, 1)`
+/// from physical window dimensions and a `render_scale` clamped to `[0.25, 1.0]`.
+pub fn scaled_render_dimensions(
+    physical_width: u32,
+    physical_height: u32,
+    render_scale: f32,
+) -> (u32, u32) {
+    let scale = if render_scale.is_finite() {
+        render_scale.clamp(0.25, 1.0)
+    } else {
+        1.0
+    };
+    let w = ((physical_width as f32) * scale).round().max(1.0) as u32;
+    let h = ((physical_height as f32) * scale).round().max(1.0) as u32;
+    (w.max(1), h.max(1))
 }
 
 impl VoxelRenderSettings {

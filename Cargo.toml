@@ -4,6 +4,8 @@ members = [
   "crates/ui-shell",
   "crates/voxel-svo",
   "crates/voxel-render",
+  "crates/diagram-render",
+  "crates/kernel-introspect",
   "crates/editor-tools",
   "crates/experimental",
   "apps/svo-demo",

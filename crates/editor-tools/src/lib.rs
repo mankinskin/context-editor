@@ -2,6 +2,7 @@
 //! overlay, free-fly/FPS camera controller, and graphics debugger panel.
 
 pub mod advanced_tools;
+pub mod camera_rig;
 pub mod character;
 pub mod core;
 pub mod debug_overlay;
@@ -11,6 +12,13 @@ pub mod undo;
 pub mod ux;
 pub mod wireframe_overlay;
 
+pub use camera_rig::{
+    CameraBookmark,
+    CameraRigMode,
+    CameraRigPlugin,
+    CameraRigSettings,
+    OrthoAxis,
+};
 pub use undo::VoxelUndoStack;
 
 pub use presets::{
@@ -118,6 +126,7 @@ impl Plugin for EditorToolsPlugin {
     ) {
         app.add_plugins((
             WireframeOverlayRenderPlugin,
+            camera_rig::CameraRigPlugin,
             core::EditorPlugin,
             advanced_tools::AdvancedToolsPlugin,
             sdf_cutting::SdfCuttingPlugin,

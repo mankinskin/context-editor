@@ -11,6 +11,7 @@ use std::{
     collections::VecDeque,
     sync::{
         atomic::{
+            AtomicBool,
             AtomicU64,
             Ordering,
         },
@@ -20,7 +21,48 @@ use std::{
     },
 };
 
-use bevy::prelude::Resource;
+use bevy::prelude::{
+    ResMut,
+    Resource,
+};
+
+use crate::UiInputState;
+
+// ---------------------------------------------------------------------------
+// Cross-platform UI input capture flags (DOM & modal overlay → Bevy)
+// ---------------------------------------------------------------------------
+
+static UI_POINTER_OVER: AtomicBool = AtomicBool::new(false);
+static UI_KEYBOARD_CAPTURED: AtomicBool = AtomicBool::new(false);
+
+/// Mark whether the pointer is currently over an interactive 2D UI element.
+pub fn set_ui_pointer_over(captured: bool) {
+    UI_POINTER_OVER.store(captured, Ordering::Relaxed);
+}
+
+/// Mark whether a 2D UI control or modal (such as `CommandPalette` or a text
+/// input) currently captures keyboard input.
+pub fn set_ui_keyboard_captured(captured: bool) {
+    UI_KEYBOARD_CAPTURED.store(captured, Ordering::Relaxed);
+}
+
+/// Read the explicit UI pointer-capture flag.
+pub fn ui_pointer_over() -> bool {
+    UI_POINTER_OVER.load(Ordering::Relaxed)
+}
+
+/// Read the explicit UI keyboard-capture flag.
+pub fn ui_keyboard_captured() -> bool {
+    UI_KEYBOARD_CAPTURED.load(Ordering::Relaxed)
+}
+
+/// Bevy `PreUpdate` system that propagates DOM/modal UI capture flags into
+/// [`UiInputState`]. On native targets, `NativeUiPlugin` also ORs its Blitz
+/// hit-test & focus state on top of these flags.
+pub fn sync_ui_input_state(mut ui_input: ResMut<UiInputState>) {
+    ui_input.pointer_over_ui = ui_pointer_over();
+    ui_input.keyboard_captured = ui_keyboard_captured();
+}
 
 // ---------------------------------------------------------------------------
 // ECS → UI state snapshot channel

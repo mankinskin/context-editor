@@ -14,7 +14,12 @@ pub mod components;
 pub mod native_ui;
 
 pub use bridge::{
+    set_ui_keyboard_captured,
+    set_ui_pointer_over,
+    sync_ui_input_state,
     ui_command_channel,
+    ui_keyboard_captured,
+    ui_pointer_over,
     ui_state_channel,
     UiCommandSender,
     UiCommands,
@@ -28,7 +33,26 @@ pub use canvas::{
 #[cfg(target_arch = "wasm32")]
 pub use canvas::sync_canvas_resolution;
 pub use components::{
+    ColorSwatch,
+    CommandPalette,
+    DockLayout,
+    FloatScrubber,
     GlassPanel,
+    InspectorRow,
+    LogConsole,
+    LogEntry,
+    LogLevel,
+    PaletteAction,
+    PropertyChange,
+    PropertyField,
+    PropertyGrid,
+    PropertyKind,
+    PropertySection,
+    PropertyValue,
+    ReadOnlyBadge,
+    Select,
+    Slider,
+    Toggle,
     TreeSection,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
@@ -92,7 +116,7 @@ pub fn launch_app(
             DefaultPlugins.set(window_plugin_from_config(&config)),
         );
         app.init_resource::<UiInputState>();
-        app.add_systems(PreUpdate, sync_canvas_resolution);
+        app.add_systems(PreUpdate, (sync_canvas_resolution, sync_ui_input_state));
         configure_bevy(&mut app);
         app.run();
     }

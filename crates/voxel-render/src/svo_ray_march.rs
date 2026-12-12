@@ -224,17 +224,22 @@ impl SvoRayMarchBuffers {
     }
 }
 
-/// Create (or recreate on resize) the ray march output buffers.
+/// Create (or recreate on resize / render_scale change) the ray march output buffers.
 pub fn init_ray_march_buffers(
     mut commands: Commands,
     device: Option<Res<RenderDevice>>,
     existing: Option<Res<SvoRayMarchBuffers>>,
+    settings: Option<Res<VoxelRenderSettings>>,
     windows: Query<&Window>,
 ) {
     let Some(device) = device else { return };
     let Ok(window) = windows.single() else { return };
-    let w = window.physical_width().max(1);
-    let h = window.physical_height().max(1);
+    let scale = settings.map_or(1.0, |s| s.render_scale);
+    let (w, h) = crate::scaled_render_dimensions(
+        window.physical_width(),
+        window.physical_height(),
+        scale,
+    );
 
     if let Some(buf) = &existing {
         if buf.width == w && buf.height == h {
@@ -311,12 +316,21 @@ pub fn update_ray_march_uniforms(
     let inv_vp = vp_mat.inverse();
     let cam_pos = tf.translation();
 
-    let width = window.physical_width().max(1) as f32;
-    let height = window.physical_height().max(1) as f32;
+    let (scaled_w, scaled_h) = crate::scaled_render_dimensions(
+        window.physical_width(),
+        window.physical_height(),
+        settings.render_scale,
+    );
+    let width = scaled_w as f32;
+    let height = scaled_h as f32;
 
     // Derive cot_half_fov from the projection matrix.
     // For a symmetric perspective: cot_half_fov_y = proj[1][1]
-    let cot_half_fov = proj_mat.y_axis.y;
+    let cot_half_fov = proj_mat.y_axis.y.abs().max(1e-4);
+    let mut feature_flags = settings.feature_flags();
+    if matches!(proj, Projection::Orthographic(_)) {
+        feature_flags |= 0x20; // FEAT_ORTHO
+    }
 
     let data = RayMarchUniformData {
         inv_view_proj: inv_vp.to_cols_array(),
@@ -324,7 +338,7 @@ pub fn update_ray_march_uniforms(
         camera_pos: [cam_pos.x, cam_pos.y, cam_pos.z],
         cot_half_fov,
         resolution: [width, height],
-        screen_width: width as u32,
+        screen_width: scaled_w,
         frame_index: FRAME_COUNTER
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         light_dir: [0.267, 0.802, 0.534], // normalize(0.3, 0.9, 0.6)
@@ -332,7 +346,7 @@ pub fn update_ray_march_uniforms(
         light_color: [1.0, 0.98, 0.95],
         max_bounces: 2,
         max_shadow_dist: 200.0,
-        feature_flags: settings.feature_flags(),
+        feature_flags,
         lod_threshold: settings.lod_threshold,
         lod_softness: settings.lod_softness,
         debug_view_mode: settings.debug_view_mode as u32,

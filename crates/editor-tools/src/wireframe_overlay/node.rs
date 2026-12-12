@@ -66,6 +66,12 @@ impl Node for WireframeOverlayNode {
         else {
             return Ok(());
         };
+        let target_size = view_target.main_texture().size();
+        if depth_tex.width != target_size.width
+            || depth_tex.height != target_size.height
+        {
+            return Ok(());
+        }
 
         let depth_attachment = RenderPassDepthStencilAttachment {
             view: &depth_tex.view,

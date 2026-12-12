@@ -459,15 +459,17 @@ fn handle_input(
         ui.dirty = true;
     }
     let pointer_captured = over_panel || ui.mouse_captured;
+    let modal_kbd = crate::bridge::ui_keyboard_captured();
+    let keyboard_captured = ui_focused || modal_kbd;
     ui_input.pointer_over_ui = pointer_captured;
-    ui_input.keyboard_captured = ui_focused;
+    ui_input.keyboard_captured = keyboard_captured;
     if pointer_captured {
         mouse.reset_all();
     }
     if ui.buttons == MouseEventButtons::None {
         ui.mouse_captured = false;
     }
-    if ui_focused {
+    if keyboard_captured {
         keys.reset_all();
     }
     Ok(())
@@ -663,5 +665,147 @@ mod tests {
             logical_key(&BevyKey::Character("a".into())),
             Key::Character("a".into())
         );
+    }
+
+    static PROP_TOGGLE_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static PALETTE_SELECTED: AtomicUsize = AtomicUsize::new(0);
+
+    fn workbench_fixture() -> Element {
+        use crate::components::{
+            CommandPalette,
+            DockLayout,
+            LogConsole,
+            LogEntry,
+            LogLevel,
+            PaletteAction,
+            PropertyChange,
+            PropertyField,
+            PropertyGrid,
+            PropertyKind,
+            PropertySection,
+            PropertyValue,
+        };
+
+        let mut palette_open = use_signal(|| false);
+        let mut enabled = use_signal(|| false);
+
+        let sections = vec![PropertySection {
+            id: "render".into(),
+            title: "Render".into(),
+            default_open: true,
+            fields: vec![PropertyField {
+                id: "wireframe".into(),
+                label: "Wireframe".into(),
+                kind: PropertyKind::Toggle,
+                value: PropertyValue::Bool(*enabled.read()),
+            }],
+        }];
+        let actions = vec![PaletteAction {
+            id: "reset-cam".into(),
+            label: "Reset Camera".into(),
+            category: "Camera".into(),
+            shortcut: Some("R".into()),
+        }];
+        let logs = vec![
+            LogEntry {
+                level: LogLevel::Info,
+                target: "kernel".into(),
+                message: "Boot complete".into(),
+                timestamp: "00:00".into(),
+            },
+            LogEntry {
+                level: LogLevel::Error,
+                target: "gpu".into(),
+                message: "Test error".into(),
+                timestamp: "00:01".into(),
+            },
+        ];
+
+        rsx! {
+            DockLayout {
+                toolbar: Some(rsx! {
+                    button {
+                        id: "open-palette",
+                        onclick: move |_| palette_open.set(true),
+                        "Commands"
+                    }
+                }),
+                left: Some(rsx! { div { id: "left-content", "Scene Tree" } }),
+                right: Some(rsx! {
+                    PropertyGrid {
+                        sections: sections,
+                        on_change: move |change: PropertyChange| {
+                            if let PropertyValue::Bool(next) = change.value {
+                                enabled.set(next);
+                                PROP_TOGGLE_COUNT.fetch_add(1, Ordering::SeqCst);
+                            }
+                        },
+                    }
+                }),
+                bottom: Some(rsx! {
+                    LogConsole { entries: logs }
+                }),
+                default_bottom_open: true,
+            }
+            CommandPalette {
+                open: *palette_open.read(),
+                actions: actions,
+                on_select: move |_id| {
+                    PALETTE_SELECTED.fetch_add(1, Ordering::SeqCst);
+                    palette_open.set(false);
+                },
+                on_close: move |_| palette_open.set(false),
+            }
+        }
+    }
+
+    #[test]
+    fn dock_property_grid_palette_and_log_console_render_and_hit_test() {
+        PROP_TOGGLE_COUNT.store(0, Ordering::SeqCst);
+        PALETTE_SELECTED.store(0, Ordering::SeqCst);
+        crate::bridge::set_ui_keyboard_captured(false);
+
+        let mut document = DioxusDocument::new(
+            VirtualDom::new(workbench_fixture),
+            DocumentConfig {
+                viewport: Some(Viewport::new(1000, 700, 1.0, ColorScheme::Dark)),
+                ..default()
+            },
+        );
+        document.add_user_agent_stylesheet(include_str!("native_ui.css"));
+        document.initial_build();
+        document.resolve(0.0);
+
+        // Center of the DockLayout viewport must NOT be interactive (3D pass-through).
+        let center_hit = document.hit(500.0, 300.0);
+        assert!(
+            !center_hit
+                .is_some_and(|h| in_interactive_ui(&document, h.node_id)),
+            "Center 3D viewport must pass pointer events through"
+        );
+
+        // Toggle PropertyGrid control inside right dock sidebar.
+        click(&mut document, ".ui-toggle");
+        assert_eq!(PROP_TOGGLE_COUNT.load(Ordering::SeqCst), 1);
+
+        // Filter LogConsole to ERROR only.
+        click(&mut document, "#log-filter-error");
+
+        // Open CommandPalette -> keyboard_captured becomes true -> select item -> closes.
+        click(&mut document, "#open-palette");
+        assert!(crate::bridge::ui_keyboard_captured());
+        click(&mut document, ".command-palette-item");
+        assert_eq!(PALETTE_SELECTED.load(Ordering::SeqCst), 1);
+        assert!(!crate::bridge::ui_keyboard_captured());
+
+        // Collapse left sidebar and confirm center pixel remains transparent (alpha == 0).
+        click(&mut document, ".dock-toggle-left");
+        let mut painter = VelloCpuImageRenderer::new(1000, 700);
+        let mut pixels = Vec::new();
+        painter.render_to_vec(
+            |scene| blitz_paint::paint_scene(scene, &document, 1.0, 1000, 700),
+            &mut pixels,
+        );
+        assert_eq!(pixels[(300 * 1000 + 500) * 4 + 3], 0);
     }
 }

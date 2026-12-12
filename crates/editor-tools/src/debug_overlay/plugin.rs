@@ -59,6 +59,7 @@ fn sync_voxel_render_settings(
         ),
         split_screen_ratio: settings.split_screen_ratio,
         compact_dag: settings.compact_dag,
+        render_scale: settings.render_scale,
     };
     if *settings != next {
         *settings = next;

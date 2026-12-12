@@ -107,6 +107,7 @@ const FEAT_SHADOW_RAYS:    u32 = 2u;   // Phase 2b: shadow ray per primary hit
 const FEAT_REFLECTION:     u32 = 4u;   // Phase 2b: reflection for metallic surfaces
 const FEAT_LOD:            u32 = 8u;   // Phase 4b: stochastic LOD cutoff
 const FEAT_COMPACT_SVO:    u32 = 16u;  // Phase 4.3b: popcount-packed Block-DAG indexing
+const FEAT_ORTHO:          u32 = 32u;  // Phase 1A.2: parallel orthographic camera rays
 
 // ---------------------------------------------------------------------------
 // PBR material helpers (Phase 3a — Cook-Torrance/GGX)
@@ -929,8 +930,17 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
     let world_h = uniforms.inv_view_proj * clip;
     let world_p = world_h.xyz / world_h.w;
 
-    let ro_world = uniforms.camera_pos;
-    let rd_world = normalize(world_p - ro_world);
+    var ro_world: vec3f;
+    var rd_world: vec3f;
+    if (uniforms.feature_flags & FEAT_ORTHO) != 0u {
+        let far_h = uniforms.inv_view_proj * vec4f(ndc_x, ndc_y, 0.0, 1.0);
+        let far_p = far_h.xyz / far_h.w;
+        ro_world = world_p;
+        rd_world = normalize(far_p - world_p);
+    } else {
+        ro_world = uniforms.camera_pos;
+        rd_world = normalize(world_p - ro_world);
+    }
 
     // Transform ray to SVO space.  Direction is scaled uniformly by
     // inv_world_size (no translation for direction vectors).
@@ -1166,6 +1176,7 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
 
 struct BlitVertexOut {
     @builtin(position) clip_pos: vec4f,
+    @location(0)       uv:       vec2f,
 }
 
 @vertex
@@ -1176,16 +1187,24 @@ fn blit_vs(@builtin(vertex_index) vid: u32) -> BlitVertexOut {
         vec2f( 3.0, -1.0),
         vec2f(-1.0,  3.0),
     );
+    let pos = positions[vid];
     var out: BlitVertexOut;
-    out.clip_pos = vec4f(positions[vid], 0.0, 1.0);
+    out.clip_pos = vec4f(pos, 0.0, 1.0);
+    out.uv = vec2f((pos.x + 1.0) * 0.5, (1.0 - pos.y) * 0.5);
     return out;
 }
 
 // ---------------------------------------------------------------------------
-// Blit fragment shader — copy color_texture pixel to view target
+// Blit fragment shader — copy/upscale color_texture pixel to view target
 // ---------------------------------------------------------------------------
 
 @fragment
-fn blit_fs(@builtin(position) frag_pos: vec4f) -> @location(0) vec4f {
-    return textureLoad(blit_color_tex, vec2i(frag_pos.xy), 0);
+fn blit_fs(in: BlitVertexOut) -> @location(0) vec4f {
+    let dims = vec2i(textureDimensions(blit_color_tex));
+    let coord = clamp(
+        vec2i(in.uv * vec2f(dims)),
+        vec2i(0, 0),
+        max(dims - vec2i(1, 1), vec2i(0, 0)),
+    );
+    return textureLoad(blit_color_tex, coord, 0);
 }

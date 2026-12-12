@@ -39,3 +39,38 @@ label { margin-top: 6px; }
 .tree-section { margin: 4px 0; }
 .tree-section > div { border-left: 1px solid #687080; }
 #bevy-loading-spinner { width: 4px; height: 4px; background: white; }
+
+/* Phase 1A functional workbench widgets (DockLayout, PropertyGrid, CommandPalette, LogConsole) */
+.dock-layout { width: 100vw; height: 100vh; display: flex; flex-direction: column; }
+.dock-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; background: #0a0f1ee8; border-bottom: 1px solid #334155; }
+.dock-body { flex: 1; display: flex; min-height: 0; }
+.dock-sidebar-left { width: 260px; display: flex; flex-direction: column; background: #0a0f1ed9; border-right: 1px solid #334155; }
+.dock-sidebar-right { width: 300px; display: flex; flex-direction: column; background: #0a0f1ed9; border-left: 1px solid #334155; }
+.dock-collapsed-left, .dock-collapsed-right { width: 28px; display: flex; flex-direction: column; align-items: center; padding: 4px; background: #0a0f1ed0; }
+.dock-viewport { flex: 1; position: relative; background: transparent; }
+.dock-bottom { height: 160px; display: flex; flex-direction: column; background: #0a0f1ee8; border-top: 1px solid #334155; }
+.dock-collapsed-bottom { display: flex; align-items: center; justify-content: space-between; padding: 4px 12px; background: #0a0f1ed8; border-top: 1px solid #334155; }
+.dock-panel-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #1e293b; font-size: 11px; font-weight: bold; text-transform: uppercase; }
+.dock-panel-body { flex: 1; overflow-y: auto; padding: 8px; }
+.dock-toggle-btn { padding: 2px 6px; border-radius: 4px; background: #1e293b; color: #e2e8f0; }
+
+.property-grid { display: flex; flex-direction: column; gap: 8px; }
+.inspector-row { display: grid; grid-template-columns: 1fr 1fr; align-items: center; column-gap: 8px; padding: 3px 0; font-size: 12px; }
+.inspector-control { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.ui-toggle { padding: 2px 8px; border-radius: 4px; font-family: monospace; font-size: 11px; background: #1e293b; }
+.ui-toggle-on { background: #065f46; color: #a7f3d0; }
+.readonly-badge { padding: 2px 6px; border-radius: 4px; background: #1e293b; font-family: monospace; font-size: 11px; }
+
+.command-palette-backdrop { position: fixed; inset: 0; display: flex; align-items: flex-start; justify-content: center; padding-top: 64px; background: #00000080; }
+.command-palette-modal { width: 480px; border-radius: 10px; border: 1px solid #475569; background: #0a0f1ef5; overflow: hidden; }
+.command-palette-input { width: 100%; background: transparent; border: 0; color: #f8fafc; padding: 8px; }
+.command-palette-item { width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; font-size: 12px; }
+
+.log-console { display: flex; flex-direction: column; height: 100%; gap: 6px; font-family: monospace; font-size: 11px; }
+.log-console-toolbar { display: flex; align-items: center; gap: 6px; }
+.log-console-entries { flex: 1; overflow-y: auto; }
+.log-entry { display: flex; gap: 8px; padding: 2px 0; border-bottom: 1px solid #1e293b; }
+.log-level-info { color: #7dd3fc; }
+.log-level-warn { color: #fcd34d; }
+.log-level-error { color: #fb7185; }
+

@@ -1,0 +1,17 @@
+[package]
+name = "diagram-render"
+version = "0.1.0"
+edition = "2021"
+description = "Shared 3D diagram, debug vector, and X-ray gizmo line renderer integrated with voxel-render's DepthBridge"
+
+[dependencies]
+voxel-render = { path = "../voxel-render" }
+bevy = { version = "0.18", default-features = false, features = [
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_asset",
+] }
+bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+naga = { version = "27", features = ["wgsl-in"] }

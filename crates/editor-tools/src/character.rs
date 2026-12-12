@@ -9,8 +9,15 @@ use bevy::{
     prelude::*,
 };
 use bevy_rapier3d::prelude::*;
+use ui_shell::UiInputState;
 
-use crate::debug_overlay::DebugOverlayState;
+use crate::{
+    camera_rig::{
+        CameraRigMode,
+        CameraRigSettings,
+    },
+    debug_overlay::DebugOverlayState,
+};
 
 const GRAVITY: f32 = 20.0;
 const FLY_THRUST: f32 = 25.0;
@@ -37,15 +44,6 @@ fn movement_input(
         move_dir -= right;
     }
     move_dir
-}
-
-fn movement_speed(keys: &ButtonInput<KeyCode>) -> f32 {
-    MOVE_SPEED
-        * if keys.pressed(KeyCode::ShiftLeft) {
-            SPRINT_MULT
-        } else {
-            1.0
-        }
 }
 
 fn free_fly_displacement(
@@ -132,12 +130,28 @@ impl Plugin for CharacterPlugin {
 // ---------------------------------------------------------------------------
 
 /// Mouse-look rotation. Active when pointer is locked (WASM) or when the
-/// left mouse button is held (native fallback).
+/// left mouse button is held (native fallback), and UI is not capturing input.
 fn character_look(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     mouse_motion: Res<AccumulatedMouseMotion>,
+    ui_input: Option<Res<UiInputState>>,
+    rig: Option<Res<CameraRigSettings>>,
     mut query: Query<(&mut Transform, &mut CharacterController)>,
 ) {
+    if ui_input
+        .as_deref()
+        .is_some_and(|u| u.pointer_over_ui || u.keyboard_captured)
+    {
+        return;
+    }
+    if rig.as_deref().is_some_and(|r| {
+        matches!(
+            r.mode,
+            CameraRigMode::OrbitFocus { .. } | CameraRigMode::Orthographic { .. }
+        )
+    }) {
+        return;
+    }
     let delta = mouse_motion.delta;
     if delta == Vec2::ZERO {
         return;
@@ -159,7 +173,7 @@ fn character_look(
 }
 
 /// Physics-based WASD + gravity + jump movement, or unconstrained free-fly
-/// when [`DebugOverlayState::free_fly`] is `true`.
+/// when [`DebugOverlayState::free_fly`] or [`CameraRigMode::FreeFly`] is active.
 ///
 /// Free-fly controls:
 /// - `WASD` / `Arrow` — move along camera forward / right axes (no gravity)
@@ -168,6 +182,8 @@ fn character_look(
 fn character_movement(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
+    ui_input: Option<Res<UiInputState>>,
+    rig: Option<Res<CameraRigSettings>>,
     debug_state: Option<Res<DebugOverlayState>>,
     mut query: Query<(
         &mut CharacterController,
@@ -176,14 +192,35 @@ fn character_movement(
         Option<&KinematicCharacterControllerOutput>,
     )>,
 ) {
-    let free_fly = debug_state.as_deref().is_some_and(|s| s.free_fly);
+    if ui_input.as_deref().is_some_and(|u| u.keyboard_captured) {
+        return;
+    }
+    if rig.as_deref().is_some_and(|r| {
+        matches!(
+            r.mode,
+            CameraRigMode::OrbitFocus { .. } | CameraRigMode::Orthographic { .. }
+        )
+    }) {
+        return;
+    }
+    let free_fly = rig
+        .as_deref()
+        .map(|r| matches!(r.mode, CameraRigMode::FreeFly))
+        .unwrap_or_else(|| debug_state.as_deref().is_some_and(|s| s.free_fly));
+    let base_speed = rig.as_deref().map_or(MOVE_SPEED, |r| r.move_speed);
+    let sprint = if keys.pressed(KeyCode::ShiftLeft) {
+        SPRINT_MULT
+    } else {
+        1.0
+    };
+    let speed = base_speed * sprint;
+
     for (mut ctrl, mut kcc, transform, output) in &mut query {
         let forward = *transform.forward();
         let right = *transform.right();
         let up = Vec3::Y;
 
         let move_dir = movement_input(&keys, forward, right);
-        let speed = movement_speed(&keys);
         let delta_secs = time.delta_secs();
 
         let displacement = if free_fly {
@@ -205,12 +242,29 @@ fn character_movement(
 fn pointer_lock_system(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
+    ui_input: Option<Res<UiInputState>>,
+    rig: Option<Res<CameraRigSettings>>,
 ) {
-    if mouse.just_pressed(MouseButton::Left) {
-        request_pointer_lock();
-    }
     if keys.just_pressed(KeyCode::Escape) {
         exit_pointer_lock();
+        return;
+    }
+    if ui_input
+        .as_deref()
+        .is_some_and(|u| u.pointer_over_ui || u.keyboard_captured)
+    {
+        return;
+    }
+    if rig.as_deref().is_some_and(|r| {
+        matches!(
+            r.mode,
+            CameraRigMode::OrbitFocus { .. } | CameraRigMode::Orthographic { .. }
+        )
+    }) {
+        return;
+    }
+    if mouse.just_pressed(MouseButton::Left) {
+        request_pointer_lock();
     }
 }
 

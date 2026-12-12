@@ -85,7 +85,8 @@ const DEPTH_BRIDGE_UNIFORM_SIZE: u64 = 32;
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
 pub struct DepthBridgeUniformData {
     pub screen_width: u32,
-    pub _pad: [u32; 7], // WGSL: vec3u at offset 16 due to align(16) → struct = 32 bytes
+    pub screen_height: u32,
+    pub _pad: [u32; 6], // WGSL: 32 bytes total
 }
 
 const _: () = assert!(
@@ -123,9 +124,11 @@ pub fn init_depth_bridge_uniforms(
     commands.insert_resource(DepthBridgeUniformBuffer(buf));
 }
 
-/// Write screen_width from the active window each frame.
+/// Write ray-march buffer dimensions each frame so `depth_bridge.wgsl` maps
+/// fullscreen UVs safely at any `render_scale` and during window resizes.
 pub fn update_depth_bridge_uniforms(
     windows: Query<&Window>,
+    settings: Option<Res<crate::VoxelRenderSettings>>,
     render_queue: Option<Res<RenderQueue>>,
     uniform_buf: Option<Res<DepthBridgeUniformBuffer>>,
 ) {
@@ -136,10 +139,16 @@ pub fn update_depth_bridge_uniforms(
         return;
     };
     let Ok(window) = windows.single() else { return };
-    let w = window.physical_width().max(1);
+    let scale = settings.map_or(1.0, |s| s.render_scale);
+    let (w, h) = crate::scaled_render_dimensions(
+        window.physical_width(),
+        window.physical_height(),
+        scale,
+    );
     let data = DepthBridgeUniformData {
         screen_width: w,
-        _pad: [0; 7],
+        screen_height: h,
+        _pad: [0; 6],
     };
     render_queue.write_buffer(&uniform_buf.0, 0, bytemuck::bytes_of(&data));
 }

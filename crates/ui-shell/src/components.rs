@@ -1,5 +1,39 @@
 //! Generic reusable Dioxus UI primitives for `ui-shell` apps.
 
+pub mod command_palette;
+pub mod dock;
+pub mod log_console;
+pub mod property_grid;
+
+pub use command_palette::{
+    filter_palette_actions,
+    fuzzy_match_score,
+    CommandPalette,
+    PaletteAction,
+};
+pub use dock::DockLayout;
+pub use log_console::{
+    filter_log_entries,
+    LogConsole,
+    LogEntry,
+    LogLevel,
+};
+pub use property_grid::{
+    ColorSwatch,
+    FloatScrubber,
+    InspectorRow,
+    PropertyChange,
+    PropertyField,
+    PropertyGrid,
+    PropertyKind,
+    PropertySection,
+    PropertyValue,
+    ReadOnlyBadge,
+    Select,
+    Slider,
+    Toggle,
+};
+
 use dioxus::prelude::*;
 
 /// Translucent glass panel container that captures pointer input over the 3D scene.

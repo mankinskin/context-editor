@@ -7,6 +7,8 @@ edition = "2021"
 ui-shell = { path = "../../crates/ui-shell" }
 voxel-svo = { path = "../../crates/voxel-svo" }
 voxel-render = { path = "../../crates/voxel-render" }
+diagram-render = { path = "../../crates/diagram-render" }
+kernel-introspect = { path = "../../crates/kernel-introspect" }
 editor-tools = { path = "../../crates/editor-tools" }
 dioxus = { version = "0.7" }
 futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }

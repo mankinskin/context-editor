@@ -9,8 +9,10 @@
 //           The SvoDepthTexture is then available for downstream depth testing.
 
 struct DepthBridgeUniforms {
-    screen_width: u32,
-    _pad:         vec3u,
+    screen_width:  u32,
+    screen_height: u32,
+    _pad0:         vec2u,
+    _pad1:         vec4u,
 }
 
 @group(0) @binding(0) var<storage, read> depth_buf:   array<f32>;
@@ -18,6 +20,7 @@ struct DepthBridgeUniforms {
 
 struct VtxOut {
     @builtin(position) clip: vec4f,
+    @location(0)       uv:   vec2f,
 }
 
 @vertex
@@ -28,13 +31,17 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VtxOut {
         vec2f( 3.0, -1.0),
         vec2f(-1.0,  3.0),
     );
-    return VtxOut(vec4f(positions[vid], 0.0, 1.0));
+    let pos = positions[vid];
+    let uv = vec2f((pos.x + 1.0) * 0.5, (1.0 - pos.y) * 0.5);
+    return VtxOut(vec4f(pos, 0.0, 1.0), uv);
 }
 
 @fragment
-fn fs_main(@builtin(position) frag_coord: vec4f) -> @builtin(frag_depth) f32 {
-    let px  = u32(frag_coord.x);
-    let py  = u32(frag_coord.y);
-    let idx = py * db_uniforms.screen_width + px;
+fn fs_main(in: VtxOut) -> @builtin(frag_depth) f32 {
+    let w = max(db_uniforms.screen_width, 1u);
+    let h = max(db_uniforms.screen_height, 1u);
+    let px = clamp(u32(in.uv.x * f32(w)), 0u, w - 1u);
+    let py = clamp(u32(in.uv.y * f32(h)), 0u, h - 1u);
+    let idx = py * w + px;
     return depth_buf[idx];
 }
