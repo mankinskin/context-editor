@@ -240,3 +240,166 @@ pub fn paint_physics_drop(world: &mut World) {
         Collider::cuboid(1.0, 1.0, 1.0),
     ));
 }
+
+// ---------------------------------------------------------------------------
+// Preset 6 — Calibration Grid (SVO ↔ Diagram Alignment & Depth-Bridge Debug)
+// ---------------------------------------------------------------------------
+
+/// Transient alignment marker rendered via `DiagramDrawBuffer` to verify exact
+/// sub-pixel lockstep between SVO ray-marching, depth bridge, and 3D lines.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct CalibrationMarker {
+    pub min: Vec3,
+    pub max: Vec3,
+    pub color: LinearRgba,
+    pub show_axes: bool,
+}
+
+/// High-contrast checkerboard floor with stepped integer-corner voxel pillars
+/// at near/mid/far distances and matching `DiagramDrawBuffer` corner AABBs,
+/// crosshairs, and RGB origin axes.
+pub fn paint_calibration_grid(world: &mut World) {
+    use editor_tools::PresetTransient;
+
+    let cx = SCENE_X as i32;
+    let cz = SCENE_Z as i32;
+    let fy = SVO_GROUND_Y as i32;
+
+    let tile_a = VoxelMaterial::new(210, 214, 220, 26);
+    let tile_b = VoxelMaterial::new(62, 68, 78, 26);
+    let accent = VoxelMaterial::new(235, 175, 45, 20);
+    let pillar_a = VoxelMaterial::new(90, 175, 225, 20);
+    let pillar_b = VoxelMaterial::new(215, 105, 85, 20);
+    let red_mat = VoxelMaterial::new(225, 55, 55, 18);
+    let green_mat = VoxelMaterial::new(60, 205, 85, 18);
+    let blue_mat = VoxelMaterial::new(65, 130, 235, 18);
+
+    // Pillar definitions: (min_x, min_z, width_x, height_y, depth_z, material, marker_color).
+    let pillars: [(i32, i32, i32, i32, i32, VoxelMaterial, LinearRgba); 6] = [
+        (
+            cx - 10,
+            cz + 6,
+            2,
+            4,
+            2,
+            pillar_a,
+            LinearRgba::new(0.2, 0.95, 1.0, 0.95),
+        ),
+        (
+            cx + 8,
+            cz + 6,
+            2,
+            6,
+            2,
+            pillar_b,
+            LinearRgba::new(1.0, 0.45, 0.25, 0.95),
+        ),
+        (
+            cx - 14,
+            cz - 8,
+            3,
+            8,
+            3,
+            pillar_b,
+            LinearRgba::new(1.0, 0.85, 0.2, 0.95),
+        ),
+        (
+            cx + 11,
+            cz - 8,
+            3,
+            10,
+            3,
+            pillar_a,
+            LinearRgba::new(0.35, 1.0, 0.55, 0.95),
+        ),
+        (
+            cx - 18,
+            cz - 26,
+            4,
+            12,
+            4,
+            pillar_a,
+            LinearRgba::new(0.85, 0.45, 1.0, 0.95),
+        ),
+        (
+            cx + 14,
+            cz - 26,
+            4,
+            14,
+            4,
+            pillar_b,
+            LinearRgba::new(0.2, 0.95, 1.0, 0.95),
+        ),
+    ];
+
+    {
+        let mut vw = world.resource_mut::<VoxelWorld>();
+
+        // 2×2 checkerboard floor with 8-voxel major grid lines.
+        for x in (cx - 32)..=(cx + 32) {
+            for z in (cz - 40)..=(cz + 24) {
+                let is_major = (x - cx).rem_euclid(8) == 0
+                    || (z - cz).rem_euclid(8) == 0;
+                let checker =
+                    ((x - cx).div_euclid(2) + (z - cz).div_euclid(2)) & 1 == 0;
+                let mat = if is_major {
+                    accent
+                } else if checker {
+                    tile_a
+                } else {
+                    tile_b
+                };
+                vw.set_voxel(IVec3::new(x, fy, z), mat);
+                vw.set_voxel(IVec3::new(x, fy - 1, z), tile_b);
+            }
+        }
+
+        // RGB voxel axis bars at origin (cx, fy + 1, cz) of length 6 voxels.
+        for d in 0..6 {
+            vw.set_voxel(IVec3::new(cx + d, fy + 1, cz), red_mat);
+            vw.set_voxel(IVec3::new(cx, fy + 1 + d, cz), green_mat);
+            vw.set_voxel(IVec3::new(cx, fy + 1, cz + d), blue_mat);
+        }
+
+        // Stepped calibration pillars at exact integer coordinates.
+        for &(px, pz, wx, hy, dz, mat, _) in &pillars {
+            for dx in 0..wx {
+                for dy in 0..hy {
+                    for dz_i in 0..dz {
+                        let cell_mat = if dy == hy - 1 { accent } else { mat };
+                        vw.set_voxel(
+                            IVec3::new(px + dx, fy + 1 + dy, pz + dz_i),
+                            cell_mat,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Spawn matching PresetTransient diagram markers hugging exact integer corners.
+    world.spawn((
+        PresetTransient,
+        CalibrationMarker {
+            min: Vec3::new(cx as f32, (fy + 1) as f32, cz as f32),
+            max: Vec3::new((cx + 6) as f32, (fy + 7) as f32, (cz + 6) as f32),
+            color: LinearRgba::new(1.0, 1.0, 1.0, 0.75),
+            show_axes: true,
+        },
+    ));
+    for &(px, pz, wx, hy, dz, _, color) in &pillars {
+        world.spawn((
+            PresetTransient,
+            CalibrationMarker {
+                min: Vec3::new(px as f32, (fy + 1) as f32, pz as f32),
+                max: Vec3::new(
+                    (px + wx) as f32,
+                    (fy + 1 + hy) as f32,
+                    (pz + dz) as f32,
+                ),
+                color,
+                show_axes: false,
+            },
+        ));
+    }
+}

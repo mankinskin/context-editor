@@ -2079,6 +2079,11 @@ pub fn run() {
             "Physics Drop",
             super::presets::paint_physics_drop as fn(&mut bevy::prelude::World),
         ),
+        (
+            "Calibration Grid",
+            super::presets::paint_calibration_grid
+                as fn(&mut bevy::prelude::World),
+        ),
     ]);
 
     let (ui_state, state_handle) =
@@ -2136,6 +2141,7 @@ pub fn run() {
                 sync_active_input_profile,
                 draw_test_diagram_gizmo,
                 draw_physics_drop_bodies,
+                draw_calibration_markers,
                 sync_editor_hud_state,
             )
                 .chain(),
@@ -2187,6 +2193,51 @@ fn draw_physics_drop_bodies(
         diagram.line(c - Vec3::X * 0.4, c + Vec3::X * 0.4, body.color, true);
         diagram.line(c - Vec3::Y * 0.4, c + Vec3::Y * 0.4, body.color, true);
         diagram.line(c - Vec3::Z * 0.4, c + Vec3::Z * 0.4, body.color, true);
+    }
+}
+
+/// Render exact integer-corner depth-tested AABBs, corner crosshairs, and
+/// origin axis arrows for the `Calibration Grid` preset.
+fn draw_calibration_markers(
+    markers: Query<&super::presets::CalibrationMarker>,
+    diagram: Option<ResMut<DiagramDrawBuffer>>,
+) {
+    let Some(mut diagram) = diagram else {
+        return;
+    };
+    let eps = Vec3::splat(0.015);
+    for m in &markers {
+        if m.show_axes {
+            diagram.axes_gizmo(m.min, 6.0, false);
+            diagram.axes_gizmo(m.min, 6.0, true);
+            continue;
+        }
+        // Depth-tested AABB hugging the exact integer voxel pillar bounds.
+        diagram.aabb(m.min - eps, m.max + eps, m.color, false);
+        // X-ray crosshair tick at the top-center of each pillar.
+        let top_center = Vec3::new(
+            (m.min.x + m.max.x) * 0.5,
+            m.max.y,
+            (m.min.z + m.max.z) * 0.5,
+        );
+        diagram.line(
+            top_center - Vec3::X * 0.6,
+            top_center + Vec3::X * 0.6,
+            m.color,
+            true,
+        );
+        diagram.line(
+            top_center - Vec3::Z * 0.6,
+            top_center + Vec3::Z * 0.6,
+            m.color,
+            true,
+        );
+        diagram.line(
+            top_center,
+            top_center + Vec3::Y * 0.8,
+            m.color,
+            true,
+        );
     }
 }
 
