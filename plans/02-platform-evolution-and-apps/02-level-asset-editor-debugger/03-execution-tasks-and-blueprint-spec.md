@@ -59,6 +59,16 @@ This document turns [01-architecture-and-ux.md](./01-architecture-and-ux.md) and
   - **L3 (Agent Browser Test):** Select a light/prop entity, drag a gizmo axis in browser, assert `Transform` updates in `PropertyGrid` and scene screenshot shifts.
   - **L4 (Human):** Verify gizmo drag ergonomics, visual clarity, and snapping feel.
 
+### Task 2.5b — Integer-Step Move Gizmo for Selected Voxel Regions *(Next Up)*
+- **Depends on:** Task 2.4 (`VoxelClipboard` / `SelectedEntities.voxel_region`), Task 2.5 (`TransformGizmoPlugin`)
+- **Scope:**
+  - When `SelectedEntities.voxel_region` is `Some((min, max))` and no ECS entity is selected, display the Translate gizmo (X/Y/Z axes + XY/XZ/YZ planes) centered at the voxel region's world AABB center.
+  - Snap pointer drag deltas to integer `IVec3` voxel offsets (`delta_voxels`), render a live ghost/preview AABB at `(min + delta, max + delta)` during drag (avoiding per-frame SVO churn while dragging), and display the live offset readout in the `Voxel Selection` panel.
+  - On mouse release (when `delta != IVec3::ZERO`), commit a single atomic undoable `move_voxel_region` operation (cut source region → paste at offset destination, clearing source cells not overlapped by destination) onto `VoxelUndoStack` and update `SelectedEntities.voxel_region` to `(min + delta, max + delta)`.
+- **Verification:**
+  - **L1:** Unit tests for `move_voxel_region` (non-overlapping move, overlapping self-move without clobbering, and single-step undo/redo round-trip).
+  - **L3 (Agent Browser Test):** Box-select a voxel region, drag the Translate gizmo `+X` arrow, verify the ghost AABB tracks integer steps and on release the voxels move with `Undo (1)` reverting cleanly.
+
 ### Task 2.6 — Movable-Entity Physics & World/Camera Collision
 - **Ticket:** `76f0bfec`
 - **Depends on:** Task 2.2, Task 2.4
@@ -81,6 +91,20 @@ This document turns [01-architecture-and-ux.md](./01-architecture-and-ux.md) and
 - **Verification:**
   - **L1:** Round-trip serialize/deserialize tests for `AssetBlueprint` (including sockets & material tags) and stamp/undo tests.
   - **L3 (Agent Browser Test):** Extract a voxel region as a blueprint, stamp it at a new position, verify screenshot shows duplicated structure.
+
+### Task 2.7b — Dynamic `VoxelVolumeInstance` Entities, GPU Instance TLAS & Detach/Bake Workflow
+- **Depends on:** Task 2.5 (Transform Gizmo), Task 2.6 (Physics), Task 2.7 (`AssetBlueprint` / `CompressedSvo`)
+- **Architecture ref:** [1.2 Shared 3D Rendering — Section 1.1](../01-shared-kernel-and-platform/02-rendering-svdag-and-diagrams.md#11-unified-dynamic-voxel-entities-voxelvolumeasset-gpu-instance-tlas--segmented-bone-volumes)
+- **Scope:**
+  - **`crates/voxel-svo`:** Add `VoxelVolumeAsset` (shared rest-pose `CompressedSvo` with CoW fork-on-edit helper) and `VoxelVolumeInstance` Bevy component (`asset`, `tint`, `flags`, `bend_params`), plus CPU local-space raycast (`raycast_instance`) and Rapier compound collider generation from local SVO bounds.
+  - **`crates/voxel-render`:** Add `InstanceNodePool` slab allocator (`@binding(6)`), `GpuVoxelInstance` buffer (`@binding(7)`), and CPU-built flat BVH `TlasNode` buffer (`@binding(8)`) to `svo_ray_march.wgsl` `group(0)` (6 total storage buffers ≤ WebGPU's 8-buffer minimum). Extend `traverse_svo` and `svo_trace_occlusion` to test TLAS instances in the same single compute pass (primary, shadow, and reflection rays + `DepthBridge` NDC depth).
+  - **`crates/editor-tools` & `apps/level-editor`:**
+    - Extend `resolve_pick` to ray-intersect `VoxelVolumeInstance` entities in local SVO space so clicking selects them seamlessly and `Paint`/`Carve` edits them via CoW fork.
+    - Add **Detach Selection → Voxel Entity** (cuts `SelectedEntities.voxel_region` from static `VoxelWorld` and spawns a `VoxelVolumeInstance` entity at the matching world transform, undoable) and **Bake Entity → World SVO** (stamps a `VoxelVolumeInstance` back into static `VoxelWorld` and despawns it, undoable) to the `Voxel Selection` panel, `Selected Transform` panel, and `CommandPalette`.
+    - Add an Asset Browser option to spawn `.svo` blueprints either as static world stamps or as movable `VoxelVolumeInstance` entities (including multi-part `BlueprintSocket` hierarchies for segmented rigs).
+- **Verification:**
+  - **L1:** Unit tests for CoW fork isolation (editing instance A leaves instance B's shared asset untouched), TLAS BVH build/ray-intersection, local-space raycast, and Detach/Bake round-trips.
+  - **L3 (Agent Browser Test):** Box-select static voxels → **Detach to Entity** → move & rotate with the Transform Gizmo → verify real-time ray-traced shadows and depth occlusion against static terrain → **Bake to World** and verify Undo reverts cleanly.
 
 ### Task 2.8 — Graphics Debugger HUD & Multi-Scenario Regression Suite
 - **Depends on:** Tasks 2.1–2.7

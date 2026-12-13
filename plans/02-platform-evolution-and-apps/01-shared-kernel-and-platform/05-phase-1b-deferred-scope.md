@@ -26,7 +26,7 @@ To avoid over-engineering before [Phase 2](../02-level-asset-editor-debugger/REA
 2. **`CameraRigMode::StrategicZoom`** (continuous transition from tactical birds-eye view to high-altitude map/icon LOD, needed for M0/M6).
 3. **View-Shadow / Fog-of-War Mask Pass** in `diagram-render` / `voxel-render` (needed for M1 Teleglitch line-of-sight).
 4. **Dense Leaf Bricks (`4³`/`8³`) & Streaming `BrickPool`** in `crates/voxel-svo` + `crates/voxel-render` (needed for M6 large mutable planets).
-5. **Multi-Instance Dynamic Voxel Assets** & **Coarse 1/4-res Beam Pre-Pass** (needed for M3+ moving voxel vehicles/ships and M6 deep-world performance).
+5. **Segmented Bone Animation Rigs, Analytical Ray Bending, Macro-Cell Fracture & Coarse 1/4-res Beam Pre-Pass** (builds on Phase 2 Task 2.7b's `VoxelVolumeInstance` + GPU Instance TLAS to add socket-driven skeletal animation with rounded SDF joint caps, swaying-tree ray bending, `16³` macro-cell connectivity splitting into dynamic debris, and M6 deep-world beam pre-pass performance).
 6. **Headless `wgpu` Compute Readback Tests** (automated GPU pixel/depth assertions without a browser).
 7. **N-Dimensional / SVDAG Bridge (`SvdagBuilder` / `ContainmentVolume`)** (long-term convergence once `context-stack`'s dD Hasse/SVDAG research matures).
 
