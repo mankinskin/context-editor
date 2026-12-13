@@ -205,7 +205,8 @@ fn read_live_modifiers(keys: &ButtonInput<KeyCode>) -> Modifiers {
 
 fn flush_core_on_focus_loss(
     mut focus_events: MessageReader<WindowFocused>,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse_buttons: ResMut<ButtonInput<MouseButton>>,
     mut capture: ResMut<PointerCaptureState>,
     mut axes: ResMut<AxisState>,
     mut global_state: ResMut<ActionState<GlobalAction>>,
@@ -214,6 +215,8 @@ fn flush_core_on_focus_loss(
 ) {
     let lost_focus = focus_events.read().any(|e| !e.focused);
     if lost_focus {
+        keys.reset_all();
+        mouse_buttons.reset_all();
         capture.clear();
         axes.reset();
         global_state.clear_all();
@@ -705,7 +708,20 @@ mod tests {
             .resource::<PointerCaptureState>()
             .is_owned_by(CaptureTargetId::UI_WIDGET));
 
-        // Window focus loss flushes capture and held actions.
+        // Window focus loss flushes capture, held actions, and raw ButtonInput
+        // so missed keyup/mouseup events never leave movement stuck.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyW);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.world_mut().run_schedule(PreUpdate);
+        assert!(app
+            .world()
+            .resource::<ActionState<TestAction>>()
+            .pressed(TestAction::MoveForward));
+
         app.world_mut().resource_mut::<UiInputGate>().pointer_dragging_ui = false;
         app.world_mut().write_message(WindowFocused {
             window: Entity::PLACEHOLDER,
@@ -713,6 +729,27 @@ mod tests {
         });
         app.world_mut().run_schedule(PreUpdate);
         assert_eq!(app.world().resource::<PointerCaptureState>().owner, None);
+        assert!(!app
+            .world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::KeyW));
+        assert!(!app
+            .world()
+            .resource::<ButtonInput<MouseButton>>()
+            .pressed(MouseButton::Right));
+        assert!(!app
+            .world()
+            .resource::<ActionState<TestAction>>()
+            .pressed(TestAction::MoveForward));
+        assert_eq!(app.world().resource::<AxisState>().move_2d, Vec2::ZERO);
+
+        // Next frame stays cleared (no re-latching from stale ButtonInput).
+        app.world_mut().run_schedule(PreUpdate);
+        assert!(!app
+            .world()
+            .resource::<ActionState<TestAction>>()
+            .pressed(TestAction::MoveForward));
+        assert_eq!(app.world().resource::<AxisState>().move_2d, Vec2::ZERO);
     }
 
     #[test]

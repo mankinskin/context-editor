@@ -74,26 +74,78 @@
           if (typeof canvas.focus === "function") canvas.focus();
         }
 
+        function isEditableTextField(el) {
+          if (!el) return false;
+          if (el.tagName === "TEXTAREA" || el.isContentEditable) return true;
+          if (el.tagName === "INPUT") {
+            var t = (el.type || "text").toLowerCase();
+            return (
+              t === "text" ||
+              t === "search" ||
+              t === "url" ||
+              t === "email" ||
+              t === "password" ||
+              t === "number"
+            );
+          }
+          return false;
+        }
+
+        function isFormControl(el) {
+          return (
+            isEditableTextField(el) ||
+            (el && (el.tagName === "INPUT" || el.tagName === "SELECT"))
+          );
+        }
+
+        var canvasDragActive = false;
+
+        function endCanvasDrag(evt) {
+          var canvas = document.getElementById("bevy-canvas");
+          if (canvas && evt && evt.pointerId !== undefined) {
+            try {
+              if (
+                typeof canvas.hasPointerCapture === "function" &&
+                canvas.hasPointerCapture(evt.pointerId)
+              ) {
+                canvas.releasePointerCapture(evt.pointerId);
+              }
+            } catch (_) {}
+          }
+          if (canvasDragActive) {
+            // Defer clearing until after the trailing contextmenu event fires.
+            setTimeout(function () {
+              canvasDragActive = false;
+              if (document.body) {
+                delete document.body.dataset.canvasDragging;
+              }
+            }, 0);
+          }
+        }
+
         window.addEventListener("load", function () {
           focusCanvas();
-          var canvas = document.getElementById("bevy-canvas");
-          if (canvas) {
-            // Suppress browser context menu on RMB camera drag.
-            canvas.addEventListener("contextmenu", function (evt) {
-              evt.preventDefault();
-            });
+          window.addEventListener("pointerup", endCanvasDrag);
+          window.addEventListener("pointercancel", endCanvasDrag);
+          window.addEventListener("blur", function () {
+            canvasDragActive = false;
+            if (document.body) {
+              delete document.body.dataset.canvasDragging;
+            }
+          });
+        });
+        // Suppress browser context menu during viewport drags and everywhere
+        // outside actual editable text fields (sliders, color pickers, selects
+        // must never open a native menu or steal focus).
+        window.addEventListener("contextmenu", function (evt) {
+          if (canvasDragActive || !isEditableTextField(evt.target)) {
+            evt.preventDefault();
           }
         });
         window.addEventListener("keydown", function (evt) {
           var active = document.activeElement;
-          var inTextField =
-            active &&
-            (active.tagName === "INPUT" ||
-              active.tagName === "TEXTAREA" ||
-              active.tagName === "SELECT" ||
-              active.isContentEditable);
           if (
-            inTextField ||
+            isFormControl(active) ||
             document.body.dataset.uiKeyboardCaptured === "true"
           ) {
             return;
@@ -116,6 +168,16 @@
             return;
           }
           focusCanvas();
+          canvasDragActive = true;
+          if (document.body) {
+            document.body.dataset.canvasDragging = "true";
+          }
+          var canvas = document.getElementById("bevy-canvas");
+          if (canvas && typeof canvas.setPointerCapture === "function") {
+            try {
+              canvas.setPointerCapture(evt.pointerId);
+            } catch (_) {}
+          }
         });
       })();
     </script>
@@ -151,6 +213,9 @@
       body[data-bevy-ready="true"] #bevy-loading-spinner {
         opacity: 0;
         transform: scale(0.6);
+      }
+      body[data-canvas-dragging="true"] .ui-interactive {
+        pointer-events: none !important;
       }
     </style>
   </head>
