@@ -276,6 +276,7 @@ fn camera_rig_orbit_and_ortho_system(
     mut settings: ResMut<CameraRigSettings>,
     axes: Res<AxisState>,
     cam_actions: Res<ActionState<CameraAction>>,
+    time: Option<Res<Time>>,
     capture: Res<PointerCaptureState>,
     svo: Option<Res<VoxelWorld>>,
     selected: Option<Res<SelectedEntities>>,
@@ -292,6 +293,13 @@ fn camera_rig_orbit_and_ortho_system(
         Vec2::ZERO
     };
     let scroll_y = axes.zoom_delta;
+    let sprint = if cam_actions.pressed(CameraAction::Sprint) {
+        ORBIT_SPRINT_MULT
+    } else {
+        1.0
+    };
+    let move_speed = settings.move_speed * sprint;
+    let delta_secs = time.as_deref().map_or(0.0, Time::delta_secs);
     let prev_mode = *last_mode;
     *last_mode = Some(settings.mode);
 
@@ -380,6 +388,19 @@ fn camera_rig_orbit_and_ortho_system(
                     target += up * delta.y * pan_scale;
                     changed = true;
                 }
+                let move_disp = orbit_target_displacement(
+                    axes.move_2d,
+                    axes.vertical,
+                    *tf.forward(),
+                    *tf.right(),
+                    *tf.up(),
+                    move_speed,
+                    delta_secs,
+                );
+                if move_disp != Vec3::ZERO {
+                    target += move_disp;
+                    changed = true;
+                }
                 if scroll_y.abs() > f32::EPSILON {
                     distance = apply_zoom_scroll(distance, scroll_y, 1.0, 512.0);
                     changed = true;
@@ -439,6 +460,19 @@ fn camera_rig_orbit_and_ortho_system(
                     target += up * delta.y * pan;
                     changed = true;
                 }
+                let move_disp = orbit_target_displacement(
+                    axes.move_2d,
+                    axes.vertical,
+                    *tf.forward(),
+                    *tf.right(),
+                    *tf.up(),
+                    move_speed,
+                    delta_secs,
+                );
+                if move_disp != Vec3::ZERO {
+                    target += move_disp;
+                    changed = true;
+                }
                 if scroll_y.abs() > f32::EPSILON {
                     scale = apply_zoom_scroll(scale, scroll_y, 1.0, 256.0);
                     changed = true;
@@ -461,9 +495,39 @@ fn camera_rig_orbit_and_ortho_system(
 
 /// Exponential zoom factor per normalized scroll notch (`e^∓0.08` ≈ 8%).
 const ZOOM_SCROLL_SENSITIVITY: f32 = 0.08;
+const ORBIT_SPRINT_MULT: f32 = 2.0;
 
 fn apply_zoom_scroll(value: f32, scroll_y: f32, min: f32, max: f32) -> f32 {
     (value * (-scroll_y * ZOOM_SCROLL_SENSITIVITY).exp()).clamp(min, max)
+}
+
+/// Compute world-space displacement for `orbit_target` from FreeFly WASD/QE axes.
+/// Projects camera forward/right onto the horizontal XZ plane (falling back to
+/// camera-up in top-down views) so W/S never sinks the target into the ground,
+/// while Q/E moves strictly along world Y.
+fn orbit_target_displacement(
+    move_2d: Vec2,
+    vertical: f32,
+    cam_forward: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+    speed: f32,
+    delta_secs: f32,
+) -> Vec3 {
+    let mut horiz_fwd = Vec3::new(cam_forward.x, 0.0, cam_forward.z);
+    if horiz_fwd.length_squared() < 1e-4 {
+        horiz_fwd = Vec3::new(cam_up.x, 0.0, cam_up.z);
+    }
+    horiz_fwd = horiz_fwd.normalize_or_zero();
+    let horiz_right =
+        Vec3::new(cam_right.x, 0.0, cam_right.z).normalize_or_zero();
+    let move_dir =
+        horiz_fwd * move_2d.y + horiz_right * move_2d.x + Vec3::Y * vertical;
+    if move_dir.length_squared() > 0.0 {
+        move_dir.normalize() * speed * delta_secs
+    } else {
+        Vec3::ZERO
+    }
 }
 
 #[cfg(test)]
@@ -476,6 +540,35 @@ mod tests {
         assert!(zoomed_in < 32.0 && zoomed_in > 28.0);
         let round_trip = apply_zoom_scroll(zoomed_in, -1.0, 1.0, 256.0);
         assert!((round_trip - 32.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn orbit_target_wasd_moves_horizontally_and_qe_moves_vertically() {
+        let (_, rot) = orbit_pose(Vec3::ZERO, 20.0, 0.785, -0.615);
+        let fwd = rot * Vec3::NEG_Z;
+        let right = rot * Vec3::X;
+        let up = rot * Vec3::Y;
+
+        let disp_w =
+            orbit_target_displacement(Vec2::Y, 0.0, fwd, right, up, 8.0, 1.0);
+        assert!(disp_w.y.abs() < 1e-5);
+        assert!((disp_w.length() - 8.0).abs() < 1e-4);
+
+        let disp_e =
+            orbit_target_displacement(Vec2::ZERO, 1.0, fwd, right, up, 8.0, 0.5);
+        assert!((disp_e - Vec3::new(0.0, 4.0, 0.0)).length() < 1e-4);
+
+        // Top-down fallback: forward is -Y, so W uses camera screen-up on XZ.
+        let disp_top = orbit_target_displacement(
+            Vec2::Y,
+            0.0,
+            Vec3::NEG_Y,
+            Vec3::X,
+            Vec3::NEG_Z,
+            8.0,
+            1.0,
+        );
+        assert!((disp_top - Vec3::new(0.0, 0.0, -8.0)).length() < 1e-4);
     }
 
     #[test]

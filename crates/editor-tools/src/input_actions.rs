@@ -456,6 +456,34 @@ pub const LAYER_EDIT_ORBIT: KeymapLayer<LevelEditorAction> = KeymapLayer {
     id: "edit_orbit",
     bindings: &[
         KeyBinding::hold(
+            KeyChord::key_allow_shift(Key::KeyW),
+            LevelEditorAction::Camera(CameraAction::MoveForward),
+        ),
+        KeyBinding::hold(
+            KeyChord::key_allow_shift(Key::KeyS),
+            LevelEditorAction::Camera(CameraAction::MoveBackward),
+        ),
+        KeyBinding::hold(
+            KeyChord::key_allow_shift(Key::KeyA),
+            LevelEditorAction::Camera(CameraAction::MoveLeft),
+        ),
+        KeyBinding::hold(
+            KeyChord::key_allow_shift(Key::KeyD),
+            LevelEditorAction::Camera(CameraAction::MoveRight),
+        ),
+        KeyBinding::hold(
+            KeyChord::key_allow_shift(Key::KeyQ),
+            LevelEditorAction::Camera(CameraAction::FlyDown),
+        ),
+        KeyBinding::hold(
+            KeyChord::key_allow_shift(Key::KeyE),
+            LevelEditorAction::Camera(CameraAction::FlyUp),
+        ),
+        KeyBinding::hold(
+            KeyChord::key_allow_shift(Key::ShiftLeft),
+            LevelEditorAction::Camera(CameraAction::Sprint),
+        ),
+        KeyBinding::hold(
             KeyChord::mouse_allow_shift(MouseBtn::Right),
             LevelEditorAction::Camera(CameraAction::OrbitHold),
         ),
