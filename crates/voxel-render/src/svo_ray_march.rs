@@ -310,10 +310,13 @@ pub fn update_ray_march_uniforms(
         .map(|s| *s)
         .unwrap_or_default();
 
-    let view_mat = tf.to_matrix().inverse();
+    let cam_world = tf.to_matrix();
+    let view_mat = cam_world.inverse();
     let proj_mat = proj.get_clip_from_view();
     let vp_mat = proj_mat * view_mat; // view_proj (used for NDC depth)
-    let inv_vp = vp_mat.inverse();
+    // Factored inverse avoids f32 precision loss from inverting (proj * view)
+    // when the camera is at large world coordinates (~2048) with infinite-Z.
+    let inv_vp = cam_world * proj_mat.inverse();
     let cam_pos = tf.translation();
 
     let (scaled_w, scaled_h) = crate::scaled_render_dimensions(

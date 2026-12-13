@@ -132,7 +132,9 @@ impl Plugin for CharacterPlugin {
         );
         app.add_systems(
             PostUpdate,
-            sync_camera_to_pawn.after(PhysicsSet::Writeback),
+            sync_camera_to_pawn
+                .after(PhysicsSet::Writeback)
+                .before(bevy::transform::TransformSystems::Propagate),
         );
     }
 }

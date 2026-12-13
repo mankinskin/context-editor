@@ -126,7 +126,9 @@ impl Plugin for WireframeOverlayRenderPlugin {
                 wireframe_overlay::init_wireframe_overlay,
                 wireframe_overlay::upload_wireframe_data,
             )
-                .chain(),
+                .chain()
+                .after(bevy::transform::TransformSystems::Propagate)
+                .after(bevy::camera::CameraUpdateSystems),
         );
 
         app.add_plugins(ExtractResourcePlugin::<

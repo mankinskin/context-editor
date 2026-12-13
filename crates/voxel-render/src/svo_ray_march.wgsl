@@ -925,21 +925,29 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
     // NDC: x in [-1,1] left-to-right, y in [-1,1] bottom-to-top (flip screen y).
     let ndc_x = (f32(gid.x) + 0.5) / uniforms.resolution.x * 2.0 - 1.0;
     let ndc_y = 1.0 - (f32(gid.y) + 0.5) / uniforms.resolution.y * 2.0;
-    let clip   = vec4f(ndc_x, ndc_y, 1.0, 1.0);
-
-    let world_h = uniforms.inv_view_proj * clip;
-    let world_p = world_h.xyz / world_h.w;
 
     var ro_world: vec3f;
     var rd_world: vec3f;
     if (uniforms.feature_flags & FEAT_ORTHO) != 0u {
-        let far_h = uniforms.inv_view_proj * vec4f(ndc_x, ndc_y, 0.0, 1.0);
-        let far_p = far_h.xyz / far_h.w;
-        ro_world = world_p;
-        rd_world = normalize(far_p - world_p);
+        let near_h = uniforms.inv_view_proj * vec4f(ndc_x, ndc_y, 1.0, 1.0);
+        let near_p = near_h.xyz / near_h.w;
+        let far_h  = uniforms.inv_view_proj * vec4f(ndc_x, ndc_y, 0.0, 1.0);
+        let far_p  = far_h.xyz / far_h.w;
+        ro_world = near_p;
+        rd_world = normalize(far_p - near_p);
     } else {
+        // In infinite reverse-Z, unprojecting at z_ndc = 0.0 yields a pure
+        // direction vector (w == 0) with zero camera_pos translation/subtraction,
+        // giving full f32 precision at any world coordinate. Fall back cleanly
+        // for finite perspective projections where w != 0.
+        let world_h = uniforms.inv_view_proj * vec4f(ndc_x, ndc_y, 0.0, 1.0);
         ro_world = uniforms.camera_pos;
-        rd_world = normalize(world_p - ro_world);
+        if abs(world_h.w) < 1e-6 {
+            rd_world = normalize(world_h.xyz);
+        } else {
+            let world_p = world_h.xyz / world_h.w;
+            rd_world = normalize(world_p - ro_world);
+        }
     }
 
     // Transform ray to SVO space.  Direction is scaled uniformly by

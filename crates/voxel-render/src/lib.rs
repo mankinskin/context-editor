@@ -219,7 +219,9 @@ impl Plugin for VoxelRenderPlugin {
                 svo_ray_march::init_ray_march_uniforms,
                 svo_ray_march::update_ray_march_uniforms,
             )
-                .chain(),
+                .chain()
+                .after(bevy::transform::TransformSystems::Propagate)
+                .after(bevy::camera::CameraUpdateSystems),
         );
         app.add_systems(
             PostUpdate,
@@ -228,7 +230,9 @@ impl Plugin for VoxelRenderPlugin {
                 depth_bridge::init_depth_bridge_uniforms,
                 depth_bridge::update_depth_bridge_uniforms,
             )
-                .chain(),
+                .chain()
+                .after(bevy::transform::TransformSystems::Propagate)
+                .after(bevy::camera::CameraUpdateSystems),
         );
 
         app.add_plugins(ExtractResourcePlugin::<gpu::SvoDoubleBuffer>::default())

@@ -81,7 +81,7 @@ use voxel_render::{
 /// Maximum vertices per pass (depth-tested or X-ray) per frame.
 pub const MAX_DIAGRAM_VERTICES: usize = 65_536;
 
-const DIAGRAM_UNIFORM_SIZE: u64 = 64; // mat4x4f
+const DIAGRAM_UNIFORM_SIZE: u64 = 80; // mat4x4f (64) + vec3f camera_pos (12) + pad (4)
 
 /// Render-graph label for the shared 3D diagram & X-ray gizmo pass.
 #[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
@@ -196,12 +196,21 @@ fn upload_diagram_data(
 
     if !depth_slice.is_empty() || !xray_slice.is_empty() {
         if let Ok((tf, proj)) = camera_query.single() {
-            let vp = proj.get_clip_from_view() * tf.to_matrix().inverse();
-            let cols: [f32; 16] = vp.to_cols_array();
+            // Camera-relative view-projection: subtract camera_pos in the
+            // vertex shader before rotating/projecting to eliminate f32
+            // jitter at large world coordinates (~2048).
+            let (_scale, rot, cam_pos) = tf.to_scale_rotation_translation();
+            let view_rel = Mat4::from_quat(rot.inverse());
+            let vp_rel = proj.get_clip_from_view() * view_rel;
+            let mut data = [0.0f32; 20];
+            data[..16].copy_from_slice(&vp_rel.to_cols_array());
+            data[16] = cam_pos.x;
+            data[17] = cam_pos.y;
+            data[18] = cam_pos.z;
             render_queue.write_buffer(
                 &gpu_bufs.uniform_buf,
                 0,
-                bytemuck::bytes_of(&cols),
+                bytemuck::cast_slice(&data),
             );
         }
     }
@@ -467,7 +476,10 @@ impl Plugin for DiagramRenderPlugin {
         app.init_resource::<DiagramDrawBuffer>();
         app.add_systems(
             PostUpdate,
-            (init_diagram_buffers, upload_diagram_data).chain(),
+            (init_diagram_buffers, upload_diagram_data)
+                .chain()
+                .after(bevy::transform::TransformSystems::Propagate)
+                .after(bevy::camera::CameraUpdateSystems),
         );
         app.add_plugins(ExtractResourcePlugin::<DiagramGpuBuffers>::default());
 

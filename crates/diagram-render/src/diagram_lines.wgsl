@@ -1,7 +1,9 @@
 // diagram_lines.wgsl — Shared 3D line/arrow/AABB/circle & X-ray gizmo shader.
 
 struct DiagramUniforms {
-    view_proj: mat4x4f,
+    view_proj_rel: mat4x4f,
+    camera_pos:    vec3f,
+    _pad:          f32,
 }
 
 @group(0) @binding(0) var<uniform> u: DiagramUniforms;
@@ -19,7 +21,8 @@ struct VertexOut {
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
     var out: VertexOut;
-    out.clip_pos = u.view_proj * vec4f(in.position, 1.0);
+    let rel = in.position - u.camera_pos;
+    out.clip_pos = u.view_proj_rel * vec4f(rel, 1.0);
     out.color = in.color;
     return out;
 }
