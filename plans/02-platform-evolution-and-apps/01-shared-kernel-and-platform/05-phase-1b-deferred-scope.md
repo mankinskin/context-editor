@@ -25,10 +25,17 @@ To avoid over-engineering before [Phase 2](../02-level-asset-editor-debugger/REA
 1. **`ui-shell::DataTable` & `SplitPane`** (needed for M3 economy ledgers & M0+ tactical HUD).
 2. **`CameraRigMode::StrategicZoom`** (continuous transition from tactical birds-eye view to high-altitude map/icon LOD, needed for M0/M6).
 3. **View-Shadow / Fog-of-War Mask Pass** in `diagram-render` / `voxel-render` (needed for M1 Teleglitch line-of-sight).
-4. **Dense Leaf Bricks (`4³`/`8³`) & Streaming `BrickPool`** in `crates/voxel-svo` + `crates/voxel-render` (needed for M6 large mutable planets).
-5. **Segmented Bone Animation Rigs, Analytical Ray Bending, Macro-Cell Fracture & Coarse 1/4-res Beam Pre-Pass** (builds on Phase 2 Task 2.7b's `VoxelVolumeInstance` + GPU Instance TLAS to add socket-driven skeletal animation with rounded SDF joint caps, swaying-tree ray bending, `16³` macro-cell connectivity splitting into dynamic debris, and M6 deep-world beam pre-pass performance).
-6. **Headless `wgpu` Compute Readback Tests** (automated GPU pixel/depth assertions without a browser).
-7. **N-Dimensional / SVDAG Bridge (`SvdagBuilder` / `ContainmentVolume`)** (long-term convergence once `context-stack`'s dD Hasse/SVDAG research matures).
+4. **Dense Leaf Bricks (`4³`/`8³`), Fixed-VRAM LRU Streaming `BrickPool` & World HashDAG** in `crates/voxel-svo` + `crates/voxel-render` (needed for M6 large mutable planets & high-detail cities):
+   - Pre-allocated GPU brick pool with LRU eviction + capped GPU missing-brick request queue (`256–1024/frame`) + delta overlay map for edited bricks.
+   - Symmetry-aware World HashDAG (SSVDAG) with decoupled structural occupancy vs. material attribute array and 3–4 frame deferred ring-buffer GC.
+5. **Screen-Space Projected-Size LOD Budget & Secondary-Ray Bias** in `crates/voxel-render`:
+   - Adaptive PID frustum budget dial (GPU atomic visited-leaf counter nudging `lod_pixel_threshold` smoothly), conservative parent coverage filtering for thin props, and wider cone/pixel thresholds (`3–6 px`) on shadow/reflection/GI rays.
+6. **Segmented Bone Animation Rigs, Analytical Ray Bending, Macro-Cell Fracture & Batched Destruction** (builds on Phase 2 [Task 2.7b](../02-level-asset-editor-debugger/task-2-7b/README.md)'s `VoxelVolumeInstance` + GPU Instance TLAS):
+   - Socket-driven skeletal animation with overlapping rounded SDF joint caps and swaying-tree analytical ray bending.
+   - `16³` macro-cell connectivity splitting into dynamic debris, per-frame edit budgets with coarse blast-sphere octant collapse, and a `200–500` active rigid-body debris cap (tiny splinters → GPU particles).
+   - Coarse 1/4-res beam pre-pass for M6 deep-world primary ray acceleration.
+7. **Headless `wgpu` Compute Readback Tests** (automated GPU pixel/depth assertions without a browser).
+8. **N-Dimensional / SVDAG Bridge (`SvdagBuilder` / `ContainmentVolume`)** (long-term convergence once `context-stack`'s dD Hasse/SVDAG research matures).
 
 ---
 

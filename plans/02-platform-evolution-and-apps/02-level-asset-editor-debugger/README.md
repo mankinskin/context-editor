@@ -12,7 +12,8 @@ The **Level & Asset Editor and Debugger** is our primary dogfooding workbench fo
 |---|---|
 | [01-architecture-and-ux.md](./01-architecture-and-ux.md) | Promotion of `sandbox-app` → `apps/level-editor`, workspace layout, camera modes, selection, transform gizmos, and entity/parameter inspector |
 | [02-voxel-authoring-and-debugger.md](./02-voxel-authoring-and-debugger.md) | Voxel/SDF authoring tools, reusable asset blueprints, physics/collision test scenarios, graphics debugger HUD, and automated visual/perf verification |
-| [03-execution-tasks-and-blueprint-spec.md](./03-execution-tasks-and-blueprint-spec.md) | Ordered 8-task execution plan (`2.1`–`2.8`), `.svo` `AssetBlueprint` schema, and L1–L4 automated/browser/human verification gates |
+| [03-execution-tasks-and-blueprint-spec.md](./03-execution-tasks-and-blueprint-spec.md) | Ordered execution plan (`2.1`–`2.8`), `.svo` `AssetBlueprint` schema, and L1–L4 automated/browser/human verification gates |
+| [task-2-7b/README.md](./task-2-7b/README.md) | **Deepened 4-step breakdown for Task 2.7b:** `VoxelVolumeAsset`/CoW/Physics (`2.7b.1`), GPU `InstanceNodePool`/TLAS/WGSL (`2.7b.2`), Picking/CoW Editing/Gizmo (`2.7b.3`), Detach/Bake & Blueprint/Socket Spawning (`2.7b.4`) |
 
 See also: [Phase 1A Task Breakdown](../01-shared-kernel-and-platform/04-phase-1a-task-breakdown.md) · [Phase 1A.5 — Schema Introspection, Compile-Time Keymaps & Workbench UX](../01-shared-kernel-and-platform/06-phase-1a5-schema-introspection-and-keymaps.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).
 
