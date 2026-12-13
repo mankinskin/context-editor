@@ -561,6 +561,66 @@ fn heatmap_color(t_raw: f32) -> vec3f {
     return mix(vec3f(0.95, 0.85, 0.15), vec3f(0.95, 0.15, 0.1), (t - 0.5) * 2.0);
 }
 
+struct SdfHit {
+    hit:     bool,
+    t_entry: f32,
+}
+
+// Exact sub-voxel SDF intersection shared by primary, reflection, and shadow
+// rays so spheres, rounded boxes, and toruses render and cast shadows using
+// their true geometry rather than their bounding boxes.
+fn intersect_sdf_leaf(
+    ro_svo:         vec3f,
+    rd_svo:         vec3f,
+    t_enter:        f32,
+    t_exit:         f32,
+    center:         vec3f,
+    half:           f32,
+    sdf_type:       u32,
+    neighbor_blend: bool,
+) -> SdfHit {
+    if sdf_type == 1u && !neighbor_blend {
+        let rd_len = length(rd_svo);
+        let rd_u   = rd_svo / rd_len;
+        let oc     = ro_svo - center;
+        let b      = dot(oc, rd_u);
+        let c      = dot(oc, oc) - half * half;
+        let disc   = b * b - c;
+        if disc >= 0.0 {
+            let sqrt_d = sqrt(disc);
+            let t_near = (-b - sqrt_d) / rd_len;
+            let t_far  = (-b + sqrt_d) / rd_len;
+            if t_far > t_enter && t_near < t_exit {
+                return SdfHit(true, max(t_near, t_enter));
+            }
+        }
+        return SdfHit(false, t_exit);
+    }
+
+    // Sphere-trace rounded boxes, toruses, and neighbor-blended SDFs within
+    // [t_enter, t_exit]. 32 steps ensures grazing/tangent rays on toruses
+    // converge cleanly without dropping out at sharp viewing angles.
+    let rd_inv_len = 1.0 / length(rd_svo);
+    let hit_eps    = half * 1e-3;
+    let blend_k    = half * 0.25;
+    var t_st       = t_enter;
+    for (var _i = 0; _i < 32; _i++) {
+        let p_st = ro_svo + rd_svo * t_st;
+        var d_st = eval_voxel_sdf(p_st - center, half, sdf_type);
+        if neighbor_blend {
+            d_st = blend_with_neighbors(d_st, p_st, center, half, blend_k);
+        }
+        if d_st <= hit_eps {
+            return SdfHit(true, t_st);
+        }
+        t_st += d_st * rd_inv_len;
+        if t_st > t_exit {
+            break;
+        }
+    }
+    return SdfHit(false, t_exit);
+}
+
 fn traverse_svo(
     ro_svo:     vec3f,  // ray origin in normalised [0,1]³ SVO space
     rd_svo:     vec3f,  // ray direction in SVO space (NOT renormalised — keeps scale)
@@ -641,58 +701,68 @@ fn traverse_svo(
             let center   = n_min + vec3f(half);
 
             var t_entry  = t_enter;
-            var t_sample = clamp((t_enter + t_exit) * 0.5, t_entry, t_exit);
+            var normal   = vec3f(0.0, 1.0, 0.0);
+            var leaf_hit = false;
 
-            if sdf_type == 3u {
-                let rd_inv_len = 1.0 / length(rd_svo);
-                var t_st = t_entry;
-                for (var _i = 0; _i < 8; _i++) {
-                    let d_st = sd_torus(ro_svo + rd_svo * t_st - center,
-                                        half * 0.7, half * 0.3);
-                    if abs(d_st) < half * 5e-3 { break; }
-                    t_st += d_st * rd_inv_len;
-                    if t_st >= t_exit { break; }
-                }
-                t_sample = clamp(t_st, t_entry, t_exit);
-                t_entry  = t_sample;
-            }
-            let hit_p   = ro_svo + rd_svo * t_sample;
-            let p_local = hit_p - center;
-            var d       = eval_voxel_sdf(p_local, half, sdf_type);
-
-            if neighbor_blend {
-                let blend_k = half * 0.25;
-                d = blend_with_neighbors(d, hit_p, center, half, blend_k);
-            }
-
-            let t_world = t_entry * t_scale;
-            let fw      = fw_coeff * max(t_world, 1e-4);
-            let alpha   = 1.0 - smoothstep(-fw, fw, d);
-
-            if alpha > 0.001 {
-                let p_entry_local = (ro_svo + rd_svo * t_entry) - center;
-
-                var normal: vec3f;
-                if sdf_type == 0u || sdf_type == 2u {
-                    let entry_n = box_entry_normal(ro_svo, inv_rd, n_min, n_max);
-                    if neighbor_blend && svo_lookup(center + entry_n * n_size) != 0u {
-                        if svo_lookup(center + vec3f(0.0, n_size, 0.0)) == 0u {
-                            normal = vec3f(0.0, 1.0, 0.0);
-                        } else if svo_lookup(center - vec3f(0.0, n_size, 0.0)) == 0u {
-                            normal = vec3f(0.0, -1.0, 0.0);
-                        } else {
-                            normal = entry_n;
-                        }
+            if sdf_type == 0u {
+                // Plain box voxel fills its entire AABB [n_min, n_max].
+                // Parametric DDA already proved an exact ray-AABB intersection,
+                // so return an opaque hit without seam-fading against adjacent
+                // voxels or the grey background.
+                leaf_hit = true;
+                let entry_n = box_entry_normal(ro_svo, inv_rd, n_min, n_max);
+                if neighbor_blend && svo_lookup(center + entry_n * n_size) != 0u {
+                    if svo_lookup(center + vec3f(0.0, n_size, 0.0)) == 0u {
+                        normal = vec3f(0.0, 1.0, 0.0);
+                    } else if svo_lookup(center - vec3f(0.0, n_size, 0.0)) == 0u {
+                        normal = vec3f(0.0, -1.0, 0.0);
                     } else {
                         normal = entry_n;
                     }
                 } else {
-                    normal = eval_voxel_normal(p_entry_local, half, sdf_type);
+                    normal = entry_n;
                 }
+            } else {
+                let sdf_res = intersect_sdf_leaf(
+                    ro_svo, rd_svo, t_enter, t_exit, center, half, sdf_type, neighbor_blend
+                );
+                if sdf_res.hit {
+                    t_entry  = sdf_res.t_entry;
+                    leaf_hit = true;
+                    let p_hit = ro_svo + rd_svo * t_entry;
+                    if neighbor_blend {
+                        let blend_k = half * 0.25;
+                        let eps = half * 1e-2;
+                        let pxp = p_hit + vec3f(eps, 0.0, 0.0);
+                        let pxn = p_hit - vec3f(eps, 0.0, 0.0);
+                        let pyp = p_hit + vec3f(0.0, eps, 0.0);
+                        let pyn = p_hit - vec3f(0.0, eps, 0.0);
+                        let pzp = p_hit + vec3f(0.0, 0.0, eps);
+                        let pzn = p_hit - vec3f(0.0, 0.0, eps);
+                        let dx = blend_with_neighbors(eval_voxel_sdf(pxp - center, half, sdf_type), pxp, center, half, blend_k)
+                               - blend_with_neighbors(eval_voxel_sdf(pxn - center, half, sdf_type), pxn, center, half, blend_k);
+                        let dy = blend_with_neighbors(eval_voxel_sdf(pyp - center, half, sdf_type), pyp, center, half, blend_k)
+                               - blend_with_neighbors(eval_voxel_sdf(pyn - center, half, sdf_type), pyn, center, half, blend_k);
+                        let dz = blend_with_neighbors(eval_voxel_sdf(pzp - center, half, sdf_type), pzp, center, half, blend_k)
+                               - blend_with_neighbors(eval_voxel_sdf(pzn - center, half, sdf_type), pzn, center, half, blend_k);
+                        let g     = vec3f(dx, dy, dz);
+                        let g_len = length(g);
+                        normal = select(
+                            eval_voxel_normal(p_hit - center, half, sdf_type),
+                            g / g_len,
+                            g_len > 1e-6,
+                        );
+                    } else {
+                        normal = eval_voxel_normal(p_hit - center, half, sdf_type);
+                    }
+                }
+            }
 
-                let contribution = alpha * (1.0 - accum_alpha);
-                accum_color += unpack_base_color(cd) * contribution;
-                accum_alpha += contribution;
+            if leaf_hit {
+                let t_world      = t_entry * t_scale;
+                let contribution = 1.0 - accum_alpha;
+                accum_color     += unpack_base_color(cd) * contribution;
+                accum_alpha      = 1.0;
 
                 if t_world < best_t {
                     best_t         = t_world;
@@ -811,7 +881,8 @@ fn svo_trace_occlusion(
         return false;
     }
 
-    let shadow_lod_en = (uniforms.feature_flags & FEAT_LOD) != 0u;
+    let shadow_lod_en  = (uniforms.feature_flags & FEAT_LOD) != 0u;
+    let neighbor_blend = (uniforms.feature_flags & FEAT_NEIGHBOR_BLEND) != 0u;
     var stack: array<StackEntry, 16>;
     let root_tm = (root.t0 + root.t1) * 0.5;
     stack[0] = StackEntry(
@@ -845,7 +916,21 @@ fn svo_trace_occlusion(
         if cmask == 0u {
             sp -= 1u;
             if cd != 0u && !svo_is_interior(cp) {
-                return true;
+                let sdf_type = unpack_sdf_type(cd);
+                if sdf_type == 0u {
+                    return true;
+                }
+                let t_exit = min(min(min(t1.x, t1.y), t1.z), max_t_raw);
+                if t_enter < t_exit {
+                    let half   = entry.aabb_size * 0.5;
+                    let center = entry.aabb_min + vec3f(half);
+                    let sdf_res = intersect_sdf_leaf(
+                        ro_svo, rd_svo, t_enter, t_exit, center, half, sdf_type, neighbor_blend
+                    );
+                    if sdf_res.hit {
+                        return true;
+                    }
+                }
             }
             continue;
         }
@@ -859,6 +944,7 @@ fn svo_trace_occlusion(
         let tm        = (t0 + t1) * 0.5;
         let fc        = svo_first_child(cp);
         let c_size    = entry.aabb_size * 0.5;
+        let n_min     = entry.aabb_min;
         var oct       = entry.next_oct;
         var descended = false;
 
@@ -881,11 +967,15 @@ fn svo_trace_occlusion(
                 if c_enter < c_exit && c_exit > 0.0 && c_enter <= max_t_raw {
                     stack[top].next_oct = next;
                     if sp < MAX_STACK_DEPTH {
-                        let ctm = (ct0 + ct1) * 0.5;
+                        let ox    = f32(real_ci & 1u);
+                        let oy    = f32((real_ci >> 1u) & 1u);
+                        let oz    = f32((real_ci >> 2u) & 1u);
+                        let c_min = n_min + vec3f(ox, oy, oz) * c_size;
+                        let ctm   = (ct0 + ct1) * 0.5;
                         stack[sp] = StackEntry(
                             svo_child_index(fc, cmask, real_ci),
                             0u,
-                            vec3f(0.0),
+                            c_min,
                             c_size,
                             ct0,
                             ct1,
@@ -1053,7 +1143,7 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
 
         // ---- Shadow ray (Phase 2b) ----
         var shadow = 1.0;
-        if shadow_en {
+        if shadow_en && dot(normal, uniforms.light_dir) > 0.0 {
             // Hit point in SVO space: t_raw = t_hit_svo_normalised * world_size
             let t_raw       = bounce_result.t_hit * svo_tf.world_size;
             let hit_p       = bounce_ro + bounce_rd * t_raw;

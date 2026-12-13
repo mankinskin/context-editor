@@ -100,3 +100,66 @@ fn child_index_all_combinations() {
         "all 8 slots must be covered"
     );
 }
+
+#[test]
+fn enclosed_sdf_voxels_are_not_marked_interior() {
+    let mut world = VoxelWorld::new(5);
+    let box_mat = VoxelMaterial {
+        r: 120,
+        g: 120,
+        b: 120,
+        roughness: 16,
+        metallic: false,
+        sdf_type: 0,
+    };
+    let torus_mat = VoxelMaterial {
+        r: 230,
+        g: 130,
+        b: 40,
+        roughness: 6,
+        metallic: false,
+        sdf_type: 3,
+    };
+
+    // 3x3x3 solid box cluster: center MUST be marked interior.
+    let box_center = IVec3::new(4, 4, 4);
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                world.set_voxel(box_center + IVec3::new(dx, dy, dz), box_mat);
+            }
+        }
+    }
+    let box_idx = world.descend_to(box_center).expect("box center exists");
+    assert!(
+        (world.nodes[box_idx].child_pointer & OctreeNode::INTERIOR_FLAG) != 0,
+        "box voxel sealed by 6 box neighbors must be interior"
+    );
+
+    // Replacing one face neighbor with a torus opens a view to the box center.
+    world.set_voxel(box_center + IVec3::Z, torus_mat);
+    assert!(
+        (world.nodes[box_idx].child_pointer & OctreeNode::INTERIOR_FLAG) == 0,
+        "box voxel adjacent to a sub-voxel SDF must not be interior"
+    );
+
+    // 3x3x3 torus cluster: center MUST NOT be marked interior.
+    let torus_center = IVec3::new(12, 12, 12);
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                world.set_voxel(
+                    torus_center + IVec3::new(dx, dy, dz),
+                    torus_mat,
+                );
+            }
+        }
+    }
+    let torus_idx = world
+        .descend_to(torus_center)
+        .expect("torus center exists");
+    assert!(
+        (world.nodes[torus_idx].child_pointer & OctreeNode::INTERIOR_FLAG) == 0,
+        "enclosed SDF voxel must remain visible (not marked interior)"
+    );
+}

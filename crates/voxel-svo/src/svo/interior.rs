@@ -22,6 +22,32 @@ impl VoxelWorld {
             .unwrap_or(false)
     }
 
+    /// Check whether the voxel at `pos` is a full-cell opaque box (`sdf_type == 0`)
+    /// that completely seals its cell faces for interior occlusion culling.
+    /// Sub-voxel SDFs (spheres, rounded boxes, toruses) leave visible gaps around
+    /// or through their AABBs and therefore must not mark neighbors as interior.
+    fn is_opaque_occluder_at(
+        &self,
+        pos: IVec3,
+    ) -> bool {
+        let max_c = (1i32 << self.max_depth) - 1;
+        if pos.x < 0
+            || pos.y < 0
+            || pos.z < 0
+            || pos.x > max_c
+            || pos.y > max_c
+            || pos.z > max_c
+        {
+            return false;
+        }
+        self.descend_to(pos)
+            .map(|idx| {
+                let cd = self.nodes[idx].color_data;
+                cd != 0 && ((cd >> 30) & 3) == 0
+            })
+            .unwrap_or(false)
+    }
+
     fn all_face_neighbors_occupied(
         &self,
         pos: IVec3,
@@ -34,7 +60,7 @@ impl VoxelWorld {
             IVec3::Z,
             -IVec3::Z,
         ] {
-            if !self.is_occupied_at(pos + dir) {
+            if !self.is_opaque_occluder_at(pos + dir) {
                 return false;
             }
         }
