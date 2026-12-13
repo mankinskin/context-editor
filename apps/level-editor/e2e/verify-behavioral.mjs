@@ -15,16 +15,35 @@
 //   node verify-behavioral.mjs                      # spawns isolated `trunk serve`
 //   node verify-behavioral.mjs --url http://127.0.0.1:8090  # reuses running server
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// On Linux, wrap in `xvfb-run -a` when available so Chromium's WebGPU adapter
+// runs reliably in an isolated virtual X11 display without popping up windows
+// or failing on stale/missing $DISPLAY sockets.
+if (
+  process.platform === 'linux' &&
+  !process.env.E2E_UNDER_XVFB &&
+  !process.env.E2E_HEADLESS &&
+  !process.env.E2E_USE_HOST_DISPLAY
+) {
+  const probe = spawnSync('which', ['xvfb-run'], { stdio: 'ignore' });
+  if (probe.status === 0) {
+    const res = spawnSync('xvfb-run', ['-a', process.execPath, ...process.argv.slice(1)], {
+      stdio: 'inherit',
+      env: { ...process.env, E2E_UNDER_XVFB: '1' },
+    });
+    process.exit(res.status ?? 1);
+  }
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, '..');
 const TRUNK_PORT = 8090;
-const VIEWPORT = { width: 1280, height: 800 };
-const SERVER_READY_TIMEOUT_MS = 60_000;
+const VIEWPORT = { width: 1280, height: 720 };
+const SERVER_READY_TIMEOUT_MS = 120_000;
 
 function parseArgs(argv) {
   let url = null;
@@ -135,15 +154,26 @@ async function runTests(page, errors) {
 
   await test('T1: Bootstrap & zero-error health', async () => {
     const canvas = page.locator('#bevy-canvas');
-    await canvas.waitFor({ state: 'visible', timeout: 25_000 });
-    await page.getByText(/SVO Nodes:\s*[1-9]\d*/).waitFor({ timeout: 25_000 });
-    await waitFrames(page, 20);
+    await canvas.waitFor({ state: 'visible', timeout: 30_000 });
+    await page.getByText(/SVO Nodes:\s*[1-9]\d*/).waitFor({ timeout: 45_000 });
+    await waitFrames(page, 2);
+    // Drop render scale to 0.25x so software WebGPU (SwiftShader) stays fast
+    // across the remaining mechanical behavioral tests (16x fewer pixels).
+    const renderScaleSlider = page
+      .locator('div', { hasText: /^Render Scale/ })
+      .locator('input[type="range"]')
+      .first();
+    if (await renderScaleSlider.isVisible()) {
+      await renderScaleSlider.fill('0.25');
+      await renderScaleSlider.dispatchEvent('input');
+      await waitFrames(page, 2);
+    }
   });
 
   await test('T2: World preset cycling (Calibration Grid, Physics Drop, Terrain, Default Scene)', async () => {
     for (const preset of ['Calibration Grid', 'Physics Drop', 'Terrain', 'Default Scene']) {
       await page.getByRole('button', { name: preset, exact: true }).click();
-      await waitFrames(page, 18);
+      await waitFrames(page, 4);
       const nodesText = await page.getByText(/SVO Nodes:\s*\d+/).textContent();
       assert(nodesText && /SVO Nodes:\s*[1-9]\d*/.test(nodesText), `expected non-zero SVO nodes after ${preset}, got: ${nodesText}`);
     }
@@ -158,13 +188,13 @@ async function runTests(page, errors) {
 
     // Orthographic mode
     await page.getByRole('button', { name: 'Ortho', exact: true }).click();
-    await waitFrames(page, 10);
+    await waitFrames(page, 4);
     const orthoBefore = await readLabeledValue(page, 'Ortho Scale');
     assert(orthoBefore !== null && orthoBefore > 0, `expected Ortho Scale, got ${orthoBefore}`);
 
     await page.mouse.move(cx, cy);
     await page.mouse.wheel(0, -100);
-    await waitFrames(page, 10);
+    await waitFrames(page, 4);
     const orthoZoomedIn = await readLabeledValue(page, 'Ortho Scale');
     assert(
       orthoZoomedIn < orthoBefore && orthoZoomedIn > orthoBefore * 0.85,
@@ -172,7 +202,7 @@ async function runTests(page, errors) {
     );
 
     await page.mouse.wheel(0, 100);
-    await waitFrames(page, 10);
+    await waitFrames(page, 4);
     const orthoRoundTrip = await readLabeledValue(page, 'Ortho Scale');
     assert(
       Math.abs(orthoRoundTrip - orthoBefore) <= 0.15,
@@ -181,13 +211,13 @@ async function runTests(page, errors) {
 
     // Orbit mode
     await page.getByRole('button', { name: 'Orbit', exact: true }).click();
-    await waitFrames(page, 10);
+    await waitFrames(page, 4);
     const orbitBefore = await readLabeledValue(page, 'Orbit Distance');
     assert(orbitBefore !== null && orbitBefore > 0, `expected Orbit Distance, got ${orbitBefore}`);
 
     await page.mouse.move(cx, cy);
     await page.mouse.wheel(0, -100);
-    await waitFrames(page, 10);
+    await waitFrames(page, 4);
     const orbitZoomedIn = await readLabeledValue(page, 'Orbit Distance');
     assert(
       orbitZoomedIn < orbitBefore && orbitZoomedIn > orbitBefore * 0.85,
@@ -195,7 +225,7 @@ async function runTests(page, errors) {
     );
 
     await page.mouse.wheel(0, 100);
-    await waitFrames(page, 10);
+    await waitFrames(page, 4);
     const orbitRoundTrip = await readLabeledValue(page, 'Orbit Distance');
     assert(
       Math.abs(orbitRoundTrip - orbitBefore) <= 0.2,
@@ -205,21 +235,21 @@ async function runTests(page, errors) {
 
   await test('T4: Orbit WASD + QE moves orbit_target horizontally and vertically', async () => {
     await page.getByRole('button', { name: 'Orbit', exact: true }).click();
-    await waitFrames(page, 8);
+    await waitFrames(page, 3);
     const canvas = page.locator('#bevy-canvas');
     const box = await canvas.boundingBox();
     await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
-    await waitFrames(page, 5);
+    await waitFrames(page, 2);
 
     const before = await readOrbitTarget(page);
     assert(before !== null, 'Orbit Target readable before movement');
 
     await page.keyboard.down('KeyW');
     await page.keyboard.down('KeyE');
-    await page.waitForTimeout(350);
+    await waitFrames(page, 6);
     await page.keyboard.up('KeyW');
     await page.keyboard.up('KeyE');
-    await waitFrames(page, 10);
+    await waitFrames(page, 3);
 
     const after = await readOrbitTarget(page);
     assert(after !== null, 'Orbit Target readable after movement');
@@ -265,7 +295,7 @@ async function runTests(page, errors) {
 
       await page.mouse.move(tbox.x + tbox.width * 0.5, tbox.y + tbox.height * 0.5, { steps: 6 });
       await page.mouse.up({ button: 'right' });
-      await page.waitForTimeout(40);
+      await waitFrames(page, 2);
 
       const state = await page.evaluate((sel) => {
         window.removeEventListener('contextmenu', window.__e2eCtxHandler, false);
@@ -339,9 +369,9 @@ async function main() {
   let trunkProc = null;
 
   if (!url) {
-    trunkProc = spawn('trunk', ['serve', '--port', String(TRUNK_PORT)], {
+    trunkProc = spawn('trunk', ['serve', '--port', String(TRUNK_PORT), '--no-autoreload'], {
       cwd: APP_DIR,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: 'ignore',
     });
     await waitForServer(targetUrl, SERVER_READY_TIMEOUT_MS);
   }
@@ -349,7 +379,12 @@ async function main() {
   let browser;
   try {
     const { chromium } = await import('@playwright/test');
-    browser = await chromium.launch({ headless: true });
+    const useHeadless = process.env.E2E_HEADLESS === '1' || (process.platform === 'linux' && !process.env.DISPLAY);
+    browser = await chromium.launch({
+      headless: useHeadless,
+      channel: 'chromium',
+      args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist'],
+    });
     const page = await browser.newPage({ viewport: VIEWPORT });
 
     const errors = [];
