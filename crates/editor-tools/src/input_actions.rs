@@ -531,6 +531,18 @@ pub const LAYER_EDIT_ORBIT: KeymapLayer<LevelEditorAction> = KeymapLayer {
             KeyChord::key(Key::Escape),
             LevelEditorAction::Editor(EditorToolAction::SelectionClear),
         ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyG),
+            LevelEditorAction::Editor(EditorToolAction::GizmoTranslate),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyR),
+            LevelEditorAction::Editor(EditorToolAction::GizmoRotate),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyT),
+            LevelEditorAction::Editor(EditorToolAction::GizmoScale),
+        ),
     ],
 };
 

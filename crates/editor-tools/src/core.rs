@@ -389,14 +389,37 @@ fn apply_tool(
 }
 
 /// Undo (`Ctrl+Z`) and Redo (`Ctrl+Y`) via [`GlobalAction`].
+///
+/// Undoes entity transform strokes first when an entity is selected (or when
+/// the voxel undo stack is empty), otherwise undoes voxel strokes.
 fn undo_redo_shortcuts(
     global_actions: Res<ActionState<GlobalAction>>,
+    selected: Option<Res<kernel_introspect::SelectedEntities>>,
     mut svo: ResMut<VoxelWorld>,
     mut undo: ResMut<VoxelUndoStack>,
+    mut transform_undo: Option<ResMut<crate::gizmo::TransformUndoStack>>,
+    mut transforms: Query<&mut Transform>,
 ) {
+    let prefer_transform =
+        selected.is_some_and(|s| s.primary().is_some());
+
     if global_actions.just_pressed(GlobalAction::Undo) {
+        if let Some(ref mut t_undo) = transform_undo {
+            if (prefer_transform || undo.undo_len() == 0)
+                && t_undo.undo_query(&mut transforms)
+            {
+                return;
+            }
+        }
         undo.undo(&mut svo);
     } else if global_actions.just_pressed(GlobalAction::Redo) {
+        if let Some(ref mut t_undo) = transform_undo {
+            if (prefer_transform || undo.redo_len() == 0)
+                && t_undo.redo_query(&mut transforms)
+            {
+                return;
+            }
+        }
         undo.redo(&mut svo);
     }
 }

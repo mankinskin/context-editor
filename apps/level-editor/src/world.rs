@@ -24,8 +24,11 @@ use editor_tools::{
     world_preset_names,
     EditorToolAction,
     EditorToolsPlugin,
+    GizmoMode,
+    GizmoSettings,
     LevelEditorAction,
     MirrorAxis,
+    TransformUndoStack,
     VoxelClipboard,
     VoxelUndoStack,
     LEVEL_EDITOR_CAPTURE_CHAIN,
@@ -97,16 +100,25 @@ use voxel_svo::{
 const LEVEL_EDITOR_EDIT_SCENE: UiSceneSpec = UiSceneSpec {
     scene_id: "level_editor_edit",
     slots: &[
-        // Promoted top-toolbar controls (Mode toggle + Active Tool):
+        // Promoted top-toolbar controls (Mode toggle + Active Tool + Gizmo Mode):
         UiSlotSpec::fields(
             "toolbar",
-            &[EditorState::FIELD_ENABLED, EditorState::FIELD_ACTIVE_TOOL],
+            &[
+                EditorState::FIELD_ENABLED,
+                EditorState::FIELD_ACTIVE_TOOL,
+                GizmoSettings::FIELD_MODE,
+            ],
         ),
         // Right-hand Inspector owns all remaining EditorState fields + all global parameter structs:
         UiSlotSpec::section_except(
             "right_inspector",
             EditorState::SCHEMA,
             &[EditorState::FIELD_ENABLED, EditorState::FIELD_ACTIVE_TOOL],
+        ),
+        UiSlotSpec::section_except(
+            "right_inspector",
+            GizmoSettings::SCHEMA,
+            &[GizmoSettings::FIELD_MODE],
         ),
         UiSlotSpec::section("right_inspector", VoxelRenderSettings::SCHEMA),
         UiSlotSpec::section("right_inspector", CameraRigSettings::SCHEMA),
@@ -155,6 +167,7 @@ struct TelemetrySnapshot {
 struct LevelEditorSnapshot {
     editor_enabled: bool,
     active_tool: EditorTool,
+    gizmo_mode: GizmoMode,
     camera_mode: CameraModeKind,
     undo_len: usize,
     redo_len: usize,
@@ -174,6 +187,7 @@ impl Default for LevelEditorSnapshot {
         Self {
             editor_enabled: true,
             active_tool: EditorTool::Paint,
+            gizmo_mode: GizmoMode::Translate,
             camera_mode: CameraModeKind::FreeFly,
             undo_len: 0,
             redo_len: 0,
@@ -195,6 +209,7 @@ impl Default for LevelEditorSnapshot {
 enum LevelEditorCommand {
     ToggleEditMode,
     SetTool(EditorTool),
+    SetGizmoMode(GizmoMode),
     Undo,
     Redo,
     SaveSvo,
@@ -311,6 +326,7 @@ fn register_foreign_component_inspectors(
             let Some(tf) = world.get::<Transform>(entity) else {
                 return Vec::new();
             };
+            let (rx, ry, rz) = tf.rotation.to_euler(EulerRot::XYZ);
             vec![
                 InspectorField {
                     id: "translation".into(),
@@ -322,6 +338,18 @@ fn register_foreign_component_inspectors(
                         tf.translation.x,
                         tf.translation.y,
                         tf.translation.z,
+                    ]),
+                },
+                InspectorField {
+                    id: "rotation_deg".into(),
+                    label: "Rotation (deg)".into(),
+                    tooltip: "Local XYZ Euler rotation in degrees of the selected entity."
+                        .into(),
+                    kind: InspectorFieldKind::Vec3 { step: 5.0 },
+                    value: InspectorValue::Vec3([
+                        (rx.to_degrees() * 10.0).round() / 10.0,
+                        (ry.to_degrees() * 10.0).round() / 10.0,
+                        (rz.to_degrees() * 10.0).round() / 10.0,
                     ]),
                 },
                 InspectorField {
@@ -349,6 +377,15 @@ fn register_foreign_component_inspectors(
             match (field_id, value) {
                 ("translation", InspectorValue::Vec3([x, y, z])) => {
                     tf.translation = Vec3::new(*x, *y, *z);
+                    true
+                },
+                ("rotation_deg", InspectorValue::Vec3([x, y, z])) => {
+                    tf.rotation = Quat::from_euler(
+                        EulerRot::XYZ,
+                        x.to_radians(),
+                        y.to_radians(),
+                        z.to_radians(),
+                    );
                     true
                 },
                 ("scale", InspectorValue::Vec3([x, y, z])) => {
@@ -507,40 +544,98 @@ fn process_editor_hud_commands(world: &mut World) {
                     format!("Tool: {label}"),
                 );
             },
-            LevelEditorCommand::Undo => {
-                let undone = world.resource_scope(
-                    |world, mut undo: Mut<VoxelUndoStack>| {
-                        let mut voxel_world =
-                            world.resource_mut::<VoxelWorld>();
-                        undo.undo(&mut voxel_world)
-                    },
+            LevelEditorCommand::SetGizmoMode(mode) => {
+                world.resource_mut::<GizmoSettings>().mode = mode;
+                let msg = format!("Gizmo: {}", mode.label());
+                world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "gizmo",
+                    msg,
                 );
-                if undone {
+            },
+            LevelEditorCommand::Undo => {
+                let prefer_transform = world
+                    .resource::<SelectedEntities>()
+                    .primary()
+                    .is_some()
+                    || world.resource::<VoxelUndoStack>().undo_len() == 0;
+                let t_undone = if prefer_transform {
+                    world.resource_scope(
+                        |world, mut t_undo: Mut<TransformUndoStack>| {
+                            t_undo.undo_world(world)
+                        },
+                    )
+                } else {
+                    false
+                };
+                if t_undone {
                     world.resource_mut::<SavedSvoSlot>().status =
-                        "Undid last stroke".to_string();
+                        "Undid transform".to_string();
                     world.resource::<LogRingBuffer>().push(
                         CapturedLogLevel::Info,
                         "undo",
-                        "Undid last stroke",
+                        "Undid transform",
                     );
+                } else {
+                    let undone = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut voxel_world =
+                                world.resource_mut::<VoxelWorld>();
+                            undo.undo(&mut voxel_world)
+                        },
+                    );
+                    if undone {
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            "Undid last stroke".to_string();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "undo",
+                            "Undid last stroke",
+                        );
+                    }
                 }
             },
             LevelEditorCommand::Redo => {
-                let redone = world.resource_scope(
-                    |world, mut undo: Mut<VoxelUndoStack>| {
-                        let mut voxel_world =
-                            world.resource_mut::<VoxelWorld>();
-                        undo.redo(&mut voxel_world)
-                    },
-                );
-                if redone {
+                let prefer_transform = world
+                    .resource::<SelectedEntities>()
+                    .primary()
+                    .is_some()
+                    || world.resource::<VoxelUndoStack>().redo_len() == 0;
+                let t_redone = if prefer_transform {
+                    world.resource_scope(
+                        |world, mut t_undo: Mut<TransformUndoStack>| {
+                            t_undo.redo_world(world)
+                        },
+                    )
+                } else {
+                    false
+                };
+                if t_redone {
                     world.resource_mut::<SavedSvoSlot>().status =
-                        "Redid stroke".to_string();
+                        "Redid transform".to_string();
                     world.resource::<LogRingBuffer>().push(
                         CapturedLogLevel::Info,
                         "undo",
-                        "Redid stroke",
+                        "Redid transform",
                     );
+                } else {
+                    let redone = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut voxel_world =
+                                world.resource_mut::<VoxelWorld>();
+                            undo.redo(&mut voxel_world)
+                        },
+                    );
+                    if redone {
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            "Redid stroke".to_string();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "undo",
+                            "Redid stroke",
+                        );
+                    }
                 }
             },
             LevelEditorCommand::SaveSvo => {
@@ -951,8 +1046,10 @@ fn sync_editor_hud_state(world: &mut World) {
     scene_entities.sort_by(|a, b| a.name.cmp(&b.name));
 
     let editor = world.resource::<EditorState>();
+    let gizmo = world.resource::<GizmoSettings>();
     let rig = world.resource::<CameraRigSettings>();
     let undo = world.resource::<VoxelUndoStack>();
+    let t_undo = world.resource::<TransformUndoStack>();
     let slot = world.resource::<SavedSvoSlot>();
     let selected = world.resource::<SelectedEntities>();
     let registry = world.resource::<InspectableRegistry>();
@@ -1011,9 +1108,10 @@ fn sync_editor_hud_state(world: &mut World) {
     let next = LevelEditorSnapshot {
         editor_enabled: editor.enabled,
         active_tool: editor.active_tool,
+        gizmo_mode: gizmo.mode,
         camera_mode: rig.mode,
-        undo_len: undo.undo_len(),
-        redo_len: undo.redo_len(),
+        undo_len: undo.undo_len() + t_undo.undo_len(),
+        redo_len: undo.redo_len() + t_undo.redo_len(),
         show_test_gizmo: slot.show_test_gizmo,
         palette_open: slot.palette_open,
         status: if slot.status.is_empty() {
@@ -1079,6 +1177,21 @@ fn palette_actions(
             "tool-carve",
             "Editor",
             LevelEditorAction::Editor(EditorToolAction::ToolCarve),
+        ),
+        from_action(
+            "gizmo-translate",
+            "Gizmo",
+            LevelEditorAction::Editor(EditorToolAction::GizmoTranslate),
+        ),
+        from_action(
+            "gizmo-rotate",
+            "Gizmo",
+            LevelEditorAction::Editor(EditorToolAction::GizmoRotate),
+        ),
+        from_action(
+            "gizmo-scale",
+            "Gizmo",
+            LevelEditorAction::Editor(EditorToolAction::GizmoScale),
         ),
         from_action(
             "selection-copy",
@@ -1218,6 +1331,15 @@ fn dispatch_palette_action(
         "tool-carve" => {
             sender.send(LevelEditorCommand::SetTool(EditorTool::Carve))
         },
+        "gizmo-translate" => {
+            sender.send(LevelEditorCommand::SetGizmoMode(GizmoMode::Translate))
+        },
+        "gizmo-rotate" => {
+            sender.send(LevelEditorCommand::SetGizmoMode(GizmoMode::Rotate))
+        },
+        "gizmo-scale" => {
+            sender.send(LevelEditorCommand::SetGizmoMode(GizmoMode::Scale))
+        },
         "selection-copy" => sender.send(LevelEditorCommand::SelectionCopy),
         "selection-cut" => sender.send(LevelEditorCommand::SelectionCut),
         "selection-paste" => sender.send(LevelEditorCommand::SelectionPaste),
@@ -1301,6 +1423,12 @@ fn sandbox_root_ui() -> Element {
         LevelEditorAction::Editor(EditorToolAction::ToolBoxSelect);
     let paint_action = LevelEditorAction::Editor(EditorToolAction::ToolPaint);
     let carve_action = LevelEditorAction::Editor(EditorToolAction::ToolCarve);
+    let gizmo_t_action =
+        LevelEditorAction::Editor(EditorToolAction::GizmoTranslate);
+    let gizmo_r_action =
+        LevelEditorAction::Editor(EditorToolAction::GizmoRotate);
+    let gizmo_s_action =
+        LevelEditorAction::Editor(EditorToolAction::GizmoScale);
     let copy_action =
         LevelEditorAction::Editor(EditorToolAction::SelectionCopy);
     let cut_action = LevelEditorAction::Editor(EditorToolAction::SelectionCut);
@@ -1461,12 +1589,30 @@ fn sandbox_root_ui() -> Element {
                 }
                 div { class: "flex items-center gap-1.5 text-xs",
                     ActionButton {
-                        id: Some("btn-toggle-gizmo".to_string()),
-                        label: "Gizmo",
-                        description: "Toggle depth-tested AABB and X-ray 3-axis reference gizmo",
-                        active: s.show_test_gizmo,
-                        onclick: move |_| send(LevelEditorCommand::ToggleTestGizmo),
+                        id: Some("btn-gizmo-translate".to_string()),
+                        label: "Move",
+                        description: gizmo_t_action.meta().description,
+                        shortcut: profile.shortcut_label(gizmo_t_action),
+                        active: s.gizmo_mode == GizmoMode::Translate,
+                        onclick: move |_| send(LevelEditorCommand::SetGizmoMode(GizmoMode::Translate)),
                     }
+                    ActionButton {
+                        id: Some("btn-gizmo-rotate".to_string()),
+                        label: "Rot",
+                        description: gizmo_r_action.meta().description,
+                        shortcut: profile.shortcut_label(gizmo_r_action),
+                        active: s.gizmo_mode == GizmoMode::Rotate,
+                        onclick: move |_| send(LevelEditorCommand::SetGizmoMode(GizmoMode::Rotate)),
+                    }
+                    ActionButton {
+                        id: Some("btn-gizmo-scale".to_string()),
+                        label: "Scale",
+                        description: gizmo_s_action.meta().description,
+                        shortcut: profile.shortcut_label(gizmo_s_action),
+                        active: s.gizmo_mode == GizmoMode::Scale,
+                        onclick: move |_| send(LevelEditorCommand::SetGizmoMode(GizmoMode::Scale)),
+                    }
+                    span { class: "text-white/20 px-0.5", "|" }
                     ActionButton {
                         label: "Save .svo",
                         description: "Serialize live SVO voxel world to binary .svo snapshot",
@@ -1735,6 +1881,7 @@ pub fn run() {
         app.register_inspectable_resource::<CameraRigSettings>()
             .register_inspectable_resource::<VoxelRenderSettings>()
             .register_inspectable_resource::<EditorState>()
+            .register_inspectable_resource::<GizmoSettings>()
             .register_inspectable_resource::<FrameMetrics>();
         app.add_systems(Startup, register_foreign_component_inspectors);
         app.add_systems(

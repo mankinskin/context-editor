@@ -6,6 +6,7 @@ pub mod camera_rig;
 pub mod character;
 pub mod core;
 pub mod debug_overlay;
+pub mod gizmo;
 pub mod input_actions;
 pub mod presets;
 pub mod sdf_cutting;
@@ -37,6 +38,14 @@ pub use input_actions::{
     PROFILE_EDIT_ORTHO,
     PROFILE_MODAL_UI,
     PROFILE_PLAY_FPS,
+};
+pub use gizmo::{
+    GizmoAxis,
+    GizmoDragState,
+    GizmoMode,
+    GizmoSettings,
+    TransformGizmoPlugin,
+    TransformUndoStack,
 };
 pub use selection::{
     cut_voxel_region,
@@ -163,6 +172,7 @@ impl Plugin for EditorToolsPlugin {
             camera_rig::CameraRigPlugin,
             core::EditorPlugin,
             selection::SelectionPlugin,
+            gizmo::TransformGizmoPlugin,
             advanced_tools::AdvancedToolsPlugin,
             sdf_cutting::SdfCuttingPlugin,
             ux::EditorUxPlugin,
