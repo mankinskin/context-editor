@@ -1,0 +1,164 @@
+{
+  "mcpServers": {
+    "context-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "context-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    },
+    "ticket-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "ticket-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    },
+    "spec-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "spec-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    },
+    "test-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "test-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    },
+    "feedback-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "feedback-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    },
+    "session-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "session-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    },
+    "peek-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "peek-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    },
+    "audit-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "audit-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    },
+    "compact-terminal-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "compact-terminal-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    },
+    "fs-mcp": {
+      "type": "stdio",
+      "command": "mcp-toolmon",
+      "args": [
+        "--",
+        "fs-mcp"
+      ],
+      "env": {
+        "COST_GATE_TABLE": "",
+        "COST_GATE_TOOL_METRICS": ".workflow-tools/session/tool-metrics-rollup.json",
+        "COST_GATE_GRANTS_DIR": ".workflow-tools/session/grants"
+      },
+      "tools": [
+        "*"
+      ]
+    }
+  }
+}

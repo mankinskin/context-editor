@@ -3,3 +3,7 @@ dist/
 .DS_Store
 .idea/
 **/.workflow-tools/ticket/tickets/**/.ticket-lock
+.workflow-tools/session/local/
+.workflow-tools/session/**/*.lock
+.workflow-tools/session/sessions/**/session-capture-stop.log
+/.workflow-tools/session/sessions/**/events.json
