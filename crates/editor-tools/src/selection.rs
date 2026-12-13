@@ -18,7 +18,10 @@ use kernel_introspect::{
     SelectedEntities,
 };
 use voxel_svo::svo::{
+    raycast_volume_instance,
     VoxelMaterial,
+    VoxelVolumeAsset,
+    VoxelVolumeInstance,
     VoxelWorld,
 };
 
@@ -86,6 +89,16 @@ pub struct PickCandidate {
     pub max: Vec3,
 }
 
+/// Candidate dynamic [`VoxelVolumeInstance`] for exact local-SVO picking in
+/// [`resolve_pick_with_instances`].
+#[derive(Clone, Copy, Debug)]
+pub struct InstancePickCandidate<'a> {
+    pub entity: Entity,
+    pub asset: &'a VoxelVolumeAsset,
+    pub global_tf: GlobalTransform,
+    pub voxel_scale: f32,
+}
+
 /// Outcome of unified 3D entity-vs-voxel raycast picking.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PickResult {
@@ -140,14 +153,17 @@ pub fn ray_aabb_intersect(
     (t_min <= t_max && t_max >= 0.0 && t_min <= max_dist).then_some(t_min)
 }
 
-/// Resolve the nearest hit between pickable scene entities and an SVO voxel hit.
+/// Resolve the nearest hit between pickable scene entities, dynamic
+/// [`VoxelVolumeInstance`] entities (exact local-SVO raycast after fast
+/// world-AABB reject), and a static SVO voxel hit.
 ///
 /// Entities win ties (`t_entity <= t_voxel`) so point/directional lights and
 /// props embedded near voxel surfaces remain easy to select.
-pub fn resolve_pick(
+pub fn resolve_pick_with_instances(
     ray: Ray3d,
     max_dist: f32,
     entities: &[PickCandidate],
+    instances: &[InstancePickCandidate<'_>],
     voxel_hit: Option<(IVec3, Vec3, f32)>,
 ) -> PickResult {
     let dir = *ray.direction;
@@ -158,6 +174,30 @@ pub fn resolve_pick(
         {
             if best_entity.is_none_or(|(_, best_t)| t < best_t) {
                 best_entity = Some((cand.entity, t));
+            }
+        }
+    }
+
+    for inst in instances {
+        let (wmin, wmax) = inst.asset.world_aabb(&inst.global_tf, inst.voxel_scale);
+        let Some(t_aabb) =
+            ray_aabb_intersect(ray.origin, dir, wmin, wmax, max_dist)
+        else {
+            continue;
+        };
+        if best_entity.is_some_and(|(_, best_t)| t_aabb > best_t) {
+            continue;
+        }
+        if let Some(hit) = raycast_volume_instance(
+            inst.asset,
+            &inst.global_tf,
+            inst.voxel_scale,
+            ray.origin,
+            dir,
+            max_dist,
+        ) {
+            if best_entity.is_none_or(|(_, best_t)| hit.t_world < best_t) {
+                best_entity = Some((inst.entity, hit.t_world));
             }
         }
     }
@@ -174,6 +214,16 @@ pub fn resolve_pick(
         },
         _ => PickResult::None,
     }
+}
+
+/// Resolve the nearest hit between pickable scene entities and an SVO voxel hit.
+pub fn resolve_pick(
+    ray: Ray3d,
+    max_dist: f32,
+    entities: &[PickCandidate],
+    voxel_hit: Option<(IVec3, Vec3, f32)>,
+) -> PickResult {
+    resolve_pick_with_instances(ray, max_dist, entities, &[], voxel_hit)
 }
 
 // ---------------------------------------------------------------------------
@@ -668,8 +718,18 @@ fn selection_pick_system(
     window_q: Query<&Window, With<PrimaryWindow>>,
     pickable_q: Query<
         (Entity, &Transform, Option<&PickBounds>),
-        (With<Name>, Without<Camera3d>, Without<NonPickable>),
+        (
+            With<Name>,
+            Without<Camera3d>,
+            Without<NonPickable>,
+            Without<VoxelVolumeInstance>,
+        ),
     >,
+    volume_q: Query<
+        (Entity, &GlobalTransform, &VoxelVolumeInstance),
+        Without<NonPickable>,
+    >,
+    volume_assets: Option<Res<Assets<VoxelVolumeAsset>>>,
     mut selected: ResMut<SelectedEntities>,
     mut box_state: ResMut<BoxSelectState>,
 ) {
@@ -729,12 +789,36 @@ fn selection_pick_system(
                 })
                 .collect();
 
+            let instance_candidates: Vec<InstancePickCandidate<'_>> =
+                if let Some(ref assets) = volume_assets {
+                    volume_q
+                        .iter()
+                        .filter_map(|(entity, gtf, inst)| {
+                            let asset = assets.get(&inst.asset)?;
+                            Some(InstancePickCandidate {
+                                entity,
+                                asset,
+                                global_tf: *gtf,
+                                voxel_scale: inst.voxel_scale,
+                            })
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
             let v_hit = voxel_hit.hit.as_ref().map(|h| {
                 let t = (h.position - ray.origin).dot(*ray.direction).max(0.0);
                 (h.cell, h.normal, t)
             });
 
-            match resolve_pick(ray, max_dist, &candidates, v_hit) {
+            match resolve_pick_with_instances(
+                ray,
+                max_dist,
+                &candidates,
+                &instance_candidates,
+                v_hit,
+            ) {
                 PickResult::Entity { entity, .. } => {
                     if shift_held {
                         selected.toggle_entity(entity);
@@ -891,13 +975,20 @@ fn selection_group_shortcuts(
     }
 }
 
-/// Render 3D outlines for selected entities, the active voxel selection region,
-/// and the hovered voxel cell via [`DiagramDrawBuffer`].
+/// Render 3D outlines for selected entities (including OBB wireframes and
+/// socket markers for [`VoxelVolumeInstance`]s), the active voxel selection
+/// region, and the hovered voxel cell via [`DiagramDrawBuffer`].
 fn draw_selection_overlays(
     state: Res<EditorState>,
     selected: Res<SelectedEntities>,
     voxel_hit: Res<VoxelHit>,
-    transforms_q: Query<(&Transform, Option<&PickBounds>)>,
+    transforms_q: Query<(
+        &Transform,
+        Option<&GlobalTransform>,
+        Option<&PickBounds>,
+        Option<&VoxelVolumeInstance>,
+    )>,
+    volume_assets: Option<Res<Assets<VoxelVolumeAsset>>>,
     diagram: Option<ResMut<DiagramDrawBuffer>>,
 ) {
     let Some(mut diagram) = diagram else {
@@ -907,19 +998,48 @@ fn draw_selection_overlays(
         return;
     }
 
-    // Selected entity AABBs (X-ray so lights/props are visible through terrain).
+    // Selected entity AABBs / OBBs (X-ray so lights/props are visible through terrain).
     for (idx, &entity) in selected.entities.iter().enumerate() {
-        let Ok((tf, bounds)) = transforms_q.get(entity) else {
+        let Ok((tf, gtf_opt, bounds, vol_opt)) = transforms_q.get(entity)
+        else {
             continue;
         };
-        let half = bounds
-            .map_or(DEFAULT_PICK_HALF_EXTENTS, |b| b.half_extents)
-            * tf.scale.abs().max(Vec3::splat(0.1));
         let color = if idx == 0 {
             LinearRgba::new(1.0, 0.82, 0.2, 0.95)
         } else {
             LinearRgba::new(0.25, 0.85, 1.0, 0.9)
         };
+        if let (Some(vol), Some(assets)) = (vol_opt, volume_assets.as_deref()) {
+            if let Some(asset) = assets.get(&vol.asset) {
+                let m = gtf_opt
+                    .map(|g| g.to_matrix())
+                    .unwrap_or_else(|| tf.to_matrix());
+                let (lmin, lmax) = asset.entity_local_aabb(vol.voxel_scale);
+                draw_obb(&mut diagram, m, lmin, lmax, color, true);
+                // Render BlueprintSocket markers on selected dynamic volumes.
+                let sock_col = LinearRgba::new(0.2, 0.95, 1.0, 0.95);
+                for sock in &asset.sockets {
+                    let local_p = (Vec3::from_array(sock.local_pos)
+                        - asset.origin_anchor)
+                        * vol.voxel_scale;
+                    let wp = m.transform_point3(local_p);
+                    let r = (0.35 * vol.voxel_scale).max(0.15);
+                    diagram.line(wp - Vec3::X * r, wp + Vec3::X * r, sock_col, true);
+                    diagram.line(wp - Vec3::Y * r, wp + Vec3::Y * r, sock_col, true);
+                    diagram.line(wp - Vec3::Z * r, wp + Vec3::Z * r, sock_col, true);
+                    let fwd = m
+                        .transform_vector3(Vec3::from_array(sock.local_forward))
+                        .normalize_or_zero();
+                    if fwd.length_squared() > 0.1 {
+                        diagram.line(wp, wp + fwd * (r * 2.5), color, true);
+                    }
+                }
+                continue;
+            }
+        }
+        let half = bounds
+            .map_or(DEFAULT_PICK_HALF_EXTENTS, |b| b.half_extents)
+            * tf.scale.abs().max(Vec3::splat(0.1));
         diagram.aabb(tf.translation - half, tf.translation + half, color, true);
     }
 
@@ -949,6 +1069,225 @@ fn draw_selection_overlays(
         };
         diagram.aabb(lo, hi, color, false);
     }
+}
+
+fn draw_obb(
+    diagram: &mut DiagramDrawBuffer,
+    world_from_local: Mat4,
+    lmin: Vec3,
+    lmax: Vec3,
+    color: LinearRgba,
+    xray: bool,
+) {
+    let corners = [
+        world_from_local.transform_point3(Vec3::new(lmin.x, lmin.y, lmin.z)),
+        world_from_local.transform_point3(Vec3::new(lmax.x, lmin.y, lmin.z)),
+        world_from_local.transform_point3(Vec3::new(lmax.x, lmax.y, lmin.z)),
+        world_from_local.transform_point3(Vec3::new(lmin.x, lmax.y, lmin.z)),
+        world_from_local.transform_point3(Vec3::new(lmin.x, lmin.y, lmax.z)),
+        world_from_local.transform_point3(Vec3::new(lmax.x, lmin.y, lmax.z)),
+        world_from_local.transform_point3(Vec3::new(lmax.x, lmax.y, lmax.z)),
+        world_from_local.transform_point3(Vec3::new(lmin.x, lmax.y, lmax.z)),
+    ];
+    const EDGES: [(usize, usize); 12] = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    for (a, b) in EDGES {
+        diagram.line(corners[a], corners[b], color, xray);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Atomic Undoable Detach & Bake (Task 2.7b.4)
+// ---------------------------------------------------------------------------
+
+/// Extract all occupied voxels in `[min, max]` from static [`VoxelWorld`] into
+/// a new dynamic [`VoxelVolumeInstance`] entity at the exact matching world
+/// `Transform`, clearing the static cells and recording an atomic undo entry.
+pub fn detach_voxel_region_to_entity(
+    world: &mut World,
+    min: IVec3,
+    max: IVec3,
+) -> Option<(Entity, usize)> {
+    let lo = min.min(max);
+    let hi = min.max(max);
+    let volume = region_volume(lo, hi);
+    if volume == 0 || volume > MAX_GROUP_OP_VOXELS {
+        return None;
+    }
+
+    let asset = {
+        let vw = world.resource::<VoxelWorld>();
+        VoxelVolumeAsset::from_world_region(vw, lo, hi)?
+    };
+    let origin_anchor = asset.origin_anchor;
+
+    let mut world_edits = Vec::new();
+    {
+        let mut vw = world.resource_mut::<VoxelWorld>();
+        for x in lo.x..=hi.x {
+            for y in lo.y..=hi.y {
+                for z in lo.z..=hi.z {
+                    let pos = IVec3::new(x, y, z);
+                    if let Some(mat) = vw.get_voxel(pos) {
+                        vw.remove_voxel(pos);
+                        world_edits.push(crate::undo::VoxelEdit {
+                            pos,
+                            before: Some(mat),
+                            after: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if world_edits.is_empty() {
+        return None;
+    }
+
+    let count = world_edits.len();
+    let handle = world
+        .resource_mut::<Assets<VoxelVolumeAsset>>()
+        .add(asset);
+    let transform = Transform::from_translation(lo.as_vec3() + origin_anchor);
+    let instance = VoxelVolumeInstance::new(handle);
+    let name = "Detached Voxel Entity".to_string();
+
+    let entity = world
+        .spawn((Name::new(name.clone()), transform, instance.clone()))
+        .id();
+
+    if let Some(mut sel) = world.get_resource_mut::<SelectedEntities>() {
+        sel.clear_voxel_region();
+        sel.select_single(entity);
+    }
+
+    world
+        .resource_mut::<VoxelUndoStack>()
+        .push_detach_to_entity(
+            crate::undo::DetachedEntitySnapshot {
+                entity: Some(entity),
+                name,
+                transform,
+                instance,
+            },
+            world_edits,
+        );
+
+    Some((entity, count))
+}
+
+/// Bake a dynamic [`VoxelVolumeInstance`] entity back into static [`VoxelWorld`]
+/// using inverse-mapping (iterating integer world cells inside the entity's
+/// world AABB and sampling the local `CompressedSvo` so rotated/scaled entities
+/// bake with zero holes), despawning the entity and recording an atomic undo.
+pub fn bake_entity_to_world(
+    world: &mut World,
+    entity: Entity,
+) -> Option<usize> {
+    let (name, transform, gtf, instance) = {
+        let name = world
+            .get::<Name>(entity)
+            .map(|n| n.as_str().to_string())
+            .unwrap_or_else(|| "Voxel Entity".to_string());
+        let transform = *world.get::<Transform>(entity)?;
+        let gtf = world
+            .get::<GlobalTransform>(entity)
+            .copied()
+            .unwrap_or_else(|| GlobalTransform::from(transform));
+        let instance = world.get::<VoxelVolumeInstance>(entity)?.clone();
+        (name, transform, gtf, instance)
+    };
+
+    let (wmin, wmax, w2l, side, sampled_cells) = {
+        let assets = world.get_resource::<Assets<VoxelVolumeAsset>>()?;
+        let asset = assets.get(&instance.asset)?;
+        let (wmin, wmax) = asset.world_aabb(&gtf, instance.voxel_scale);
+        let w2l = asset.world_to_local_svo_matrix(&gtf, instance.voxel_scale);
+        let side = asset.svo_side();
+
+        let vw_max = (1i32 << world.resource::<VoxelWorld>().max_depth) - 1;
+        let lo = wmin.floor().as_ivec3().clamp(IVec3::ZERO, IVec3::splat(vw_max));
+        let hi = wmax.ceil().as_ivec3().clamp(IVec3::ZERO, IVec3::splat(vw_max));
+
+        let mut sampled = Vec::new();
+        for z in lo.z..=hi.z {
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    let center = Vec3::new(
+                        x as f32 + 0.5,
+                        y as f32 + 0.5,
+                        z as f32 + 0.5,
+                    );
+                    let p_svo = w2l.transform_point3(center);
+                    if p_svo.x < 0.0
+                        || p_svo.y < 0.0
+                        || p_svo.z < 0.0
+                        || p_svo.x >= 1.0
+                        || p_svo.y >= 1.0
+                        || p_svo.z >= 1.0
+                    {
+                        continue;
+                    }
+                    let local_cell = (p_svo * side).floor().as_ivec3();
+                    if let Some(mat) = asset.get_local_voxel(local_cell) {
+                        sampled.push((IVec3::new(x, y, z), mat));
+                    }
+                }
+            }
+        }
+        (wmin, wmax, w2l, side, sampled)
+    };
+    let _ = (wmin, wmax, w2l, side);
+
+    let mut world_edits = Vec::with_capacity(sampled_cells.len());
+    {
+        let mut vw = world.resource_mut::<VoxelWorld>();
+        for (pos, mat) in sampled_cells {
+            let before = vw.get_voxel(pos);
+            if before != Some(mat) {
+                vw.set_voxel(pos, mat);
+                world_edits.push(crate::undo::VoxelEdit {
+                    pos,
+                    before,
+                    after: Some(mat),
+                });
+            }
+        }
+    }
+
+    let written = world_edits.len();
+    if let Ok(ec) = world.get_entity_mut(entity) {
+        ec.despawn();
+    }
+    if let Some(mut sel) = world.get_resource_mut::<SelectedEntities>() {
+        sel.clear_entities();
+    }
+
+    world
+        .resource_mut::<VoxelUndoStack>()
+        .push_bake_entity_to_world(
+            crate::undo::DetachedEntitySnapshot {
+                entity: None,
+                name,
+                transform,
+                instance,
+            },
+            world_edits,
+        );
+
+    Some(written)
 }
 
 // ---------------------------------------------------------------------------
@@ -1324,6 +1663,7 @@ mod tests {
                 normal: Vec3::Y,
                 cell: IVec3::new(10, 10, 10),
             }),
+            ..Default::default()
         });
         app.init_resource::<DiagramDrawBuffer>();
         app.add_systems(Update, draw_selection_overlays);
@@ -1348,5 +1688,195 @@ mod tests {
         assert_eq!(buf.depth_vertices.len(), 48);
         // X-ray: selected entity AABB (24 verts) + subtle region X-ray AABB (24 verts) = 48.
         assert_eq!(buf.xray_vertices.len(), 48);
+    }
+
+    #[test]
+    fn pick_prefers_exact_instance_voxel_over_world_behind() {
+        let mut world = World::new();
+        let entity = world.spawn_empty().id();
+        let red = VoxelMaterial::new(220, 40, 40, 12);
+
+        let mut vw = VoxelWorld::new(4);
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    vw.set_voxel(IVec3::new(x, y, z), red);
+                }
+            }
+        }
+        let asset = VoxelVolumeAsset::from_world_region(
+            &vw,
+            IVec3::ZERO,
+            IVec3::splat(3),
+        )
+        .unwrap();
+
+        let tf = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 10.0));
+        let inst_cands = [InstancePickCandidate {
+            entity,
+            asset: &asset,
+            global_tf: tf,
+            voxel_scale: 1.0,
+        }];
+        let ray = Ray3d::new(Vec3::new(0.0, 2.0, 20.0), Dir3::NEG_Z);
+        let res = resolve_pick_with_instances(
+            ray,
+            100.0,
+            &[],
+            &inst_cands,
+            Some((IVec3::new(0, 2, 0), Vec3::Z, 18.0)),
+        );
+        assert!(matches!(res, PickResult::Entity { entity: e, t } if e == entity && (t - 8.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn pick_passes_through_hollow_instance_aabb() {
+        let mut world = World::new();
+        let entity = world.spawn_empty().id();
+        let red = VoxelMaterial::new(220, 40, 40, 12);
+
+        // 4x4x1 hollow frame in XY (center 2x2 is empty).
+        let mut vw = VoxelWorld::new(4);
+        for x in 0..4 {
+            for y in 0..4 {
+                if x == 0 || x == 3 || y == 0 || y == 3 {
+                    vw.set_voxel(IVec3::new(x, y, 0), red);
+                }
+            }
+        }
+        let asset = VoxelVolumeAsset::from_world_region(
+            &vw,
+            IVec3::ZERO,
+            IVec3::new(3, 3, 0),
+        )
+        .unwrap();
+
+        let tf = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 10.0));
+        let inst_cands = [InstancePickCandidate {
+            entity,
+            asset: &asset,
+            global_tf: tf,
+            voxel_scale: 1.0,
+        }];
+        // Aim straight through the hollow hole at (0.0, 2.0, 10.0) -> hits world voxel behind!
+        let ray = Ray3d::new(Vec3::new(0.0, 2.0, 20.0), Dir3::NEG_Z);
+        let res = resolve_pick_with_instances(
+            ray,
+            100.0,
+            &[],
+            &inst_cands,
+            Some((IVec3::new(0, 2, 0), Vec3::Z, 18.0)),
+        );
+        assert!(matches!(res, PickResult::Voxel { cell, .. } if cell == IVec3::new(0, 2, 0)));
+    }
+
+    #[test]
+    fn detach_and_undo_restores_exact_world_voxels() {
+        let mut world = World::new();
+        let mut vw = VoxelWorld::new(5);
+        let red = VoxelMaterial::new(210, 50, 50, 12);
+        for x in 4..8 {
+            for y in 2..6 {
+                for z in 4..8 {
+                    vw.set_voxel(IVec3::new(x, y, z), red);
+                }
+            }
+        }
+        world.insert_resource(vw);
+        world.init_resource::<Assets<VoxelVolumeAsset>>();
+        world.init_resource::<VoxelUndoStack>();
+        world.init_resource::<SelectedEntities>();
+
+        let (entity, count) = detach_voxel_region_to_entity(
+            &mut world,
+            IVec3::new(4, 2, 4),
+            IVec3::new(7, 5, 7),
+        )
+        .expect("detach succeeds");
+        assert_eq!(count, 64);
+        assert_eq!(
+            world.resource::<VoxelWorld>().get_voxel(IVec3::new(5, 3, 5)),
+            None
+        );
+        assert_eq!(
+            world.resource::<SelectedEntities>().primary(),
+            Some(entity)
+        );
+        let tf = world.get::<Transform>(entity).unwrap();
+        assert_eq!(tf.translation, Vec3::new(6.0, 2.0, 6.0));
+
+        assert!(VoxelUndoStack::undo_exclusive(&mut world));
+        assert!(world.get_entity(entity).is_err());
+        assert_eq!(
+            world.resource::<VoxelWorld>().get_voxel(IVec3::new(5, 3, 5)),
+            Some(red)
+        );
+    }
+
+    #[test]
+    fn bake_rotated_entity_has_no_holes_and_undoes_cleanly() {
+        let mut world = World::new();
+        let mut vw = VoxelWorld::new(6);
+        let blue = VoxelMaterial::new(40, 120, 220, 14);
+        for x in 0..6 {
+            for y in 0..6 {
+                for z in 0..6 {
+                    vw.set_voxel(IVec3::new(x, y, z), blue);
+                }
+            }
+        }
+        let asset = VoxelVolumeAsset::from_world_region(
+            &vw,
+            IVec3::ZERO,
+            IVec3::splat(5),
+        )
+        .unwrap();
+
+        world.insert_resource(VoxelWorld::new(6));
+        let mut assets = Assets::<VoxelVolumeAsset>::default();
+        let handle = assets.add(asset);
+        world.insert_resource(assets);
+        world.init_resource::<VoxelUndoStack>();
+        world.init_resource::<SelectedEntities>();
+
+        let tf = Transform::from_xyz(16.0, 8.0, 16.0)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4));
+        let entity = world
+            .spawn((
+                Name::new("Rotated Crate"),
+                tf,
+                GlobalTransform::from(tf),
+                VoxelVolumeInstance::new(handle.clone()),
+            ))
+            .id();
+
+        let written = bake_entity_to_world(&mut world, entity).expect("bake");
+        assert!(written > 100, "expected solid baked cube, got {written}");
+        assert!(world.get_entity(entity).is_err());
+        // Interior center must be solid (zero inverse-mapping holes).
+        for dx in -1..=1 {
+            for dy in 1..=4 {
+                for dz in -1..=1 {
+                    assert_eq!(
+                        world
+                            .resource::<VoxelWorld>()
+                            .get_voxel(IVec3::new(16 + dx, 8 + dy, 16 + dz)),
+                        Some(blue),
+                        "hole detected at ({}, {}, {})",
+                        16 + dx,
+                        8 + dy,
+                        16 + dz
+                    );
+                }
+            }
+        }
+
+        // Undo removes baked voxels and respawns the entity.
+        assert!(VoxelUndoStack::undo_exclusive(&mut world));
+        assert_eq!(
+            world.resource::<VoxelWorld>().get_voxel(IVec3::new(16, 10, 16)),
+            None
+        );
+        assert!(world.resource::<SelectedEntities>().primary().is_some());
     }
 }

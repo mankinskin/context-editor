@@ -343,6 +343,42 @@ const TESTS = [
       await page.getByRole('button', { name: /Redo \([1-9]\d*\)/ }).waitFor({ timeout: 5_000 });
     },
   },
+  {
+    id: 'T8',
+    name: 'Dynamic Entities preset, Blueprint Spawn Entity, Bake -> World & Undo',
+    async fn(page) {
+      // Load Dynamic Entities showcase preset.
+      await page.getByRole('button', { name: 'Dynamic Entities', exact: true }).click();
+      await waitFrames(page, 6);
+
+      // Select one of the shared-asset dynamic entities from Scene Entities.
+      await page.getByRole('button', { name: 'Shared Crate A (1.0x)', exact: true }).click();
+      await waitFrames(page, 4);
+
+      // Voxel Volume Instance inspector section should appear and Bake button should enable.
+      const bakeBtn = page.locator('#btn-sel-bake');
+      await bakeBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      assert(!(await bakeBtn.isDisabled()), 'Bake -> World should be enabled for selected VoxelVolumeInstance');
+
+      // Bake into static world SVO and verify Undo restores the entity.
+      await bakeBtn.click();
+      await waitFrames(page, 4);
+      const undoBtn = page.getByRole('button', { name: /Undo \([1-9]\d*\)/ });
+      await undoBtn.waitFor({ timeout: 5_000 });
+      await undoBtn.click();
+      await waitFrames(page, 4);
+
+      // Toggle Asset Browser to Spawn Entity mode and spawn a blueprint as a dynamic entity.
+      const modeBtn = page.locator('#btn-bp-spawn-mode');
+      await modeBtn.click();
+      await waitFrames(page, 2);
+      const spawnBtn = page.getByRole('button', { name: 'Spawn', exact: true }).first();
+      await spawnBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      await spawnBtn.click();
+      await waitFrames(page, 4);
+      assert(!(await bakeBtn.isDisabled()), 'Newly spawned blueprint entity should be selected and bakeable');
+    },
+  },
 ];
 
 function selectTests(only, grep) {

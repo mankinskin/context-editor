@@ -65,6 +65,36 @@ fn compute_bind_group_layout() -> BindGroupLayoutDescriptor {
                 },
                 count: None,
             },
+            BindGroupLayoutEntry {
+                binding: 6,
+                visibility: ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 7,
+                visibility: ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 8,
+                visibility: ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ],
     )
 }
@@ -188,6 +218,7 @@ pub fn rebuild_ray_march_bind_groups(
     svo: Option<Res<SvoDoubleBuffer>>,
     svo_tf: Option<Res<SvoTransformBuffer>>,
     page_table_buf: Option<Res<SvoPageTableBuffer>>,
+    instance_tlas: Option<Res<InstanceTlasGpuBuffers>>,
 ) {
     let Some(rm_buffers) = rm_buffers else { return };
     let Some(rm_uniforms) = rm_uniforms else {
@@ -195,6 +226,9 @@ pub fn rebuild_ray_march_bind_groups(
     };
     let Some(svo) = svo else { return };
     let Some(svo_tf) = svo_tf else { return };
+    let Some(instance_tlas) = instance_tlas else {
+        return;
+    };
 
     let page_table_binding = page_table_buf
         .as_ref()
@@ -233,6 +267,18 @@ pub fn rebuild_ray_march_bind_groups(
                 BindGroupEntry {
                     binding: 5,
                     resource: page_table_binding,
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: instance_tlas.node_pool.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: instance_tlas.instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: instance_tlas.tlas_nodes.as_entire_binding(),
                 },
             ],
         );

@@ -57,12 +57,16 @@ pub use gizmo::{
     TransformUndoStack,
 };
 pub use selection::{
+    bake_entity_to_world,
     cut_voxel_region,
+    detach_voxel_region_to_entity,
     fill_voxel_region,
     mirror_voxel_region,
     move_voxel_region,
+    resolve_pick_with_instances,
     rotate_voxel_region_y90,
     BoxSelectState,
+    InstancePickCandidate,
     LiveVoxelMove,
     MirrorAxis,
     NonPickable,

@@ -199,6 +199,9 @@ impl Plugin for VoxelRenderPlugin {
         app: &mut App,
     ) {
         app.init_resource::<VoxelRenderSettings>();
+        app.init_asset::<voxel_svo::VoxelVolumeAsset>();
+        app.init_resource::<gpu::InstanceNodePool>();
+        app.init_resource::<gpu::TlasStats>();
         app.add_plugins(upload::SvoUploadPlugin);
 
         bevy::asset::embedded_asset!(app, "depth_bridge.wgsl");
@@ -215,6 +218,8 @@ impl Plugin for VoxelRenderPlugin {
         app.add_systems(
             PostUpdate,
             (
+                gpu::instance_tlas::init_instance_tlas_buffers,
+                gpu::instance_tlas::sync_instance_tlas_system,
                 svo_ray_march::init_ray_march_buffers,
                 svo_ray_march::init_ray_march_uniforms,
                 svo_ray_march::update_ray_march_uniforms,
@@ -237,6 +242,7 @@ impl Plugin for VoxelRenderPlugin {
 
         app.add_plugins(ExtractResourcePlugin::<gpu::SvoDoubleBuffer>::default())
             .add_plugins(ExtractResourcePlugin::<gpu::SvoTransformBuffer>::default())
+            .add_plugins(ExtractResourcePlugin::<gpu::InstanceTlasGpuBuffers>::default())
             .add_plugins(ExtractResourcePlugin::<svo_ray_march::SvoRayMarchBuffers>::default())
             .add_plugins(ExtractResourcePlugin::<svo_ray_march::SvoRayMarchUniformBuffer>::default())
             .add_plugins(ExtractResourcePlugin::<depth_bridge::SvoDepthTexture>::default())

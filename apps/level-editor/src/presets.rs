@@ -403,3 +403,252 @@ pub fn paint_calibration_grid(world: &mut World) {
         ));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Preset 7 — Dynamic Voxel Entities Showcase (Task 2.7b.4)
+// ---------------------------------------------------------------------------
+
+/// Static SVO floor with a metallic reflective strip + shared-asset
+/// [`VoxelVolumeInstance`] crates at varied rotations/scales + a 2-part
+/// `BlueprintSocket`-attached turret rig.
+pub fn paint_dynamic_entities(world: &mut World) {
+    use editor_tools::PresetTransient;
+    use voxel_svo::{
+        AssetBlueprint,
+        BlueprintSocket,
+        VoxelVolumeAsset,
+        VoxelVolumeInstance,
+    };
+
+    let cx = SCENE_X as i32;
+    let cz = SCENE_Z as i32;
+    let fy = SVO_GROUND_Y as i32;
+
+    let tile_a = VoxelMaterial::new(92, 98, 108, 22);
+    let tile_b = VoxelMaterial::new(112, 118, 128, 22);
+    let mirror = VoxelMaterial::new_metallic(215, 225, 238, 2, true);
+    let border = VoxelMaterial::new(190, 145, 60, 14);
+
+    {
+        let mut vw = world.resource_mut::<VoxelWorld>();
+        for x in (cx - 28)..=(cx + 28) {
+            for z in (cz - 28)..=(cz + 28) {
+                let is_mirror = (z - (cz - 6)).abs() <= 4 && (x - cx).abs() <= 16;
+                let mat = if (x - cx).abs() == 28 || (z - cz).abs() == 28 {
+                    border
+                } else if is_mirror {
+                    mirror
+                } else if ((x + z) & 2) == 0 {
+                    tile_a
+                } else {
+                    tile_b
+                };
+                vw.set_voxel(IVec3::new(x, fy, z), mat);
+                vw.set_voxel(IVec3::new(x, fy - 1, z), tile_a);
+            }
+        }
+    }
+
+    // Build shared 4×4×4 crate VoxelVolumeAsset (reused by 3 instances -> 1 GPU slab).
+    let crate_asset = {
+        let mut w = VoxelWorld::new(3);
+        let wood = VoxelMaterial::new(178, 122, 68, 20);
+        let band = VoxelMaterial::new_metallic(90, 96, 106, 8, true);
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    let edge = x == 0 || x == 3 || y == 0 || y == 3 || z == 0 || z == 3;
+                    let corner = (x == 0 || x == 3) && (z == 0 || z == 3);
+                    if edge {
+                        w.set_voxel(
+                            IVec3::new(x, y, z),
+                            if corner { band } else { wood },
+                        );
+                    }
+                }
+            }
+        }
+        let bp = AssetBlueprint::from_world_region(
+            &w,
+            IVec3::ZERO,
+            IVec3::splat(3),
+            "showcase_crate",
+            "Showcase Crate",
+            vec!["prop".into()],
+            vec![BlueprintSocket {
+                name: "top_mount".into(),
+                kind: "mount".into(),
+                local_pos: [2.0, 4.0, 2.0],
+                local_forward: [0.0, 0.0, 1.0],
+            }],
+        )
+        .expect("crate blueprint");
+        VoxelVolumeAsset::from_blueprint(&bp)
+    };
+
+    // Build 2-part turret rig (base with top socket + barrel child).
+    let turret_base_asset = {
+        let mut w = VoxelWorld::new(3);
+        let hull = VoxelMaterial::new(72, 118, 152, 14);
+        let trim = VoxelMaterial::new_metallic(205, 170, 75, 6, true);
+        for x in 0..5 {
+            for y in 0..3 {
+                for z in 0..5 {
+                    let mat = if y == 2 { trim } else { hull };
+                    w.set_voxel(IVec3::new(x, y, z), mat);
+                }
+            }
+        }
+        let bp = AssetBlueprint::from_world_region(
+            &w,
+            IVec3::ZERO,
+            IVec3::new(4, 2, 4),
+            "turret_base",
+            "Turret Base",
+            vec!["rig".into()],
+            vec![BlueprintSocket {
+                name: "barrel_joint".into(),
+                kind: "joint".into(),
+                local_pos: [2.5, 3.0, 2.5],
+                local_forward: [0.0, 0.0, -1.0],
+            }],
+        )
+        .expect("turret base");
+        VoxelVolumeAsset::from_blueprint(&bp)
+    };
+
+    let turret_barrel_asset = {
+        let mut w = VoxelWorld::new(3);
+        let gun = VoxelMaterial::new_metallic(190, 72, 58, 6, true);
+        for z in 0..5 {
+            for x in 0..2 {
+                for y in 0..2 {
+                    w.set_voxel(IVec3::new(x, y, z), gun);
+                }
+            }
+        }
+        let bp = AssetBlueprint::from_world_region(
+            &w,
+            IVec3::ZERO,
+            IVec3::new(1, 1, 4),
+            "turret_barrel",
+            "Turret Barrel",
+            vec!["rig".into()],
+            Vec::new(),
+        )
+        .expect("turret barrel");
+        VoxelVolumeAsset::from_blueprint(&bp)
+    };
+
+    let (crate_handle, base_handle, barrel_handle) = {
+        let mut assets = world.resource_mut::<Assets<VoxelVolumeAsset>>();
+        (
+            assets.add(crate_asset),
+            assets.add(turret_base_asset),
+            assets.add(turret_barrel_asset),
+        )
+    };
+
+    let floor_top = (fy + 1) as f32;
+    // 1. Standard 1.0x crate rotated 25 deg on reflective strip.
+    world.spawn((
+        PresetTransient,
+        Name::new("Shared Crate A (1.0x)"),
+        Transform::from_xyz(cx as f32 - 8.0, floor_top, cz as f32 - 6.0)
+            .with_rotation(Quat::from_rotation_y(0.44)),
+        VoxelVolumeInstance::new(crate_handle.clone()),
+    ));
+    // 2. Second shared crate rotated -35 deg with warm tint.
+    let mut crate_b = VoxelVolumeInstance::new(crate_handle.clone());
+    crate_b.tint = [1.0, 0.85, 0.72, 1.0];
+    world.spawn((
+        PresetTransient,
+        Name::new("Shared Crate B (1.0x)"),
+        Transform::from_xyz(cx as f32 - 1.0, floor_top, cz as f32 - 5.0)
+            .with_rotation(Quat::from_rotation_y(-0.61)),
+        crate_b,
+    ));
+    // 3. Sub-meter 0.35x tabletop crate sharing the same GPU slab!
+    let mut mini_crate = VoxelVolumeInstance::new(crate_handle);
+    mini_crate.voxel_scale = 0.35;
+    mini_crate.tint = [0.75, 0.95, 1.0, 1.0];
+    world.spawn((
+        PresetTransient,
+        Name::new("Mini Tabletop Crate (0.35x)"),
+        Transform::from_xyz(cx as f32 + 4.5, floor_top, cz as f32 - 4.0)
+            .with_rotation(Quat::from_rotation_y(0.78)),
+        mini_crate,
+    ));
+
+    // 4. 2-part socket-attached turret rig (parent base + child barrel).
+    let base_entity = world
+        .spawn((
+            PresetTransient,
+            Name::new("Turret Base (Rig Root)"),
+            Transform::from_xyz(cx as f32 + 10.0, floor_top, cz as f32 - 6.0)
+                .with_rotation(Quat::from_rotation_y(0.35)),
+            VoxelVolumeInstance::new(base_handle),
+        ))
+        .id();
+    world.spawn((
+        PresetTransient,
+        Name::new("Turret Barrel (Socket Child)"),
+        Transform::from_xyz(0.0, 3.0, 0.0),
+        VoxelVolumeInstance::new(barrel_handle),
+        ChildOf(base_entity),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxel_svo::{
+        VoxelVolumeAsset,
+        VoxelVolumeInstance,
+    };
+
+    #[test]
+    fn socket_child_inherits_parent_world_transform() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
+        app.init_resource::<Assets<VoxelVolumeAsset>>();
+
+        let mut vw = VoxelWorld::new(3);
+        vw.set_voxel(IVec3::ZERO, VoxelMaterial::new(200, 80, 80, 16));
+        let asset =
+            VoxelVolumeAsset::from_world_region(&vw, IVec3::ZERO, IVec3::ZERO)
+                .unwrap();
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<VoxelVolumeAsset>>()
+            .add(asset);
+
+        let parent = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(10.0, 0.0, 0.0)
+                    .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+                VoxelVolumeInstance::new(handle.clone()),
+            ))
+            .id();
+        let child = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(0.0, 2.0, 4.0),
+                VoxelVolumeInstance::new(handle.clone()),
+                ChildOf(parent),
+            ))
+            .id();
+
+        app.update();
+
+        let child_gtf = *app.world().get::<GlobalTransform>(child).unwrap();
+        // Rotating (0, 2, 4) by +90 deg around Y maps +Z -> +X => (14, 2, 0).
+        let pos = child_gtf.translation();
+        assert!((pos - Vec3::new(14.0, 2.0, 0.0)).length() < 1e-3, "got {pos:?}");
+
+        let assets = app.world().resource::<Assets<VoxelVolumeAsset>>();
+        let (wmin, wmax) = assets.get(&handle).unwrap().world_aabb(&child_gtf, 1.0);
+        assert!(wmin.x > 13.0 && wmax.x < 15.0);
+    }
+}

@@ -2,7 +2,8 @@
 
 ## Behavioral Contract
 - **Shader (`crates/voxel-render/src/svo_ray_march.wgsl`):** Single compute pass writing `rgba16float` color and NDC `depth_buffer`, followed by `DepthBridge` (`crates/voxel-render/src/depth_bridge.rs`) writing Bevy `Depth32Float`.
-- **WebGPU Storage Budget:** `group(0)` currently uses 3 storage buffers (`@binding(0)` `octree`, `@binding(3)` `depth_buffer`, `@binding(5)` `page_table`); must remain `≤ 8` (Task 2.7b.2 adds 3 for TLAS = 6 total).
+- **WebGPU Storage Budget:** `group(0)` uses **6 storage buffers ≤ 8** WebGPU guaranteed minimum: `@binding(0)` `octree`, `@binding(3)` `depth_buffer`, `@binding(5)` `page_table`, `@binding(6)` `instance_nodes`, `@binding(7)` `instances`, `@binding(8)` `tlas_nodes`.
+- **Dynamic Instance TLAS (`crates/voxel-render/src/gpu/instance_tlas.rs`):** `InstanceNodePool` shares one GPU slab per `AssetId<VoxelVolumeAsset>` with a 4-frame deferred reclamation ring buffer (`DEFERRED_FREE_FRAMES = 4`); CPU flat binary BVH `build_tlas` packs `GpuVoxelInstance` (160 B) + `TlasNode` (32 B) and emits `TlasStats`; `traverse_tlas` / `traverse_svo_local` / `tlas_trace_occlusion` integrate unified primary visibility, shadows, reflections, and `DepthBridge` NDC depth in one compute pass (early-outing in 1 branch when `instance_count == 0`).
 - **Precision & Visual Invariants:**
   - Analytical ray–sphere intersection (`intersect_sdf_leaf`) shifts ray origin to `p_enter = ro_svo + rd_svo * t_enter` and uses perpendicular-vector discriminant `disc = half² - dot(perp, perp)` so Orthographic mode (`near = -1000`) has zero `f32` cancellation artifacts.
   - SDF shadow/self-shadow rays intersect exact SDF shapes (not full voxel boxes); completely enclosed SDF voxels remain visible.

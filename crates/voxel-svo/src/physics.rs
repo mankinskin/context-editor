@@ -23,7 +23,11 @@ use std::collections::{
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
-use crate::svo::VoxelWorld;
+use crate::svo::{
+    VoxelVolumeAsset,
+    VoxelVolumeInstance,
+    VoxelWorld,
+};
 
 /// Side length of a physics chunk in voxels.
 pub const CHUNK_SIZE: i32 = 16;
@@ -134,6 +138,7 @@ impl Plugin for PhysicsPlugin {
                     configure_broad_phase_system,
                     dirty_chunks_propagation_system,
                     rapier_rebuild_system,
+                    sync_instance_colliders_system,
                 )
                     .chain()
                     .before(PhysicsSet::SyncBackend),
@@ -494,6 +499,216 @@ pub fn rebuild_chunk_collider(
 }
 
 // ---------------------------------------------------------------------------
+// Dynamic VoxelVolumeInstance coarse macro-cell colliders (Task 2.7b.1)
+// ---------------------------------------------------------------------------
+
+/// Tracks the last [`VoxelVolumeAsset`] revision and `voxel_scale` used to
+/// generate a dynamic entity's Rapier [`Collider`].
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct InstanceColliderTracker {
+    pub last_asset_id: Option<AssetId<VoxelVolumeAsset>>,
+    pub last_revision: u64,
+    pub last_voxel_scale: f32,
+    pub last_collidable: bool,
+}
+
+/// Choose a default coarse macro-cell size for a dynamic voxel volume so
+/// small props stay exact (`1`) while larger volumes stay lightweight (`2`–`4`).
+#[inline]
+pub fn default_macro_cell_size(dimensions: UVec3) -> u32 {
+    let max_dim = dimensions.x.max(dimensions.y).max(dimensions.z);
+    if max_dim <= 16 {
+        1
+    } else if max_dim <= 48 {
+        2
+    } else {
+        4
+    }
+}
+
+/// Build a coarse greedy-merged compound Rapier [`Collider`] for a
+/// [`VoxelVolumeAsset`], shifted by `-origin_anchor * voxel_scale`.
+///
+/// Returns `None` if the volume has zero occupied voxels (e.g. carved empty).
+pub fn build_instance_collider(
+    asset: &VoxelVolumeAsset,
+    voxel_scale: f32,
+    macro_cell_size: u32,
+) -> Option<Collider> {
+    let voxels = asset.collect_voxels();
+    if voxels.is_empty() {
+        return None;
+    }
+
+    let cell = macro_cell_size.max(1);
+    let side = 1u32 << asset.svo.max_depth;
+    let nx = asset.dimensions.x.min(side).div_ceil(cell).max(1) as usize;
+    let ny = asset.dimensions.y.min(side).div_ceil(cell).max(1) as usize;
+    let nz = asset.dimensions.z.min(side).div_ceil(cell).max(1) as usize;
+
+    let mut grid = vec![false; nx * ny * nz];
+    for (p, _) in voxels {
+        if p.x < 0 || p.y < 0 || p.z < 0 {
+            continue;
+        }
+        let mx = (p.x as u32 / cell) as usize;
+        let my = (p.y as u32 / cell) as usize;
+        let mz = (p.z as u32 / cell) as usize;
+        if mx < nx && my < ny && mz < nz {
+            grid[(mz * ny + my) * nx + mx] = true;
+        }
+    }
+
+    let mut consumed = vec![false; nx * ny * nz];
+    let mut boxes: Vec<(Vec3, Quat, Collider)> = Vec::new();
+    let step = cell as f32 * voxel_scale.max(1e-6);
+    let anchor_offset = asset.origin_anchor * voxel_scale.max(1e-6);
+
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let idx = (z * ny + y) * nx + x;
+                if !grid[idx] || consumed[idx] {
+                    continue;
+                }
+                let mut max_x = x + 1;
+                while max_x < nx {
+                    let i = (z * ny + y) * nx + max_x;
+                    if grid[i] && !consumed[i] {
+                        max_x += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let mut max_y = y + 1;
+                'outer_y: while max_y < ny {
+                    for cx in x..max_x {
+                        let i = (z * ny + max_y) * nx + cx;
+                        if !grid[i] || consumed[i] {
+                            break 'outer_y;
+                        }
+                    }
+                    max_y += 1;
+                }
+                let mut max_z = z + 1;
+                'outer_z: while max_z < nz {
+                    for cy in y..max_y {
+                        for cx in x..max_x {
+                            let i = (max_z * ny + cy) * nx + cx;
+                            if !grid[i] || consumed[i] {
+                                break 'outer_z;
+                            }
+                        }
+                    }
+                    max_z += 1;
+                }
+
+                for cz in z..max_z {
+                    for cy in y..max_y {
+                        for cx in x..max_x {
+                            consumed[(cz * ny + cy) * nx + cx] = true;
+                        }
+                    }
+                }
+
+                let sx = (max_x - x) as f32 * step;
+                let sy = (max_y - y) as f32 * step;
+                let sz = (max_z - z) as f32 * step;
+                let center = Vec3::new(
+                    x as f32 * step + sx * 0.5,
+                    y as f32 * step + sy * 0.5,
+                    z as f32 * step + sz * 0.5,
+                ) - anchor_offset;
+                boxes.push((
+                    center,
+                    Quat::IDENTITY,
+                    Collider::cuboid(sx * 0.5, sy * 0.5, sz * 0.5),
+                ));
+            }
+        }
+    }
+
+    if boxes.is_empty() {
+        None
+    } else {
+        Some(Collider::compound(boxes))
+    }
+}
+
+/// Keeps Rapier [`Collider`] components on [`VoxelVolumeInstance`] entities in
+/// sync with their [`VoxelVolumeAsset::revision`] and `voxel_scale`, respecting
+/// [`ChunkRebuildBudget::max_chunks_per_frame`].
+pub fn sync_instance_colliders_system(
+    mut commands: Commands,
+    assets: Option<Res<Assets<VoxelVolumeAsset>>>,
+    budget: Res<ChunkRebuildBudget>,
+    mut query: Query<(
+        Entity,
+        &VoxelVolumeInstance,
+        Option<&mut InstanceColliderTracker>,
+    )>,
+) {
+    let Some(assets) = assets else {
+        return;
+    };
+    let mut rebuilt = 0usize;
+    let limit = budget.max_chunks_per_frame.max(1);
+
+    for (entity, inst, tracker_opt) in query.iter_mut() {
+        if rebuilt >= limit {
+            break;
+        }
+        let asset_id = inst.asset.id();
+        let collidable = inst.is_collidable();
+
+        let Some(asset) = assets.get(asset_id) else {
+            continue;
+        };
+
+        let needs_update = match &tracker_opt {
+            None => true,
+            Some(t) => {
+                t.last_asset_id != Some(asset_id)
+                    || t.last_revision != asset.revision
+                    || (t.last_voxel_scale - inst.voxel_scale).abs() > 1e-6
+                    || t.last_collidable != collidable
+            },
+        };
+
+        if !needs_update {
+            continue;
+        }
+
+        if collidable {
+            let cell = default_macro_cell_size(asset.dimensions);
+            match build_instance_collider(asset, inst.voxel_scale, cell) {
+                Some(collider) => {
+                    commands.entity(entity).insert(collider);
+                },
+                None => {
+                    commands.entity(entity).remove::<Collider>();
+                },
+            }
+        } else {
+            commands.entity(entity).remove::<Collider>();
+        }
+
+        let new_tracker = InstanceColliderTracker {
+            last_asset_id: Some(asset_id),
+            last_revision: asset.revision,
+            last_voxel_scale: inst.voxel_scale,
+            last_collidable: collidable,
+        };
+        if let Some(mut t) = tracker_opt {
+            *t = new_tracker;
+        } else {
+            commands.entity(entity).insert(new_tracker);
+        }
+        rebuilt += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
 
@@ -713,5 +928,45 @@ mod tests {
                 app.update();
             }
         }
+    }
+
+    #[test]
+    fn instance_collider_rebuilds_after_carve() {
+        // Build a 4x4x1 hollow frame (border solid, interior 2x2 empty).
+        let mut world = VoxelWorld::new(4);
+        for x in 0..4 {
+            for y in 0..4 {
+                if x == 0 || x == 3 || y == 0 || y == 3 {
+                    world.set_voxel(IVec3::new(x, y, 0), red());
+                }
+            }
+        }
+        let mut asset = VoxelVolumeAsset::from_world_region(
+            &world,
+            IVec3::new(0, 0, 0),
+            IVec3::new(3, 3, 0),
+        )
+        .expect("non-empty hollow frame");
+
+        let col = build_instance_collider(&asset, 0.5, 1)
+            .expect("hollow frame yields compound collider");
+        let compound = col.as_compound().expect("compound collider");
+        let shape_count = compound.shapes().count();
+        assert!(
+            (2..=4).contains(&shape_count),
+            "greedy-merged 4x4 hollow frame should have 2-4 boxes, got {shape_count}"
+        );
+
+        // Carve every occupied voxel away.
+        let edits: Vec<_> = asset
+            .collect_voxels()
+            .into_iter()
+            .map(|(p, _)| (p, None))
+            .collect();
+        asset.apply_local_edits(edits);
+        assert!(
+            build_instance_collider(&asset, 0.5, 1).is_none(),
+            "completely carved volume must return None collider"
+        );
     }
 }

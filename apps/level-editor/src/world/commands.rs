@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use editor_tools::{
     apply_registered_preset,
+    bake_entity_to_world,
     camera_rig::{
         CameraModeKind,
         CameraRigSettings,
@@ -11,6 +12,7 @@ use editor_tools::{
         VoxelHit,
     },
     cut_voxel_region,
+    detach_voxel_region_to_entity,
     fill_voxel_region,
     mirror_voxel_region,
     rotate_voxel_region_y90,
@@ -51,6 +53,7 @@ use voxel_svo::VoxelWorld;
 
 use super::state::{
     editor_bridge,
+    BlueprintAssetCache,
     BlueprintEntry,
     LevelEditorCommand,
     LevelEditorSnapshot,
@@ -141,13 +144,7 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                         "Undid transform",
                     );
                 } else {
-                    let undone = world.resource_scope(
-                        |world, mut undo: Mut<VoxelUndoStack>| {
-                            let mut voxel_world =
-                                world.resource_mut::<VoxelWorld>();
-                            undo.undo(&mut voxel_world)
-                        },
-                    );
+                    let undone = VoxelUndoStack::undo_exclusive(world);
                     if undone {
                         world.resource_mut::<SavedSvoSlot>().status =
                             "Undid last stroke".to_string();
@@ -183,13 +180,7 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                         "Redid transform",
                     );
                 } else {
-                    let redone = world.resource_scope(
-                        |world, mut undo: Mut<VoxelUndoStack>| {
-                            let mut voxel_world =
-                                world.resource_mut::<VoxelWorld>();
-                            undo.redo(&mut voxel_world)
-                        },
-                    );
+                    let redone = VoxelUndoStack::redo_exclusive(world);
                     if redone {
                         world.resource_mut::<SavedSvoSlot>().status =
                             "Redid stroke".to_string();
@@ -500,6 +491,153 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                     msg,
                 );
             },
+            LevelEditorCommand::DetachSelectionToEntity => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    if let Some((_entity, count)) =
+                        detach_voxel_region_to_entity(world, min, max)
+                    {
+                        let msg =
+                            format!("Detached {count} voxels → Voxel Entity");
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "selection",
+                            msg,
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::BakeSelectedEntityToWorld => {
+                let primary = world.resource::<SelectedEntities>().primary();
+                if let Some(entity) = primary {
+                    if let Some(written) = bake_entity_to_world(world, entity) {
+                        let msg =
+                            format!("Baked Voxel Entity → World ({written} voxels)");
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "selection",
+                            msg,
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::SetBlueprintSpawnMode(as_entity) => {
+                world
+                    .resource_mut::<SavedSvoSlot>()
+                    .blueprint_spawn_as_entity = as_entity;
+            },
+            LevelEditorCommand::SpawnBlueprintEntity(id) => {
+                let bp = world
+                    .resource::<editor_tools::BlueprintLibrary>()
+                    .get(&id)
+                    .cloned();
+                if let Some(bp) = bp {
+                    let handle = get_or_cache_blueprint_asset(world, &bp);
+                    let pos = world
+                        .resource::<VoxelHit>()
+                        .hit
+                        .as_ref()
+                        .map(|h| h.position)
+                        .unwrap_or_else(|| {
+                            Vec3::new(
+                                crate::bootstrap::SCENE_X,
+                                crate::bootstrap::FLOOR_Y,
+                                crate::bootstrap::SCENE_Z + 12.0,
+                            )
+                        });
+                    let e = world
+                        .spawn((
+                            Name::new(format!("{} (Entity)", bp.name)),
+                            Transform::from_translation(pos),
+                            voxel_svo::VoxelVolumeInstance::new(handle),
+                        ))
+                        .id();
+                    world.resource_mut::<SelectedEntities>().select_single(e);
+                    let msg = format!("Spawned {} as Dynamic Entity", bp.name);
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "blueprint",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::AttachBlueprintToSocket {
+                socket_index,
+                blueprint_id,
+            } => {
+                let parent_opt =
+                    world.resource::<SelectedEntities>().primary();
+                let bp = world
+                    .resource::<editor_tools::BlueprintLibrary>()
+                    .get(&blueprint_id)
+                    .cloned();
+                if let (Some(parent), Some(bp)) = (parent_opt, bp) {
+                    let socket_tf = {
+                        let inst =
+                            world.get::<voxel_svo::VoxelVolumeInstance>(parent);
+                        let assets = world
+                            .get_resource::<Assets<voxel_svo::VoxelVolumeAsset>>(
+                            );
+                        inst.zip(assets).and_then(|(inst, assets)| {
+                            let asset = assets.get(&inst.asset)?;
+                            let sock = asset.sockets.get(socket_index)?;
+                            let local_pos = (Vec3::from_array(sock.local_pos)
+                                - asset.origin_anchor)
+                                * inst.voxel_scale;
+                            let fwd = Vec3::from_array(sock.local_forward)
+                                .normalize_or_zero();
+                            let rot = if fwd.length_squared() > 0.1 {
+                                Quat::from_rotation_arc(Vec3::Z, fwd)
+                            } else {
+                                Quat::IDENTITY
+                            };
+                            Some((
+                                sock.name.clone(),
+                                Transform::from_translation(local_pos)
+                                    .with_rotation(rot),
+                                inst.voxel_scale,
+                            ))
+                        })
+                    };
+                    if let Some((sock_name, local_tf, parent_scale)) = socket_tf
+                    {
+                        let handle = get_or_cache_blueprint_asset(world, &bp);
+                        let mut child_inst =
+                            voxel_svo::VoxelVolumeInstance::new(handle);
+                        child_inst.voxel_scale = parent_scale;
+                        let child = world
+                            .spawn((
+                                Name::new(format!(
+                                    "{} @ {}",
+                                    bp.name, sock_name
+                                )),
+                                local_tf,
+                                child_inst,
+                                ChildOf(parent),
+                            ))
+                            .id();
+                        world
+                            .resource_mut::<SelectedEntities>()
+                            .select_single(child);
+                        let msg = format!(
+                            "Attached {} to socket '{sock_name}'",
+                            bp.name
+                        );
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "blueprint",
+                            msg,
+                        );
+                    }
+                }
+            },
             LevelEditorCommand::ExtractBlueprint => {
                 let region = world.resource::<SelectedEntities>().voxel_region;
                 if let Some((min, max)) = region {
@@ -733,8 +871,12 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         }
     }
 
-    // Append selected entity foreign component sections (Transform / DirectionalLight).
-    for extra_id in ["selected_transform", "selected_directional_light"] {
+    // Append selected entity foreign component sections (Transform / DirectionalLight / VoxelVolumeInstance).
+    for extra_id in [
+        "selected_transform",
+        "selected_directional_light",
+        "selected_voxel_volume",
+    ] {
         if let Some(sec) = registry
             .snapshot(world)
             .into_iter()
@@ -743,6 +885,19 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
             inspector_sections.push(sec);
         }
     }
+
+    let (selected_is_voxel_volume, selected_volume_sockets) = selected
+        .primary()
+        .and_then(|e| world.get::<voxel_svo::VoxelVolumeInstance>(e))
+        .map(|inst| {
+            let sockets = world
+                .get_resource::<Assets<voxel_svo::VoxelVolumeAsset>>()
+                .and_then(|a| a.get(&inst.asset))
+                .map(|a| a.sockets.iter().map(|s| s.name.clone()).collect())
+                .unwrap_or_default();
+            (true, sockets)
+        })
+        .unwrap_or((false, Vec::new()));
 
     let logs = log_ring
         .snapshot()
@@ -780,6 +935,8 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
             .copied()
             .map(Entity::to_bits)
             .collect(),
+        selected_is_voxel_volume,
+        selected_volume_sockets,
         voxel_region: selected.voxel_region,
         voxel_move_delta: world
             .get_resource::<editor_tools::GizmoDragState>()
@@ -805,6 +962,7 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         selected_blueprint_id: world
             .get_resource::<editor_tools::BlueprintLibrary>()
             .and_then(|lib| lib.selected_id.clone()),
+        blueprint_spawn_as_entity: slot.blueprint_spawn_as_entity,
         inspector_sections,
         logs,
     };
@@ -912,6 +1070,24 @@ pub(super) fn palette_actions(
             "Selection",
             LevelEditorAction::Editor(EditorToolAction::SelectionClear),
         ),
+        PaletteAction {
+            id: "detach-selection".into(),
+            label: "Detach Selection to Voxel Entity".into(),
+            description: Some(
+                "Extract active voxel selection into a movable/rotatable dynamic VoxelVolumeInstance entity (undoable)".into(),
+            ),
+            category: "Selection".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "bake-entity".into(),
+            label: "Bake Entity to World SVO".into(),
+            description: Some(
+                "Inverse-map the selected VoxelVolumeInstance back into the static world SVO (undoable)".into(),
+            ),
+            category: "Selection".into(),
+            shortcut: None,
+        },
         from_action(
             "undo",
             "Edit",
@@ -1036,6 +1212,12 @@ pub(super) fn dispatch_palette_action(
             sender.send(LevelEditorCommand::SelectionMirror(MirrorAxis::Z))
         },
         "selection-clear" => sender.send(LevelEditorCommand::SelectionClear),
+        "detach-selection" => {
+            sender.send(LevelEditorCommand::DetachSelectionToEntity)
+        },
+        "bake-entity" => {
+            sender.send(LevelEditorCommand::BakeSelectedEntityToWorld)
+        },
         "undo" => sender.send(LevelEditorCommand::Undo),
         "redo" => sender.send(LevelEditorCommand::Redo),
         "cam-freefly" => {
@@ -1060,5 +1242,28 @@ pub(super) fn dispatch_palette_action(
         "load-svo" => sender.send(LevelEditorCommand::LoadSvo),
         _ => {},
     }
+}
+
+fn get_or_cache_blueprint_asset(
+    world: &mut World,
+    bp: &voxel_svo::AssetBlueprint,
+) -> Handle<voxel_svo::VoxelVolumeAsset> {
+    if let Some(existing) = world
+        .resource::<BlueprintAssetCache>()
+        .handles
+        .get(&bp.id)
+        .cloned()
+    {
+        return existing;
+    }
+    let asset = voxel_svo::VoxelVolumeAsset::from_blueprint(bp);
+    let handle = world
+        .resource_mut::<Assets<voxel_svo::VoxelVolumeAsset>>()
+        .add(asset);
+    world
+        .resource_mut::<BlueprintAssetCache>()
+        .handles
+        .insert(bp.id.clone(), handle.clone());
+    handle
 }
 

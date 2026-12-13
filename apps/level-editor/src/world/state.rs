@@ -66,11 +66,14 @@ pub(super) struct LevelEditorSnapshot {
     pub(super) status: String,
     pub(super) scene_entities: Vec<SceneEntityEntry>,
     pub(super) selected_entity_bits: Vec<u64>,
+    pub(super) selected_is_voxel_volume: bool,
+    pub(super) selected_volume_sockets: Vec<String>,
     pub(super) voxel_region: Option<(IVec3, IVec3)>,
     pub(super) voxel_move_delta: Option<IVec3>,
     pub(super) clipboard_voxels: usize,
     pub(super) blueprints: Vec<BlueprintEntry>,
     pub(super) selected_blueprint_id: Option<String>,
+    pub(super) blueprint_spawn_as_entity: bool,
     pub(super) inspector_sections: Vec<InspectorSection>,
     pub(super) logs: Vec<LogEntry>,
 }
@@ -90,11 +93,14 @@ impl Default for LevelEditorSnapshot {
                 .to_string(),
             scene_entities: Vec::new(),
             selected_entity_bits: Vec::new(),
+            selected_is_voxel_volume: false,
+            selected_volume_sockets: Vec::new(),
             voxel_region: None,
             voxel_move_delta: None,
             clipboard_voxels: 0,
             blueprints: Vec::new(),
             selected_blueprint_id: None,
+            blueprint_spawn_as_entity: false,
             inspector_sections: Vec::new(),
             logs: Vec::new(),
         }
@@ -122,9 +128,17 @@ pub(super) enum LevelEditorCommand {
     SelectionRotateY,
     SelectionMirror(MirrorAxis),
     SelectionClear,
+    DetachSelectionToEntity,
+    BakeSelectedEntityToWorld,
     ExtractBlueprint,
     SelectBlueprint(String),
     StampBlueprint(String),
+    SpawnBlueprintEntity(String),
+    SetBlueprintSpawnMode(bool),
+    AttachBlueprintToSocket {
+        socket_index: usize,
+        blueprint_id: String,
+    },
     DeleteBlueprint(String),
     ApplyPreset(usize),
     SetPaletteOpen(bool),
@@ -137,6 +151,17 @@ pub(super) struct SavedSvoSlot {
     pub(super) status: String,
     pub(super) show_test_gizmo: bool,
     pub(super) palette_open: bool,
+    pub(super) blueprint_spawn_as_entity: bool,
+}
+
+/// Caches `Handle<VoxelVolumeAsset>` per blueprint ID so repeatedly spawning
+/// the same blueprint as a dynamic entity shares one GPU slab (CoW).
+#[derive(Resource, Default)]
+pub(super) struct BlueprintAssetCache {
+    pub(super) handles: std::collections::HashMap<
+        String,
+        Handle<voxel_svo::VoxelVolumeAsset>,
+    >,
 }
 
 #[derive(Resource)]

@@ -26,7 +26,12 @@ use kernel_introspect::{
 };
 
 use voxel_svo::svo::{
+    fork_volume_asset_for_edit,
+    raycast_volume_instance,
+    InstanceVoxelHit,
     VoxelMaterial,
+    VoxelVolumeAsset,
+    VoxelVolumeInstance,
     VoxelWorld,
 };
 
@@ -121,10 +126,12 @@ impl Default for EditorState {
     }
 }
 
-/// Result of a ray-octree intersection.
+/// Result of a ray-octree intersection (static world + closest dynamic instance).
 #[derive(Resource, Default)]
 pub struct VoxelHit {
     pub hit: Option<HitInfo>,
+    pub world_t: f32,
+    pub instance_hit: Option<InstanceHitInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +139,12 @@ pub struct HitInfo {
     pub position: Vec3,
     pub normal: Vec3,
     pub cell: IVec3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct InstanceHitInfo {
+    pub entity: Entity,
+    pub hit: InstanceVoxelHit,
 }
 
 // ---------------------------------------------------------------------------
@@ -299,7 +312,9 @@ pub fn editor_ray_max_dist(
 }
 
 /// Cast a ray from the cursor (or camera centre when pointer-locked) into the
-/// SVO using exact parametric octree DDA and store the hit.
+/// static SVO and dynamic [`VoxelVolumeInstance`] entities using exact
+/// parametric octree DDA and store the closest hit.
+#[allow(clippy::too_many_arguments)]
 fn editor_raycast(
     state: Res<EditorState>,
     ui_gate: Res<UiInputGate>,
@@ -307,9 +322,13 @@ fn editor_raycast(
     svo: Res<VoxelWorld>,
     camera_q: Query<(&Camera, &Transform, &Projection), With<Camera3d>>,
     window_q: Query<&Window, With<PrimaryWindow>>,
+    volume_q: Query<(Entity, &GlobalTransform, &VoxelVolumeInstance)>,
+    volume_assets: Option<Res<Assets<VoxelVolumeAsset>>>,
     mut hit: ResMut<VoxelHit>,
 ) {
     hit.hit = None;
+    hit.world_t = f32::INFINITY;
+    hit.instance_hit = None;
     if !state.enabled || ui_gate.pointer_over_ui || ui_gate.pointer_dragging_ui
     {
         return;
@@ -332,22 +351,142 @@ fn editor_raycast(
     let max_dist = editor_ray_max_dist(projection, &svo);
     if let Some(dda) = svo.raycast_dda(ray.origin, *ray.direction, max_dist) {
         let position = ray.origin + *ray.direction * dda.t_enter;
+        hit.world_t = dda.t_enter;
         hit.hit = Some(HitInfo {
             position,
             normal: dda.normal,
             cell: dda.cell,
         });
     }
+
+    if let Some(assets) = volume_assets.as_deref() {
+        let mut best_inst: Option<InstanceHitInfo> = None;
+        for (entity, gtf, inst) in volume_q.iter() {
+            let Some(asset) = assets.get(&inst.asset) else {
+                continue;
+            };
+            let (wmin, wmax) = asset.world_aabb(gtf, inst.voxel_scale);
+            let Some(t_aabb) = crate::selection::ray_aabb_intersect(
+                ray.origin,
+                *ray.direction,
+                wmin,
+                wmax,
+                max_dist,
+            ) else {
+                continue;
+            };
+            if best_inst.is_some_and(|b| t_aabb > b.hit.t_world) {
+                continue;
+            }
+            if let Some(ihit) = raycast_volume_instance(
+                asset,
+                gtf,
+                inst.voxel_scale,
+                ray.origin,
+                *ray.direction,
+                max_dist,
+            ) {
+                if best_inst.is_none_or(|b| ihit.t_world < b.hit.t_world) {
+                    best_inst = Some(InstanceHitInfo { entity, hit: ihit });
+                }
+            }
+        }
+        hit.instance_hit = best_inst;
+    }
+}
+
+/// Apply a Paint/Carve brush to a [`VoxelVolumeInstance`] using CoW
+/// fork-on-edit and record an atomic `EntityVoxelEdit` on [`VoxelUndoStack`].
+pub fn apply_brush_to_volume_instance(
+    entity: Entity,
+    inst: &mut VoxelVolumeInstance,
+    shared_count: usize,
+    assets: &mut Assets<VoxelVolumeAsset>,
+    undo: &mut VoxelUndoStack,
+    tool: EditorTool,
+    brush_size: u32,
+    material: VoxelMaterial,
+    local_voxel: IVec3,
+    local_normal: IVec3,
+) -> usize {
+    let prev_handle = inst.asset.clone();
+    let Some(asset) =
+        fork_volume_asset_for_edit(inst, assets, shared_count > 1)
+    else {
+        return 0;
+    };
+    let new_handle = inst.asset.clone();
+
+    let local_r = (brush_size as f32 / inst.voxel_scale.max(1e-4)).clamp(0.5, 32.0);
+    let local_ri = local_r.ceil() as i32;
+    let center = match tool {
+        EditorTool::Paint => local_voxel + local_normal,
+        EditorTool::Carve => local_voxel,
+        _ => return 0,
+    };
+    let after_mat = match tool {
+        EditorTool::Paint => Some(material),
+        EditorTool::Carve => None,
+        _ => return 0,
+    };
+
+    let side = 1i32 << asset.svo.max_depth;
+    let mut batch: Vec<(IVec3, Option<VoxelMaterial>)> = Vec::new();
+    let mut recorded: Vec<crate::undo::VoxelEdit> = Vec::new();
+    apply_brush(center, local_ri, local_r, |cell| {
+        if cell.x < 0
+            || cell.y < 0
+            || cell.z < 0
+            || cell.x >= side
+            || cell.y >= side
+            || cell.z >= side
+        {
+            return;
+        }
+        let before = asset.get_local_voxel(cell);
+        if before != after_mat {
+            batch.push((cell, after_mat));
+            recorded.push(crate::undo::VoxelEdit {
+                pos: cell,
+                before,
+                after: after_mat,
+            });
+        }
+    });
+
+    if batch.is_empty() {
+        return 0;
+    }
+    let changed = asset.apply_local_edits(batch);
+    if changed > 0 {
+        let label = match tool {
+            EditorTool::Paint => "Paint Entity",
+            EditorTool::Carve => "Carve Entity",
+            _ => "Edit Entity",
+        };
+        undo.push_entity_voxel_edit(
+            label,
+            entity,
+            prev_handle,
+            new_handle,
+            recorded,
+        );
+    }
+    changed
 }
 
 /// Apply paint/carve when [`CAPTURE_VOXEL_TOOL`] owns pointer capture (and
-/// editor is active), recording each drag as an atomic undo stroke.
+/// editor is active), routing to whichever of static [`VoxelWorld`] or a
+/// dynamic [`VoxelVolumeInstance`] was hit closest.
+#[allow(clippy::too_many_arguments)]
 fn apply_tool(
     capture: Res<PointerCaptureState>,
     state: Res<EditorState>,
     hit: Res<VoxelHit>,
     mut svo: ResMut<VoxelWorld>,
     mut undo: ResMut<VoxelUndoStack>,
+    mut volume_assets: Option<ResMut<Assets<VoxelVolumeAsset>>>,
+    mut volumes: Query<(Entity, &mut VoxelVolumeInstance)>,
 ) {
     if !state.enabled
         || !capture.is_owned_by(CAPTURE_VOXEL_TOOL)
@@ -358,6 +497,41 @@ fn apply_tool(
         }
         return;
     }
+
+    // Route to dynamic VoxelVolumeInstance if it was hit closer than static world.
+    if let Some(inst_hit) = hit.instance_hit {
+        if inst_hit.hit.t_world <= hit.world_t {
+            if let Some(assets) = volume_assets.as_deref_mut() {
+                let target_asset_id = volumes
+                    .get(inst_hit.entity)
+                    .ok()
+                    .map(|(_, i)| i.asset.id());
+                if let Some(asset_id) = target_asset_id {
+                    let shared_count = volumes
+                        .iter()
+                        .filter(|(_, i)| i.asset.id() == asset_id)
+                        .count();
+                    if let Ok((_, mut inst)) = volumes.get_mut(inst_hit.entity)
+                    {
+                        apply_brush_to_volume_instance(
+                            inst_hit.entity,
+                            &mut inst,
+                            shared_count,
+                            assets,
+                            &mut undo,
+                            state.active_tool,
+                            state.brush_size,
+                            state.current_material,
+                            inst_hit.hit.local_voxel,
+                            inst_hit.hit.local_normal,
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     let Some(ref info) = hit.hit else { return };
 
     if !undo.has_active_stroke() {
@@ -391,17 +565,22 @@ fn apply_tool(
 /// Undo (`Ctrl+Z`) and Redo (`Ctrl+Y`) via [`GlobalAction`].
 ///
 /// Undoes entity transform strokes first when an entity is selected (or when
-/// the voxel undo stack is empty), otherwise undoes voxel strokes.
+/// the voxel undo stack is empty), otherwise undoes voxel/entity/detach/bake
+/// strokes.
+#[allow(clippy::too_many_arguments)]
 fn undo_redo_shortcuts(
+    mut commands: Commands,
     global_actions: Res<ActionState<GlobalAction>>,
-    selected: Option<Res<kernel_introspect::SelectedEntities>>,
+    mut selected: Option<ResMut<kernel_introspect::SelectedEntities>>,
     mut svo: ResMut<VoxelWorld>,
     mut undo: ResMut<VoxelUndoStack>,
+    mut volume_assets: Option<ResMut<Assets<VoxelVolumeAsset>>>,
+    mut instances: Query<&mut VoxelVolumeInstance>,
     mut transform_undo: Option<ResMut<crate::gizmo::TransformUndoStack>>,
     mut transforms: Query<&mut Transform>,
 ) {
     let prefer_transform =
-        selected.is_some_and(|s| s.primary().is_some());
+        selected.as_deref().is_some_and(|s| s.primary().is_some());
 
     if global_actions.just_pressed(GlobalAction::Undo) {
         if let Some(ref mut t_undo) = transform_undo {
@@ -411,7 +590,13 @@ fn undo_redo_shortcuts(
                 return;
             }
         }
-        undo.undo(&mut svo);
+        undo.undo_full(
+            &mut svo,
+            volume_assets.as_deref_mut(),
+            &mut commands,
+            &mut instances,
+            selected.as_deref_mut(),
+        );
     } else if global_actions.just_pressed(GlobalAction::Redo) {
         if let Some(ref mut t_undo) = transform_undo {
             if (prefer_transform || undo.redo_len() == 0)
@@ -420,7 +605,13 @@ fn undo_redo_shortcuts(
                 return;
             }
         }
-        undo.redo(&mut svo);
+        undo.redo_full(
+            &mut svo,
+            volume_assets.as_deref_mut(),
+            &mut commands,
+            &mut instances,
+            selected.as_deref_mut(),
+        );
     }
 }
 
@@ -577,6 +768,91 @@ mod tests {
             .raycast_dda(ray.origin, *ray.direction, max_dist)
             .expect("ortho DDA hit");
         assert_eq!(dda.cell, IVec3::new(128, 128, 128));
+    }
+
+    #[test]
+    fn carving_shared_instance_forks_cow_and_undoes_cleanly() {
+        let mut world = World::new();
+        let mut vw = VoxelWorld::new(4);
+        let red = VoxelMaterial::new(220, 40, 40, 12);
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    vw.set_voxel(IVec3::new(x, y, z), red);
+                }
+            }
+        }
+        let asset = VoxelVolumeAsset::from_world_region(
+            &vw,
+            IVec3::ZERO,
+            IVec3::splat(3),
+        )
+        .unwrap();
+
+        let mut assets = Assets::<VoxelVolumeAsset>::default();
+        let shared = assets.add(asset);
+        world.insert_resource(vw);
+        world.insert_resource(assets);
+        world.init_resource::<VoxelUndoStack>();
+
+        let e_a = world
+            .spawn(VoxelVolumeInstance::new(shared.clone()))
+            .id();
+        let e_b = world
+            .spawn(VoxelVolumeInstance::new(shared.clone()))
+            .id();
+
+        let changed = {
+            let mut inst_a =
+                world.get::<VoxelVolumeInstance>(e_a).unwrap().clone();
+            let n = world.resource_scope(
+                |world, mut assets: Mut<Assets<VoxelVolumeAsset>>| {
+                    let mut undo = world.resource_mut::<VoxelUndoStack>();
+                    apply_brush_to_volume_instance(
+                        e_a,
+                        &mut inst_a,
+                        2,
+                        &mut assets,
+                        &mut undo,
+                        EditorTool::Carve,
+                        1,
+                        red,
+                        IVec3::new(1, 1, 1),
+                        IVec3::Y,
+                    )
+                },
+            );
+            *world.get_mut::<VoxelVolumeInstance>(e_a).unwrap() = inst_a;
+            n
+        };
+        assert!(changed > 0);
+
+        // CoW forked e_a while e_b keeps the untouched shared handle.
+        let h_a = world.get::<VoxelVolumeInstance>(e_a).unwrap().asset.clone();
+        let h_b = world.get::<VoxelVolumeInstance>(e_b).unwrap().asset.clone();
+        assert_ne!(h_a.id(), h_b.id());
+        assert_eq!(
+            world
+                .resource::<Assets<VoxelVolumeAsset>>()
+                .get(&h_a)
+                .unwrap()
+                .get_local_voxel(IVec3::new(1, 1, 1)),
+            None
+        );
+        assert_eq!(
+            world
+                .resource::<Assets<VoxelVolumeAsset>>()
+                .get(&h_b)
+                .unwrap()
+                .get_local_voxel(IVec3::new(1, 1, 1)),
+            Some(red)
+        );
+
+        // Undo restores the original shared handle on e_a.
+        assert!(VoxelUndoStack::undo_exclusive(&mut world));
+        let h_a_after =
+            world.get::<VoxelVolumeInstance>(e_a).unwrap().asset.clone();
+        assert_eq!(h_a_after.id(), h_b.id());
     }
 
     #[test]

@@ -43,7 +43,7 @@ struct RayMarchUniforms {
     lod_threshold:   f32,      //  4 bytes — Phase 4b: pixel screen-size threshold for LOD stop
     lod_softness:    f32,      //  4 bytes — Phase 4b: soft-band half-width around threshold
     debug_view_mode: u32,      //  4 bytes — 0=Lit, 1=Normals, 2=Depth, 3=Steps, 4=LOD
-    _pad3a:          u32,      //  4 bytes
+    instance_count:  u32,      // 4 bytes — active dynamic VoxelVolumeInstance count
     _pad3b:          u32,      //  4 bytes
     _pad3c:          u32,      //  4 bytes (explicit alignment to 16-byte boundary)
 }                              // Total: 224 bytes
@@ -58,8 +58,30 @@ struct SvoTransform {
     _pad:           u32,
 }
 
+// Per-instance dynamic VoxelVolumeInstance descriptor (matches Rust `GpuVoxelInstance`, 160 B)
+struct GpuVoxelInstance {
+    world_to_local_svo: mat4x4f,
+    nrm_col0:           vec4f,
+    nrm_col1:           vec4f,
+    nrm_col2:           vec4f,
+    tint:               vec4f,
+    bend_params:        vec4f,
+    node_base:          u32,
+    max_depth:          u32,
+    flags:              u32,
+    voxel_world_size:   f32,
+}
+
+// Flat binary BVH TLAS node (matches Rust `TlasNode`, 32 B)
+struct TlasNode {
+    aabb_min:      vec3f,
+    left_or_first: u32,
+    aabb_max:      vec3f,
+    count:         u32,
+}
+
 // ---------------------------------------------------------------------------
-// Bindings (group 0)
+// Bindings (group 0) — 6 storage buffers (<= 8 WebGPU guaranteed minimum)
 //
 // | Binding | Type                    | Content                               |
 // |---------|-------------------------|---------------------------------------|
@@ -67,19 +89,26 @@ struct SvoTransform {
 // |    1    | uniform                 | RayMarchUniforms                      |
 // |    2    | uniform                 | SvoTransform                          |
 // |    3    | storage<read_write>     | depth_buffer array<f32>               |
-// |    4    | storage<read_write>     | color_buffer array<f32>               |
+// |    4    | texture_storage_2d      | color_texture rgba16float             |
 // |    5    | storage<read>           | page_table array<u32> (Phase 4a)      |
+// |    6    | storage<read>           | instance_nodes array<vec2u> (2.7b.2)  |
+// |    7    | storage<read>           | instances array<GpuVoxelInstance>     |
+// |    8    | storage<read>           | tlas_nodes array<TlasNode>            |
 // ---------------------------------------------------------------------------
 
-@group(0) @binding(0) var<storage, read>       octree:       array<vec2u>;
-@group(0) @binding(1) var<uniform>             uniforms:     RayMarchUniforms;
-@group(0) @binding(2) var<uniform>             svo_tf:       SvoTransform;
+@group(0) @binding(0) var<storage, read>       octree:         array<vec2u>;
+@group(0) @binding(1) var<uniform>             uniforms:       RayMarchUniforms;
+@group(0) @binding(2) var<uniform>             svo_tf:         SvoTransform;
 // depth_buffer: one f32 per pixel — NDC depth at first hit
-@group(0) @binding(3) var<storage, read_write> depth_buffer:  array<f32>;
+@group(0) @binding(3) var<storage, read_write> depth_buffer:   array<f32>;
 // color_texture: rgba16float 2D storage texture written directly by compute
-@group(0) @binding(4) var                      color_texture: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(4) var                      color_texture:  texture_storage_2d<rgba16float, write>;
 // page_table: virtual page_id → physical base node index; 0xFFFFFFFF = not resident
-@group(0) @binding(5) var<storage, read>       page_table:    array<u32>;
+@group(0) @binding(5) var<storage, read>       page_table:     array<u32>;
+// Dynamic VoxelVolumeInstance node slab pool, instance descriptors, and flat BVH TLAS
+@group(0) @binding(6) var<storage, read>       instance_nodes: array<vec2u>;
+@group(0) @binding(7) var<storage, read>       instances:      array<GpuVoxelInstance>;
+@group(0) @binding(8) var<storage, read>       tlas_nodes:     array<TlasNode>;
 
 // ---------------------------------------------------------------------------
 // Blit bindings (group 1, separate pipeline — compiled from same file)
@@ -1004,6 +1033,376 @@ fn svo_trace_occlusion(
 }
 
 // ---------------------------------------------------------------------------
+// Dynamic VoxelVolumeInstance TLAS & Local SVO Traversal (Task 2.7b.2)
+// ---------------------------------------------------------------------------
+
+const INST_FLAG_CAST_SHADOWS: u32 = 1u;
+
+fn tlas_ray_aabb(
+    ro:     vec3f,
+    inv_rd: vec3f,
+    bmin:   vec3f,
+    bmax:   vec3f,
+    t_max:  f32,
+) -> f32 {
+    let t1    = (bmin - ro) * inv_rd;
+    let t2    = (bmax - ro) * inv_rd;
+    let tmin  = min(t1, t2);
+    let tmax  = max(t1, t2);
+    let enter = max(max(tmin.x, tmin.y), tmin.z);
+    let exit  = min(min(tmax.x, tmax.y), tmax.z);
+    if enter <= exit && exit > 0.0 && enter < t_max {
+        return max(enter, 0.0);
+    }
+    return 1e30;
+}
+
+// Popcount-packed local SVO traversal for a single GpuVoxelInstance.
+// `ro_svo` and unit `rd_svo_u` are in [0, 1]^3 local SVO space.
+// Returns hit with `t_hit` in world meters and world-space unit normal.
+fn traverse_svo_local(
+    inst:                GpuVoxelInstance,
+    ro_svo:              vec3f,
+    rd_svo_u:            vec3f,
+    max_t_svo:           f32,
+    inv_rd_len:          f32,
+    lod_pixel_threshold: f32,
+    fw_coeff:            f32,
+) -> TraversalResult {
+    let root       = dda_setup_mirrored(ro_svo, rd_svo_u);
+    let root_enter = max(max(root.t0.x, root.t0.y), root.t0.z);
+    let root_exit  = min(min(root.t1.x, root.t1.y), root.t1.z);
+    if root_enter >= root_exit || root_exit <= 0.0 || root_enter >= max_t_svo {
+        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u);
+    }
+
+    var inv_rd = 1.0 / rd_svo_u;
+    if abs(inv_rd.x) > 1e15 { inv_rd.x = 1e15 * sign(inv_rd.x + 1e-30); }
+    if abs(inv_rd.y) > 1e15 { inv_rd.y = 1e15 * sign(inv_rd.y + 1e-30); }
+    if abs(inv_rd.z) > 1e15 { inv_rd.z = 1e15 * sign(inv_rd.z + 1e-30); }
+
+    var stack: array<StackEntry, 12>;
+    let root_tm = (root.t0 + root.t1) * 0.5;
+    stack[0] = StackEntry(
+        0u,
+        0u,
+        vec3f(0.0),
+        1.0,
+        root.t0,
+        root.t1,
+        dda_first_octant(root.t0, root_tm),
+    );
+    var sp: u32        = 1u;
+    var steps: u32     = 0u;
+    let mirror_mask    = root.mirror_mask;
+    let base           = inst.node_base;
+    let side_world     = inst.voxel_world_size * f32(1u << inst.max_depth);
+
+    while sp > 0u {
+        steps += 1u;
+        let top        = sp - 1u;
+        let entry      = stack[top];
+        let t0         = entry.t0;
+        let t1         = entry.t1;
+        let t_enter    = max(max(max(t0.x, t0.y), t0.z), 0.0);
+        let t_exit     = min(min(t1.x, t1.y), t1.z);
+        if t_enter >= max_t_svo {
+            sp -= 1u;
+            continue;
+        }
+
+        let node  = instance_nodes[base + entry.node_idx];
+        let cp    = node.x;
+        let cd    = node.y;
+        let cmask = svo_child_mask(cp);
+
+        if cmask == 0u {
+            sp -= 1u;
+            if cd == 0u {
+                continue;
+            }
+            let n_min    = entry.aabb_min;
+            let n_size   = entry.aabb_size;
+            let n_max    = n_min + vec3f(n_size);
+            let sdf_type = unpack_sdf_type(cd);
+            let half     = n_size * 0.5;
+            let center   = n_min + vec3f(half);
+
+            var t_entry    = t_enter;
+            var local_nrm  = vec3f(0.0, 1.0, 0.0);
+            var leaf_hit   = false;
+
+            if sdf_type == 0u {
+                leaf_hit  = true;
+                local_nrm = box_entry_normal(ro_svo, inv_rd, n_min, n_max);
+            } else {
+                let sdf_res = intersect_sdf_leaf(
+                    ro_svo, rd_svo_u, t_enter, t_exit, center, half, sdf_type, false
+                );
+                if sdf_res.hit && sdf_res.t_entry < max_t_svo {
+                    t_entry   = sdf_res.t_entry;
+                    leaf_hit  = true;
+                    let p_hit = ro_svo + rd_svo_u * t_entry;
+                    local_nrm = eval_voxel_normal(p_hit - center, half, sdf_type);
+                }
+            }
+
+            if leaf_hit {
+                let nrm_mat = mat3x3f(inst.nrm_col0.xyz, inst.nrm_col1.xyz, inst.nrm_col2.xyz);
+                let w_nrm   = normalize(nrm_mat * local_nrm);
+                let col     = unpack_base_color(cd) * inst.tint.rgb;
+                return TraversalResult(
+                    true,
+                    col,
+                    1.0,
+                    t_entry * inv_rd_len,
+                    w_nrm,
+                    unpack_roughness(cd),
+                    unpack_metallic(cd),
+                    false,
+                    1.0,
+                    steps,
+                    entry.depth,
+                );
+            }
+            continue;
+        }
+
+        // Optional secondary-ray LOD cutoff for coarse reflection/bounce rays.
+        if lod_pixel_threshold > 0.0 && cd != 0u {
+            let t_world_est = t_enter * inv_rd_len;
+            let node_px     = (entry.aabb_size * side_world) / max(fw_coeff * t_world_est, 1e-6);
+            if node_px < lod_pixel_threshold {
+                sp -= 1u;
+                let nrm_mat = mat3x3f(inst.nrm_col0.xyz, inst.nrm_col1.xyz, inst.nrm_col2.xyz);
+                let local_n = box_entry_normal(ro_svo, inv_rd, entry.aabb_min, entry.aabb_min + vec3f(entry.aabb_size));
+                let w_nrm   = normalize(nrm_mat * local_n);
+                let col     = unpack_base_color(cd) * inst.tint.rgb;
+                return TraversalResult(
+                    true,
+                    col,
+                    1.0,
+                    t_enter * inv_rd_len,
+                    w_nrm,
+                    unpack_roughness(cd),
+                    unpack_metallic(cd),
+                    false,
+                    1.0,
+                    steps,
+                    entry.depth,
+                );
+            }
+        }
+
+        let tm         = (t0 + t1) * 0.5;
+        let child_size = entry.aabb_size * 0.5;
+        let fc         = svo_first_child(cp);
+        var oct        = entry.next_oct;
+        var descended  = false;
+
+        while oct < 8u {
+            let next    = dda_advance_octant(oct, tm, t1);
+            let real_ci = oct ^ mirror_mask;
+            if (cmask & (1u << real_ci)) != 0u {
+                let ct0 = vec3f(
+                    select(t0.x, tm.x, (oct & 1u) != 0u),
+                    select(t0.y, tm.y, (oct & 2u) != 0u),
+                    select(t0.z, tm.z, (oct & 4u) != 0u),
+                );
+                let ct1 = vec3f(
+                    select(tm.x, t1.x, (oct & 1u) != 0u),
+                    select(tm.y, t1.y, (oct & 2u) != 0u),
+                    select(tm.z, t1.z, (oct & 4u) != 0u),
+                );
+                let c_enter = max(max(ct0.x, ct0.y), ct0.z);
+                let c_exit  = min(min(ct1.x, ct1.y), ct1.z);
+                if c_enter < c_exit && c_exit > 0.0 && max(c_enter, 0.0) < max_t_svo {
+                    stack[top].next_oct = next;
+                    if sp < 12u {
+                        let ox    = f32(real_ci & 1u);
+                        let oy    = f32((real_ci >> 1u) & 1u);
+                        let oz    = f32((real_ci >> 2u) & 1u);
+                        let c_min = entry.aabb_min + vec3f(ox, oy, oz) * child_size;
+                        let ctm   = (ct0 + ct1) * 0.5;
+                        let rank  = countOneBits(cmask & ((1u << real_ci) - 1u));
+                        stack[sp] = StackEntry(
+                            fc + rank,
+                            entry.depth + 1u,
+                            c_min,
+                            child_size,
+                            ct0,
+                            ct1,
+                            dda_first_octant(ct0, ctm),
+                        );
+                        sp += 1u;
+                    }
+                    descended = true;
+                    break;
+                }
+            }
+            oct = next;
+        }
+
+        if !descended {
+            sp -= 1u;
+        }
+    }
+
+    return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, steps, 0u);
+}
+
+// Traverse flat binary BVH TLAS in world space, returning closest instance hit
+// with `t_hit` in world meters.
+fn traverse_tlas(
+    ro_world:            vec3f,
+    rd_world:            vec3f,
+    t_max_world:         f32,
+    lod_pixel_threshold: f32,
+    fw_coeff:            f32,
+) -> TraversalResult {
+    var best = TraversalResult(false, vec3f(0.0), 0.0, t_max_world, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u);
+    if uniforms.instance_count == 0u {
+        return best;
+    }
+
+    var inv_rd = 1.0 / rd_world;
+    if abs(inv_rd.x) > 1e15 { inv_rd.x = 1e15 * sign(inv_rd.x + 1e-30); }
+    if abs(inv_rd.y) > 1e15 { inv_rd.y = 1e15 * sign(inv_rd.y + 1e-30); }
+    if abs(inv_rd.z) > 1e15 { inv_rd.z = 1e15 * sign(inv_rd.z + 1e-30); }
+
+    let root_node = tlas_nodes[0u];
+    if tlas_ray_aabb(ro_world, inv_rd, root_node.aabb_min, root_node.aabb_max, best.t_hit) >= best.t_hit {
+        return best;
+    }
+
+    var stack: array<u32, 32>;
+    stack[0] = 0u;
+    var sp: u32 = 1u;
+    var total_steps: u32 = 0u;
+
+    while sp > 0u {
+        sp -= 1u;
+        let node = tlas_nodes[stack[sp]];
+        total_steps += 1u;
+        if tlas_ray_aabb(ro_world, inv_rd, node.aabb_min, node.aabb_max, best.t_hit) >= best.t_hit {
+            continue;
+        }
+
+        if node.count > 0u {
+            let start = node.left_or_first;
+            let end   = start + node.count;
+            for (var i = start; i < end; i++) {
+                let inst     = instances[i];
+                let ro_svo   = (inst.world_to_local_svo * vec4f(ro_world, 1.0)).xyz;
+                let rd_raw   = (inst.world_to_local_svo * vec4f(rd_world, 0.0)).xyz;
+                let rd_len   = length(rd_raw);
+                if rd_len < 1e-12 {
+                    continue;
+                }
+                let inv_len  = 1.0 / rd_len;
+                let rd_u     = rd_raw * inv_len;
+                let max_t_l  = best.t_hit * rd_len;
+                let res      = traverse_svo_local(
+                    inst, ro_svo, rd_u, max_t_l, inv_len, lod_pixel_threshold, fw_coeff
+                );
+                total_steps += res.steps;
+                if res.hit && res.t_hit < best.t_hit {
+                    best = res;
+                }
+            }
+        } else {
+            let left_idx  = node.left_or_first;
+            let right_idx = left_idx + 1u;
+            let ln        = tlas_nodes[left_idx];
+            let rn        = tlas_nodes[right_idx];
+            let tl        = tlas_ray_aabb(ro_world, inv_rd, ln.aabb_min, ln.aabb_max, best.t_hit);
+            let tr        = tlas_ray_aabb(ro_world, inv_rd, rn.aabb_min, rn.aabb_max, best.t_hit);
+            // Push farther child first so nearer child pops first.
+            if tl < tr {
+                if tr < best.t_hit && sp < 32u { stack[sp] = right_idx; sp += 1u; }
+                if tl < best.t_hit && sp < 32u { stack[sp] = left_idx;  sp += 1u; }
+            } else {
+                if tl < best.t_hit && sp < 32u { stack[sp] = left_idx;  sp += 1u; }
+                if tr < best.t_hit && sp < 32u { stack[sp] = right_idx; sp += 1u; }
+            }
+        }
+    }
+
+    best.steps = total_steps;
+    return best;
+}
+
+// Fast shadow occlusion query against all shadow-casting TLAS instances.
+fn tlas_trace_occlusion(
+    ro_world:    vec3f,
+    rd_world:    vec3f,
+    max_t_world: f32,
+) -> bool {
+    if uniforms.instance_count == 0u {
+        return false;
+    }
+
+    var inv_rd = 1.0 / rd_world;
+    if abs(inv_rd.x) > 1e15 { inv_rd.x = 1e15 * sign(inv_rd.x + 1e-30); }
+    if abs(inv_rd.y) > 1e15 { inv_rd.y = 1e15 * sign(inv_rd.y + 1e-30); }
+    if abs(inv_rd.z) > 1e15 { inv_rd.z = 1e15 * sign(inv_rd.z + 1e-30); }
+
+    let root_node = tlas_nodes[0u];
+    if tlas_ray_aabb(ro_world, inv_rd, root_node.aabb_min, root_node.aabb_max, max_t_world) >= max_t_world {
+        return false;
+    }
+
+    var stack: array<u32, 32>;
+    stack[0] = 0u;
+    var sp: u32 = 1u;
+
+    while sp > 0u {
+        sp -= 1u;
+        let node = tlas_nodes[stack[sp]];
+        if tlas_ray_aabb(ro_world, inv_rd, node.aabb_min, node.aabb_max, max_t_world) >= max_t_world {
+            continue;
+        }
+        if node.count > 0u {
+            let start = node.left_or_first;
+            let end   = start + node.count;
+            for (var i = start; i < end; i++) {
+                let inst = instances[i];
+                if (inst.flags & INST_FLAG_CAST_SHADOWS) == 0u {
+                    continue;
+                }
+                let ro_svo  = (inst.world_to_local_svo * vec4f(ro_world, 1.0)).xyz;
+                let rd_raw  = (inst.world_to_local_svo * vec4f(rd_world, 0.0)).xyz;
+                let rd_len  = length(rd_raw);
+                if rd_len < 1e-12 {
+                    continue;
+                }
+                let inv_len = 1.0 / rd_len;
+                let rd_u    = rd_raw * inv_len;
+                let max_t_l = max_t_world * rd_len;
+                let res     = traverse_svo_local(inst, ro_svo, rd_u, max_t_l, inv_len, 2.5, 0.002);
+                if res.hit {
+                    return true;
+                }
+            }
+        } else {
+            let left_idx  = node.left_or_first;
+            let right_idx = left_idx + 1u;
+            let ln        = tlas_nodes[left_idx];
+            let rn        = tlas_nodes[right_idx];
+            if tlas_ray_aabb(ro_world, inv_rd, ln.aabb_min, ln.aabb_max, max_t_world) < max_t_world && sp < 32u {
+                stack[sp] = left_idx;
+                sp += 1u;
+            }
+            if tlas_ray_aabb(ro_world, inv_rd, rn.aabb_min, rn.aabb_max, max_t_world) < max_t_world && sp < 32u {
+                stack[sp] = right_idx;
+                sp += 1u;
+            }
+        }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // Compute entry point — ray march
 // ---------------------------------------------------------------------------
 
@@ -1064,7 +1463,17 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
     // Pixel footprint coefficient: fw = 2 * t_world / (cot_half_fov * height)
     let fw_coeff = 2.0 / (uniforms.cot_half_fov * uniforms.resolution.y);
 
-    let result = traverse_svo(ro_svo, rd_svo, inv_rd, t_scale, fw_coeff, gid.xy);
+    var result = traverse_svo(ro_svo, rd_svo, inv_rd, t_scale, fw_coeff, gid.xy);
+    if uniforms.instance_count > 0u {
+        let world_t_max = select(1e30, result.t_hit * svo_tf.world_size, result.hit);
+        let tlas_res    = traverse_tlas(ro_world, rd_world, world_t_max, 0.0, fw_coeff);
+        let total_steps = result.steps + tlas_res.steps;
+        if tlas_res.hit {
+            result       = tlas_res;
+            result.t_hit = tlas_res.t_hit * svo_tf.inv_world_size;
+        }
+        result.steps = total_steps;
+    }
 
     let uv_x = (f32(gid.x) + 0.5) / uniforms.resolution.x;
     if uniforms.debug_view_mode != 0u
@@ -1135,19 +1544,23 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
 
     // Iterative bounce loop (Phase 2b).  WGSL has no function recursion, so
     // reflections use an explicit loop capped at max_bounces.
-    var final_color   = vec3f(0.0);
-    var throughput    = vec3f(1.0);
-    var bounce_ro     = ro_svo;
-    var bounce_rd     = rd_svo;
-    var bounce_result = result;
-    var first_t       = result.t_hit;
+    var final_color     = vec3f(0.0);
+    var throughput      = vec3f(1.0);
+    var bounce_ro       = ro_svo;
+    var bounce_rd       = rd_svo;
+    var bounce_ro_world = ro_world;
+    var bounce_rd_world = rd_world;
+    var bounce_result   = result;
+    var first_t         = result.t_hit;
+    let light_dir_unit  = normalize(uniforms.light_dir);
+    let world_bias      = max(origin_bias * svo_tf.world_size, 0.01);
 
     for (var bounce = 0u; bounce <= uniforms.max_bounces; bounce++) {
         let normal   = bounce_result.normal;
         // Un-premultiply the accumulated colour to get the bare surface colour.
         let base_col = bounce_result.color / max(bounce_result.alpha, 0.001);
 
-        // ---- Shadow ray (Phase 2b) ----
+        // ---- Shadow ray (Phase 2b + Task 2.7b.2 TLAS) ----
         var shadow = 1.0;
         if shadow_en && dot(normal, uniforms.light_dir) > 0.0 {
             // Hit point in SVO space: t_raw = t_hit_svo_normalised * world_size
@@ -1161,9 +1574,15 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             if abs(shad_inv.z) > 1e15 { shad_inv.z = 1e15 * sign(shad_inv.z + 1e-30); }
 
             // Shadow max_t: world-space distance = SVO-space t parameter.
-            let occluded = svo_trace_occlusion(
+            var occluded = svo_trace_occlusion(
                 shadow_orig, light_dir_svo, shad_inv, uniforms.max_shadow_dist
             );
+            if !occluded && uniforms.instance_count > 0u {
+                let shadow_orig_world = bounce_ro_world + bounce_rd_world * t_raw + normal * world_bias;
+                occluded = tlas_trace_occlusion(
+                    shadow_orig_world, light_dir_unit, uniforms.max_shadow_dist
+                );
+            }
             shadow = select(1.0, 0.0, occluded);
         }
 
@@ -1205,10 +1624,12 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             throughput  *= fresnel;
 
             // Compute reflected ray from the hit point.
-            let t_raw      = bounce_result.t_hit * svo_tf.world_size;
-            let hit_p      = bounce_ro + bounce_rd * t_raw;
-            let refl_orig  = hit_p + normal * origin_bias;
-            let refl_rd    = reflect(bounce_rd, normal);
+            let t_raw           = bounce_result.t_hit * svo_tf.world_size;
+            let hit_p           = bounce_ro + bounce_rd * t_raw;
+            let refl_orig       = hit_p + normal * origin_bias;
+            let refl_rd         = reflect(bounce_rd, normal);
+            let refl_orig_world = bounce_ro_world + bounce_rd_world * t_raw + normal * world_bias;
+            let refl_rd_world   = normalize(reflect(bounce_rd_world, normal));
 
             var refl_inv = 1.0 / refl_rd;
             if abs(refl_inv.x) > 1e15 { refl_inv.x = 1e15 * sign(refl_inv.x + 1e-30); }
@@ -1216,15 +1637,25 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             if abs(refl_inv.z) > 1e15 { refl_inv.z = 1e15 * sign(refl_inv.z + 1e-30); }
 
             // Cone-widened secondary reflection ray (2.5x coarser LOD footprint).
-            let next = traverse_svo(refl_orig, refl_rd, refl_inv, t_scale, fw_coeff * 2.5, gid.xy);
+            var next = traverse_svo(refl_orig, refl_rd, refl_inv, t_scale, fw_coeff * 2.5, gid.xy);
+            if uniforms.instance_count > 0u {
+                let next_t_max = select(1e30, next.t_hit * svo_tf.world_size, next.hit);
+                let tlas_next  = traverse_tlas(refl_orig_world, refl_rd_world, next_t_max, 2.0, fw_coeff * 2.5);
+                if tlas_next.hit {
+                    next       = tlas_next;
+                    next.t_hit = tlas_next.t_hit * svo_tf.inv_world_size;
+                }
+            }
             if !next.hit {
                 final_color += throughput
                              * vec3f(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B);
                 break;
             }
-            bounce_ro     = refl_orig;
-            bounce_rd     = refl_rd;
-            bounce_result = next;
+            bounce_ro       = refl_orig;
+            bounce_rd       = refl_rd;
+            bounce_ro_world = refl_orig_world;
+            bounce_rd_world = refl_rd_world;
+            bounce_result   = next;
         } else if can_refract {
             // Refraction ray (Phase 2b infrastructure).
             // bounce_result.transparent is always false until the atom system

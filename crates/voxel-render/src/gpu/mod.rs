@@ -14,9 +14,17 @@
 //! ```
 
 mod double_bind_groups;
+pub mod instance_tlas;
 pub mod svo_page_table;
 pub mod svo_transform;
 pub use double_bind_groups::DoubleBindGroups;
+pub use instance_tlas::{
+    GpuVoxelInstance,
+    InstanceNodePool,
+    InstanceTlasGpuBuffers,
+    TlasNode,
+    TlasStats,
+};
 pub use svo_page_table::SvoPageTableBuffer;
 pub use svo_transform::SvoTransformBuffer;
 

@@ -5,8 +5,11 @@
 //! voxels dirty for incremental GPU upload.
 
 use bevy::prelude::*;
+use kernel_introspect::SelectedEntities;
 use voxel_svo::svo::{
     VoxelMaterial,
+    VoxelVolumeAsset,
+    VoxelVolumeInstance,
     VoxelWorld,
 };
 
@@ -25,11 +28,43 @@ pub struct VoxelStroke {
     pub edits: Vec<VoxelEdit>,
 }
 
-/// Bevy resource holding bounded undo and redo stacks for [`VoxelWorld`].
+/// Snapshot of a [`VoxelVolumeInstance`] entity used for atomic Detach/Bake undo.
+#[derive(Clone, Debug)]
+pub struct DetachedEntitySnapshot {
+    pub entity: Option<Entity>,
+    pub name: String,
+    pub transform: Transform,
+    pub instance: VoxelVolumeInstance,
+}
+
+/// Unified undo/redo entry covering static [`VoxelWorld`] strokes, CoW
+/// [`VoxelVolumeInstance`] local edits, and atomic Detach/Bake conversions.
+#[derive(Clone, Debug)]
+pub enum UndoEntry {
+    WorldStroke(VoxelStroke),
+    EntityVoxelEdit {
+        label: String,
+        entity: Entity,
+        prev_handle: Handle<VoxelVolumeAsset>,
+        new_handle: Handle<VoxelVolumeAsset>,
+        edits: Vec<VoxelEdit>,
+    },
+    DetachToEntity {
+        snapshot: DetachedEntitySnapshot,
+        world_edits: Vec<VoxelEdit>,
+    },
+    BakeEntityToWorld {
+        snapshot: DetachedEntitySnapshot,
+        world_edits: Vec<VoxelEdit>,
+    },
+}
+
+/// Bevy resource holding bounded undo and redo stacks for [`VoxelWorld`] and
+/// [`VoxelVolumeInstance`] operations.
 #[derive(Resource)]
 pub struct VoxelUndoStack {
-    undo: Vec<VoxelStroke>,
-    redo: Vec<VoxelStroke>,
+    undo: Vec<UndoEntry>,
+    redo: Vec<UndoEntry>,
     active: Option<VoxelStroke>,
     max_history: usize,
 }
@@ -47,6 +82,14 @@ impl VoxelUndoStack {
             redo: Vec::new(),
             active: None,
             max_history: max_history.max(1),
+        }
+    }
+
+    fn push_entry(&mut self, entry: UndoEntry) {
+        self.redo.clear();
+        self.undo.push(entry);
+        if self.undo.len() > self.max_history {
+            self.undo.remove(0);
         }
     }
 
@@ -94,11 +137,7 @@ impl VoxelUndoStack {
         if stroke.edits.is_empty() {
             return;
         }
-        self.redo.clear();
-        self.undo.push(stroke);
-        if self.undo.len() > self.max_history {
-            self.undo.remove(0);
-        }
+        self.push_entry(UndoEntry::WorldStroke(stroke));
     }
 
     /// Push a pre-built stroke onto the undo stack if non-empty.
@@ -110,51 +149,496 @@ impl VoxelUndoStack {
         if stroke.edits.is_empty() {
             return;
         }
-        self.redo.clear();
-        self.undo.push(stroke);
-        if self.undo.len() > self.max_history {
-            self.undo.remove(0);
+        self.push_entry(UndoEntry::WorldStroke(stroke));
+    }
+
+    /// Push a CoW local edit on a [`VoxelVolumeInstance`] onto the undo stack.
+    pub fn push_entity_voxel_edit(
+        &mut self,
+        label: impl Into<String>,
+        entity: Entity,
+        prev_handle: Handle<VoxelVolumeAsset>,
+        new_handle: Handle<VoxelVolumeAsset>,
+        edits: Vec<VoxelEdit>,
+    ) {
+        self.commit_stroke();
+        if edits.is_empty() && prev_handle.id() == new_handle.id() {
+            return;
         }
+        self.push_entry(UndoEntry::EntityVoxelEdit {
+            label: label.into(),
+            entity,
+            prev_handle,
+            new_handle,
+            edits,
+        });
+    }
+
+    /// Push an atomic Detach Selection → Voxel Entity action onto the undo stack.
+    pub fn push_detach_to_entity(
+        &mut self,
+        snapshot: DetachedEntitySnapshot,
+        world_edits: Vec<VoxelEdit>,
+    ) {
+        self.commit_stroke();
+        self.push_entry(UndoEntry::DetachToEntity {
+            snapshot,
+            world_edits,
+        });
+    }
+
+    /// Push an atomic Bake Entity → World SVO action onto the undo stack.
+    pub fn push_bake_entity_to_world(
+        &mut self,
+        snapshot: DetachedEntitySnapshot,
+        world_edits: Vec<VoxelEdit>,
+    ) {
+        self.commit_stroke();
+        self.push_entry(UndoEntry::BakeEntityToWorld {
+            snapshot,
+            world_edits,
+        });
     }
 
     pub fn has_active_stroke(&self) -> bool {
         self.active.is_some()
     }
 
-    /// Undo the most recent stroke, returning `true` if a stroke was undone.
+    /// Undo the most recent world stroke, returning `true` if undone.
+    ///
+    /// For entries that also mutate [`VoxelVolumeInstance`] assets or spawn/
+    /// despawn entities, prefer [`Self::undo_full`] or [`Self::undo_exclusive`].
     pub fn undo(
         &mut self,
         world: &mut VoxelWorld,
     ) -> bool {
         self.commit_stroke();
-        let Some(stroke) = self.undo.pop() else {
+        let Some(entry) = self.undo.pop() else {
             return false;
         };
-        for edit in stroke.edits.iter().rev() {
-            match edit.before {
-                Some(mat) => world.set_voxel(edit.pos, mat),
-                None => world.remove_voxel(edit.pos),
-            }
+        match entry {
+            UndoEntry::WorldStroke(stroke) => {
+                for edit in stroke.edits.iter().rev() {
+                    match edit.before {
+                        Some(mat) => world.set_voxel(edit.pos, mat),
+                        None => world.remove_voxel(edit.pos),
+                    }
+                }
+                self.redo.push(UndoEntry::WorldStroke(stroke));
+                true
+            },
+            other => {
+                self.undo.push(other);
+                false
+            },
         }
-        self.redo.push(stroke);
-        true
     }
 
-    /// Redo the most recently undone stroke, returning `true` if re-applied.
+    /// Redo the most recently undone world stroke, returning `true` if re-applied.
     pub fn redo(
         &mut self,
         world: &mut VoxelWorld,
     ) -> bool {
-        let Some(stroke) = self.redo.pop() else {
+        let Some(entry) = self.redo.pop() else {
             return false;
         };
-        for edit in &stroke.edits {
-            match edit.after {
-                Some(mat) => world.set_voxel(edit.pos, mat),
-                None => world.remove_voxel(edit.pos),
-            }
+        match entry {
+            UndoEntry::WorldStroke(stroke) => {
+                for edit in &stroke.edits {
+                    match edit.after {
+                        Some(mat) => world.set_voxel(edit.pos, mat),
+                        None => world.remove_voxel(edit.pos),
+                    }
+                }
+                self.undo.push(UndoEntry::WorldStroke(stroke));
+                true
+            },
+            other => {
+                self.redo.push(other);
+                false
+            },
         }
-        self.undo.push(stroke);
+    }
+
+    /// Undo the most recent entry (WorldStroke, EntityVoxelEdit, Detach, or Bake).
+    pub fn undo_full(
+        &mut self,
+        world: &mut VoxelWorld,
+        assets: Option<&mut Assets<VoxelVolumeAsset>>,
+        commands: &mut Commands,
+        instances: &mut Query<&mut VoxelVolumeInstance>,
+        mut selected: Option<&mut SelectedEntities>,
+    ) -> bool {
+        self.commit_stroke();
+        let Some(mut entry) = self.undo.pop() else {
+            return false;
+        };
+        match &mut entry {
+            UndoEntry::WorldStroke(stroke) => {
+                for edit in stroke.edits.iter().rev() {
+                    match edit.before {
+                        Some(mat) => world.set_voxel(edit.pos, mat),
+                        None => world.remove_voxel(edit.pos),
+                    }
+                }
+            },
+            UndoEntry::EntityVoxelEdit {
+                entity,
+                prev_handle,
+                new_handle,
+                edits,
+                ..
+            } => {
+                let forked = prev_handle.id() != new_handle.id();
+                if let Ok(mut inst) = instances.get_mut(*entity) {
+                    if forked {
+                        inst.asset = prev_handle.clone();
+                    } else if let Some(assets) = assets {
+                        if let Some(asset) = assets.get_mut(&inst.asset) {
+                            let revert = edits
+                                .iter()
+                                .rev()
+                                .map(|e| (e.pos, e.before));
+                            asset.apply_local_edits(revert);
+                        }
+                    }
+                }
+            },
+            UndoEntry::DetachToEntity {
+                snapshot,
+                world_edits,
+            } => {
+                if let Some(e) = snapshot.entity.take() {
+                    commands.entity(e).despawn();
+                    if let Some(sel) = selected.as_deref_mut() {
+                        sel.clear_entities();
+                    }
+                }
+                for edit in world_edits.iter().rev() {
+                    match edit.before {
+                        Some(mat) => world.set_voxel(edit.pos, mat),
+                        None => world.remove_voxel(edit.pos),
+                    }
+                }
+            },
+            UndoEntry::BakeEntityToWorld {
+                snapshot,
+                world_edits,
+            } => {
+                for edit in world_edits.iter().rev() {
+                    match edit.before {
+                        Some(mat) => world.set_voxel(edit.pos, mat),
+                        None => world.remove_voxel(edit.pos),
+                    }
+                }
+                let e = commands
+                    .spawn((
+                        Name::new(snapshot.name.clone()),
+                        snapshot.transform,
+                        snapshot.instance.clone(),
+                    ))
+                    .id();
+                snapshot.entity = Some(e);
+                if let Some(sel) = selected.as_deref_mut() {
+                    sel.select_single(e);
+                }
+            },
+        }
+        self.redo.push(entry);
+        true
+    }
+
+    /// Redo the most recently undone entry (WorldStroke, EntityVoxelEdit, Detach, or Bake).
+    pub fn redo_full(
+        &mut self,
+        world: &mut VoxelWorld,
+        assets: Option<&mut Assets<VoxelVolumeAsset>>,
+        commands: &mut Commands,
+        instances: &mut Query<&mut VoxelVolumeInstance>,
+        mut selected: Option<&mut SelectedEntities>,
+    ) -> bool {
+        let Some(mut entry) = self.redo.pop() else {
+            return false;
+        };
+        match &mut entry {
+            UndoEntry::WorldStroke(stroke) => {
+                for edit in &stroke.edits {
+                    match edit.after {
+                        Some(mat) => world.set_voxel(edit.pos, mat),
+                        None => world.remove_voxel(edit.pos),
+                    }
+                }
+            },
+            UndoEntry::EntityVoxelEdit {
+                entity,
+                prev_handle,
+                new_handle,
+                edits,
+                ..
+            } => {
+                let forked = prev_handle.id() != new_handle.id();
+                if let Ok(mut inst) = instances.get_mut(*entity) {
+                    if forked {
+                        inst.asset = new_handle.clone();
+                    } else if let Some(assets) = assets {
+                        if let Some(asset) = assets.get_mut(&inst.asset) {
+                            let reapply =
+                                edits.iter().map(|e| (e.pos, e.after));
+                            asset.apply_local_edits(reapply);
+                        }
+                    }
+                }
+            },
+            UndoEntry::DetachToEntity {
+                snapshot,
+                world_edits,
+            } => {
+                for edit in world_edits.iter() {
+                    match edit.after {
+                        Some(mat) => world.set_voxel(edit.pos, mat),
+                        None => world.remove_voxel(edit.pos),
+                    }
+                }
+                let e = commands
+                    .spawn((
+                        Name::new(snapshot.name.clone()),
+                        snapshot.transform,
+                        snapshot.instance.clone(),
+                    ))
+                    .id();
+                snapshot.entity = Some(e);
+                if let Some(sel) = selected.as_deref_mut() {
+                    sel.select_single(e);
+                }
+            },
+            UndoEntry::BakeEntityToWorld {
+                snapshot,
+                world_edits,
+            } => {
+                if let Some(e) = snapshot.entity.take() {
+                    commands.entity(e).despawn();
+                    if let Some(sel) = selected.as_deref_mut() {
+                        sel.clear_entities();
+                    }
+                }
+                for edit in world_edits.iter() {
+                    match edit.after {
+                        Some(mat) => world.set_voxel(edit.pos, mat),
+                        None => world.remove_voxel(edit.pos),
+                    }
+                }
+            },
+        }
+        self.undo.push(entry);
+        true
+    }
+
+    /// Exclusive-world undo helper for HUD/command-palette dispatchers.
+    pub fn undo_exclusive(world: &mut World) -> bool {
+        let mut entry = {
+            let mut stack = world.resource_mut::<VoxelUndoStack>();
+            stack.commit_stroke();
+            let Some(e) = stack.undo.pop() else {
+                return false;
+            };
+            e
+        };
+        match &mut entry {
+            UndoEntry::WorldStroke(stroke) => {
+                let mut vw = world.resource_mut::<VoxelWorld>();
+                for edit in stroke.edits.iter().rev() {
+                    match edit.before {
+                        Some(mat) => vw.set_voxel(edit.pos, mat),
+                        None => vw.remove_voxel(edit.pos),
+                    }
+                }
+            },
+            UndoEntry::EntityVoxelEdit {
+                entity,
+                prev_handle,
+                new_handle,
+                edits,
+                ..
+            } => {
+                let forked = prev_handle.id() != new_handle.id();
+                if forked {
+                    if let Some(mut inst) =
+                        world.get_mut::<VoxelVolumeInstance>(*entity)
+                    {
+                        inst.asset = prev_handle.clone();
+                    }
+                } else {
+                    let handle = world
+                        .get::<VoxelVolumeInstance>(*entity)
+                        .map(|i| i.asset.clone());
+                    if let (Some(h), Some(mut assets)) = (
+                        handle,
+                        world.get_resource_mut::<Assets<VoxelVolumeAsset>>(),
+                    ) {
+                        if let Some(asset) = assets.get_mut(&h) {
+                            let revert = edits
+                                .iter()
+                                .rev()
+                                .map(|e| (e.pos, e.before));
+                            asset.apply_local_edits(revert);
+                        }
+                    }
+                }
+            },
+            UndoEntry::DetachToEntity {
+                snapshot,
+                world_edits,
+            } => {
+                if let Some(e) = snapshot.entity.take() {
+                    if let Ok(ec) = world.get_entity_mut(e) {
+                        ec.despawn();
+                    }
+                    if let Some(mut sel) =
+                        world.get_resource_mut::<SelectedEntities>()
+                    {
+                        sel.clear_entities();
+                    }
+                }
+                let mut vw = world.resource_mut::<VoxelWorld>();
+                for edit in world_edits.iter().rev() {
+                    match edit.before {
+                        Some(mat) => vw.set_voxel(edit.pos, mat),
+                        None => vw.remove_voxel(edit.pos),
+                    }
+                }
+            },
+            UndoEntry::BakeEntityToWorld {
+                snapshot,
+                world_edits,
+            } => {
+                {
+                    let mut vw = world.resource_mut::<VoxelWorld>();
+                    for edit in world_edits.iter().rev() {
+                        match edit.before {
+                            Some(mat) => vw.set_voxel(edit.pos, mat),
+                            None => vw.remove_voxel(edit.pos),
+                        }
+                    }
+                }
+                let e = world
+                    .spawn((
+                        Name::new(snapshot.name.clone()),
+                        snapshot.transform,
+                        snapshot.instance.clone(),
+                    ))
+                    .id();
+                snapshot.entity = Some(e);
+                if let Some(mut sel) =
+                    world.get_resource_mut::<SelectedEntities>()
+                {
+                    sel.select_single(e);
+                }
+            },
+        }
+        world.resource_mut::<VoxelUndoStack>().redo.push(entry);
+        true
+    }
+
+    /// Exclusive-world redo helper for HUD/command-palette dispatchers.
+    pub fn redo_exclusive(world: &mut World) -> bool {
+        let mut entry = {
+            let mut stack = world.resource_mut::<VoxelUndoStack>();
+            let Some(e) = stack.redo.pop() else {
+                return false;
+            };
+            e
+        };
+        match &mut entry {
+            UndoEntry::WorldStroke(stroke) => {
+                let mut vw = world.resource_mut::<VoxelWorld>();
+                for edit in &stroke.edits {
+                    match edit.after {
+                        Some(mat) => vw.set_voxel(edit.pos, mat),
+                        None => vw.remove_voxel(edit.pos),
+                    }
+                }
+            },
+            UndoEntry::EntityVoxelEdit {
+                entity,
+                prev_handle,
+                new_handle,
+                edits,
+                ..
+            } => {
+                let forked = prev_handle.id() != new_handle.id();
+                if forked {
+                    if let Some(mut inst) =
+                        world.get_mut::<VoxelVolumeInstance>(*entity)
+                    {
+                        inst.asset = new_handle.clone();
+                    }
+                } else {
+                    let handle = world
+                        .get::<VoxelVolumeInstance>(*entity)
+                        .map(|i| i.asset.clone());
+                    if let (Some(h), Some(mut assets)) = (
+                        handle,
+                        world.get_resource_mut::<Assets<VoxelVolumeAsset>>(),
+                    ) {
+                        if let Some(asset) = assets.get_mut(&h) {
+                            let reapply =
+                                edits.iter().map(|e| (e.pos, e.after));
+                            asset.apply_local_edits(reapply);
+                        }
+                    }
+                }
+            },
+            UndoEntry::DetachToEntity {
+                snapshot,
+                world_edits,
+            } => {
+                {
+                    let mut vw = world.resource_mut::<VoxelWorld>();
+                    for edit in world_edits.iter() {
+                        match edit.after {
+                            Some(mat) => vw.set_voxel(edit.pos, mat),
+                            None => vw.remove_voxel(edit.pos),
+                        }
+                    }
+                }
+                let e = world
+                    .spawn((
+                        Name::new(snapshot.name.clone()),
+                        snapshot.transform,
+                        snapshot.instance.clone(),
+                    ))
+                    .id();
+                snapshot.entity = Some(e);
+                if let Some(mut sel) =
+                    world.get_resource_mut::<SelectedEntities>()
+                {
+                    sel.select_single(e);
+                }
+            },
+            UndoEntry::BakeEntityToWorld {
+                snapshot,
+                world_edits,
+            } => {
+                if let Some(e) = snapshot.entity.take() {
+                    if let Ok(ec) = world.get_entity_mut(e) {
+                        ec.despawn();
+                    }
+                    if let Some(mut sel) =
+                        world.get_resource_mut::<SelectedEntities>()
+                    {
+                        sel.clear_entities();
+                    }
+                }
+                let mut vw = world.resource_mut::<VoxelWorld>();
+                for edit in world_edits.iter() {
+                    match edit.after {
+                        Some(mat) => vw.set_voxel(edit.pos, mat),
+                        None => vw.remove_voxel(edit.pos),
+                    }
+                }
+            },
+        }
+        world.resource_mut::<VoxelUndoStack>().undo.push(entry);
         true
     }
 

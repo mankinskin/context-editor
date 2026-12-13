@@ -22,6 +22,7 @@ mod io;
 mod tests;
 mod traversal;
 mod types;
+mod volume_instance;
 
 pub mod paging;
 
@@ -40,6 +41,20 @@ pub use types::{
     OctreeNode,
     VoxelMaterial,
 };
+pub use volume_instance::{
+    collect_compressed_svo_voxels,
+    fork_volume_asset_for_edit,
+    raycast_compressed_svo_local,
+    raycast_volume_instance,
+    InstanceVoxelHit,
+    VoxelVolumeAsset,
+    VoxelVolumeInstance,
+    VoxelVolumePlugin,
+    VOLUME_FLAGS_DEFAULT,
+    VOLUME_FLAG_CAST_SHADOWS,
+    VOLUME_FLAG_COLLIDABLE,
+    VOLUME_FLAG_ENABLE_RAY_BEND,
+};
 
 // ---------------------------------------------------------------------------
 // VoxelWorld
@@ -49,7 +64,7 @@ pub use types::{
 ///
 /// All mutation goes through the manipulation API, which marks dirty byte
 /// ranges for the GPU upload system (T7b).
-#[derive(Resource, Debug)]
+#[derive(Resource, Clone, Debug)]
 pub struct VoxelWorld {
     /// Flat array of all octree nodes.
     pub nodes: Vec<OctreeNode>,

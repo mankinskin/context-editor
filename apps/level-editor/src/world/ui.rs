@@ -418,6 +418,20 @@ pub(super) fn sandbox_root_ui() -> Element {
                                     disabled: s.voxel_region.is_none() && s.selected_entity_bits.is_empty(),
                                     onclick: move |_| send(LevelEditorCommand::SelectionClear),
                                 }
+                                ActionButton {
+                                    id: Some("btn-sel-detach".to_string()),
+                                    label: "Detach → Entity",
+                                    description: "Extract selected static voxels into a movable/rotatable dynamic VoxelVolumeInstance entity",
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::DetachSelectionToEntity),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-bake".to_string()),
+                                    label: "Bake → World",
+                                    description: "Bake selected VoxelVolumeInstance back into the static world SVO",
+                                    disabled: !s.selected_is_voxel_volume,
+                                    onclick: move |_| send(LevelEditorCommand::BakeSelectedEntityToWorld),
+                                }
                             }
                         }
                     }
@@ -434,6 +448,40 @@ pub(super) fn sandbox_root_ui() -> Element {
                                     description: "Extract the active voxel region as a reusable .svo AssetBlueprint",
                                     disabled: s.voxel_region.is_none(),
                                     onclick: move |_| send(LevelEditorCommand::ExtractBlueprint),
+                                }
+                                ActionButton {
+                                    id: Some("btn-bp-spawn-mode".to_string()),
+                                    label: if s.blueprint_spawn_as_entity { "Mode: Spawn Entity" } else { "Mode: Stamp World" },
+                                    description: "Toggle between stamping blueprints into static world SVO or spawning shared dynamic VoxelVolumeInstance entities",
+                                    active: s.blueprint_spawn_as_entity,
+                                    onclick: move |_| send(LevelEditorCommand::SetBlueprintSpawnMode(!s.blueprint_spawn_as_entity)),
+                                }
+                            }
+                            if s.selected_is_voxel_volume && !s.selected_volume_sockets.is_empty() {
+                                if let Some(sel_bp_id) = s.selected_blueprint_id.clone() {
+                                    div { class: "space-y-1 p-1.5 rounded bg-cyan-500/10 border border-cyan-400/25",
+                                        p { class: "text-[10px] font-mono text-cyan-200", "Attach Blueprint to Socket:" }
+                                        div { class: "flex flex-wrap gap-1",
+                                            for (sock_idx, sock_name) in s.selected_volume_sockets.iter().enumerate() {
+                                                {
+                                                    let bp_id_attach = sel_bp_id.clone();
+                                                    let sock_label = sock_name.clone();
+                                                    rsx! {
+                                                        button {
+                                                            key: "{sock_idx}",
+                                                            id: "btn-attach-socket-{sock_idx}",
+                                                            class: "px-1.5 py-0.5 rounded text-[10px] font-medium bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-400/35",
+                                                            onclick: move |_| send(LevelEditorCommand::AttachBlueprintToSocket {
+                                                                socket_index: sock_idx,
+                                                                blueprint_id: bp_id_attach.clone(),
+                                                            }),
+                                                            "+ {sock_label}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             if s.blueprints.is_empty() {
@@ -471,8 +519,14 @@ pub(super) fn sandbox_root_ui() -> Element {
                                                     button {
                                                         id: "btn-bp-stamp-{bp.id}",
                                                         class: "px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 border border-emerald-400/30",
-                                                        onclick: move |_| send(LevelEditorCommand::StampBlueprint(bp_id.clone())),
-                                                        "Stamp"
+                                                        onclick: move |_| {
+                                                            if s.blueprint_spawn_as_entity {
+                                                                send(LevelEditorCommand::SpawnBlueprintEntity(bp_id.clone()));
+                                                            } else {
+                                                                send(LevelEditorCommand::StampBlueprint(bp_id.clone()));
+                                                            }
+                                                        },
+                                                        if s.blueprint_spawn_as_entity { "Spawn" } else { "Stamp" }
                                                     }
                                                     button {
                                                         class: "px-1 py-0.5 rounded text-[10px] text-slate-400 hover:text-rose-300",

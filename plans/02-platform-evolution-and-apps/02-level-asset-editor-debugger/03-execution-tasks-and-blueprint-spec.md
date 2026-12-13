@@ -92,7 +92,7 @@ This document turns [01-architecture-and-ux.md](./01-architecture-and-ux.md) and
   - **L1:** Round-trip serialize/deserialize tests for `AssetBlueprint` (including sockets & material tags) and stamp/undo tests.
   - **L3 (Agent Browser Test):** Extract a voxel region as a blueprint, stamp it at a new position, verify screenshot shows duplicated structure.
 
-### Task 2.7b — Dynamic `VoxelVolumeInstance` Entities, GPU Instance TLAS & Detach/Bake Workflow *(Next Up — Deepened 4-Step Plan)*
+### Task 2.7b — Dynamic `VoxelVolumeInstance` Entities, GPU Instance TLAS & Detach/Bake Workflow *(Completed)*
 - **Depends on:** Task 2.5 (Transform Gizmo), Task 2.6 (Physics), Task 2.7 (`AssetBlueprint` / `CompressedSvo`)
 - **Detailed Breakdown:** [**`task-2-7b/README.md`**](./task-2-7b/README.md) (4 ordered, independently verifiable steps)
 - **Architecture ref:** [1.2 Shared 3D Rendering — Sections 1.1–1.4](../01-shared-kernel-and-platform/02-rendering-svdag-and-diagrams.md#11-unified-dynamic-voxel-entities-voxelvolumeasset-gpu-instance-tlas--segmented-bone-volumes)
@@ -103,7 +103,7 @@ This document turns [01-architecture-and-ux.md](./01-architecture-and-ux.md) and
   4. [**2.7b.4 — Detach/Bake Workflow, Blueprint Instance Spawning & Multi-Part Socket Rigs**](./task-2-7b/04-task-2-7b-4-detach-bake-and-blueprint-spawning.md) (`crates/editor-tools`, `apps/level-editor`)
 - **Verification:** L1 unit tests at every step + L3 browser verification (Detach → Gizmo Transform → Shadows/Reflections/DepthBridge → CoW Carve → Bake → Undo) + L4 human checkpoint.
 
-### Task 2.7c — Multi-App Kernel Adoption Checkpoint (`apps/graph-editor` & `apps/strategy-rpg` M0)
+### Task 2.7c — Multi-App Kernel Adoption Checkpoint (`apps/graph-editor` & `apps/strategy-rpg` M0) *(Next Up)*
 - **Depends on:** Task 2.7b (`VoxelVolumeInstance` + GPU Instance TLAS)
 - **Why right after 2.7b:** Exercises `ui-shell`, `kernel-input`, `kernel-introspect`, `diagram-render`, `CameraRigPlugin`, and `voxel-render` (`VoxelVolumeInstance` TLAS + Rapier SVO physics) in **all three target apps** before Phase 2 closes—catching any `level-editor`-specific coupling early.
 - **Scope:**

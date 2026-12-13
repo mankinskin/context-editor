@@ -61,6 +61,7 @@ use overlays::{
 };
 use state::{
     active_static_profile,
+    BlueprintAssetCache,
     EditModeCameraMemory,
     LevelEditorBridge,
     LevelEditorCommand,
@@ -133,6 +134,231 @@ fn register_foreign_component_inspectors(
         "Workbench initialized (Compile-time UiSceneSpec + kernel-input + DockLayout/HudOverlayLayout)",
     );
     register_standard_bevy_inspectors(&mut registry);
+    register_selected_voxel_volume_inspector(&mut registry);
+}
+
+fn register_selected_voxel_volume_inspector(
+    registry: &mut InspectableRegistry
+) {
+    use bevy_rapier3d::prelude::RigidBody;
+    use kernel_introspect::{
+        InspectorField,
+        InspectorFieldKind,
+        InspectorValue,
+        SelectedEntities,
+    };
+    use voxel_svo::{
+        VoxelVolumeAsset,
+        VoxelVolumeInstance,
+        VOLUME_FLAG_CAST_SHADOWS,
+        VOLUME_FLAG_COLLIDABLE,
+        VOLUME_FLAG_ENABLE_RAY_BEND,
+    };
+
+    registry.register_section(
+        "selected_voxel_volume",
+        "Voxel Volume Instance",
+        true,
+        |world| {
+            let Some(entity) = world
+                .get_resource::<SelectedEntities>()
+                .and_then(SelectedEntities::primary)
+            else {
+                return Vec::new();
+            };
+            let Some(inst) = world.get::<VoxelVolumeInstance>(entity) else {
+                return Vec::new();
+            };
+            let asset_id = inst.asset.id();
+            let mut shared_count = 0usize;
+            for arch in world.archetypes().iter() {
+                for arch_e in arch.entities() {
+                    if world
+                        .get::<VoxelVolumeInstance>(arch_e.id())
+                        .is_some_and(|v| v.asset.id() == asset_id)
+                    {
+                        shared_count += 1;
+                    }
+                }
+            }
+            let (dims_str, nodes_str, rev_str, sock_str) = world
+                .get_resource::<Assets<VoxelVolumeAsset>>()
+                .and_then(|a| a.get(asset_id))
+                .map(|a| {
+                    (
+                        format!(
+                            "{}×{}×{}",
+                            a.dimensions.x, a.dimensions.y, a.dimensions.z
+                        ),
+                        a.svo.nodes.len().to_string(),
+                        a.revision.to_string(),
+                        a.sockets.len().to_string(),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    ("—".into(), "0".into(), "0".into(), "0".into())
+                });
+            let phys_mode = if !inst.is_collidable() {
+                "No Collider"
+            } else if matches!(
+                world.get::<RigidBody>(entity),
+                Some(RigidBody::Dynamic)
+            ) {
+                "Dynamic RigidBody"
+            } else {
+                "Static"
+            };
+            vec![
+                InspectorField {
+                    id: "voxel_scale".into(),
+                    label: "Voxel Scale".into(),
+                    tooltip: "World meters per local voxel (e.g. 0.01 for 1 cm props, 1.0 for world grid).".into(),
+                    kind: InspectorFieldKind::FloatScrubber {
+                        min: 0.01,
+                        max: 4.0,
+                        step: 0.05,
+                    },
+                    value: InspectorValue::Float(inst.voxel_scale),
+                },
+                InspectorField {
+                    id: "tint".into(),
+                    label: "Tint".into(),
+                    tooltip: "Per-instance RGB tint multiplier.".into(),
+                    kind: InspectorFieldKind::ColorSwatch,
+                    value: InspectorValue::Color(inst.tint),
+                },
+                InspectorField {
+                    id: "cast_shadows".into(),
+                    label: "Cast Shadows".into(),
+                    tooltip: "Include this instance in shadow occlusion rays.".into(),
+                    kind: InspectorFieldKind::Toggle,
+                    value: InspectorValue::Bool(inst.casts_shadows()),
+                },
+                InspectorField {
+                    id: "enable_ray_bend".into(),
+                    label: "Ray Bend (Reserved)".into(),
+                    tooltip: "Reserved flag for analytical ray bending.".into(),
+                    kind: InspectorFieldKind::Toggle,
+                    value: InspectorValue::Bool(inst.has_ray_bend()),
+                },
+                InspectorField {
+                    id: "physics_mode".into(),
+                    label: "Physics Mode".into(),
+                    tooltip: "Static collider, Dynamic RigidBody, or No Collider.".into(),
+                    kind: InspectorFieldKind::Select {
+                        options: vec![
+                            "Static".into(),
+                            "Dynamic RigidBody".into(),
+                            "No Collider".into(),
+                        ],
+                    },
+                    value: InspectorValue::Enum(phys_mode.into()),
+                },
+                InspectorField {
+                    id: "dimensions".into(),
+                    label: "Dimensions".into(),
+                    tooltip: "Local voxel extent (read-only).".into(),
+                    kind: InspectorFieldKind::ReadOnlyBadge,
+                    value: InspectorValue::ReadOnly(dims_str),
+                },
+                InspectorField {
+                    id: "node_count".into(),
+                    label: "DAG Nodes".into(),
+                    tooltip: "Popcount-packed Block-DAG nodes in local SVO.".into(),
+                    kind: InspectorFieldKind::ReadOnlyBadge,
+                    value: InspectorValue::ReadOnly(nodes_str),
+                },
+                InspectorField {
+                    id: "revision".into(),
+                    label: "Revision".into(),
+                    tooltip: "Asset revision counter bumped on CoW edits.".into(),
+                    kind: InspectorFieldKind::ReadOnlyBadge,
+                    value: InspectorValue::ReadOnly(rev_str),
+                },
+                InspectorField {
+                    id: "shared_ref_count".into(),
+                    label: "Shared Instances".into(),
+                    tooltip: "Number of entities sharing this VoxelVolumeAsset GPU slab.".into(),
+                    kind: InspectorFieldKind::ReadOnlyBadge,
+                    value: InspectorValue::ReadOnly(shared_count.to_string()),
+                },
+                InspectorField {
+                    id: "socket_count".into(),
+                    label: "Sockets".into(),
+                    tooltip: "BlueprintSocket attachment points on this asset.".into(),
+                    kind: InspectorFieldKind::ReadOnlyBadge,
+                    value: InspectorValue::ReadOnly(sock_str),
+                },
+            ]
+        },
+        |world, field_id, value| {
+            let Some(entity) = world
+                .get_resource::<SelectedEntities>()
+                .and_then(SelectedEntities::primary)
+            else {
+                return false;
+            };
+            if field_id == "physics_mode" {
+                if let InspectorValue::Enum(mode) = value {
+                    let mode_str = mode.as_str();
+                    if let Some(mut inst) =
+                        world.get_mut::<VoxelVolumeInstance>(entity)
+                    {
+                        if mode_str == "No Collider" {
+                            inst.flags &= !VOLUME_FLAG_COLLIDABLE;
+                        } else {
+                            inst.flags |= VOLUME_FLAG_COLLIDABLE;
+                        }
+                    } else {
+                        return false;
+                    }
+                    if let Ok(mut ec) = world.get_entity_mut(entity) {
+                        match mode_str {
+                            "Dynamic RigidBody" => {
+                                ec.insert(RigidBody::Dynamic);
+                            },
+                            _ => {
+                                ec.remove::<RigidBody>();
+                            },
+                        }
+                    }
+                    return true;
+                }
+                return false;
+            }
+            let Some(mut inst) = world.get_mut::<VoxelVolumeInstance>(entity)
+            else {
+                return false;
+            };
+            match (field_id, value) {
+                ("voxel_scale", InspectorValue::Float(s)) => {
+                    inst.voxel_scale = s.clamp(0.01, 4.0);
+                    true
+                },
+                ("tint", InspectorValue::Color(c)) => {
+                    inst.tint = *c;
+                    true
+                },
+                ("cast_shadows", InspectorValue::Bool(b)) => {
+                    if *b {
+                        inst.flags |= VOLUME_FLAG_CAST_SHADOWS;
+                    } else {
+                        inst.flags &= !VOLUME_FLAG_CAST_SHADOWS;
+                    }
+                    true
+                },
+                ("enable_ray_bend", InspectorValue::Bool(b)) => {
+                    if *b {
+                        inst.flags |= VOLUME_FLAG_ENABLE_RAY_BEND;
+                    } else {
+                        inst.flags &= !VOLUME_FLAG_ENABLE_RAY_BEND;
+                    }
+                    true
+                },
+                _ => false,
+            }
+        },
+    );
 }
 
 fn sync_active_input_profile(
@@ -208,6 +434,11 @@ pub fn run() {
             crate::presets::paint_calibration_grid
                 as fn(&mut bevy::prelude::World),
         ),
+        (
+            "Dynamic Entities",
+            crate::presets::paint_dynamic_entities
+                as fn(&mut bevy::prelude::World),
+        ),
     ]);
 
     let (ui_state, state_handle) =
@@ -232,6 +463,7 @@ pub fn run() {
         app.insert_resource(ui_telemetry);
         app.insert_resource(ui_commands);
         app.init_resource::<SavedSvoSlot>();
+        app.init_resource::<BlueprintAssetCache>();
         app.init_resource::<EditModeCameraMemory>();
         app.init_resource::<TelemetryThrottle>();
         app.insert_resource(seed_starter_blueprints());
