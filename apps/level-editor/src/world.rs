@@ -177,6 +177,7 @@ struct LevelEditorSnapshot {
     scene_entities: Vec<SceneEntityEntry>,
     selected_entity_bits: Vec<u64>,
     voxel_region: Option<(IVec3, IVec3)>,
+    voxel_move_delta: Option<IVec3>,
     clipboard_voxels: usize,
     inspector_sections: Vec<InspectorSection>,
     logs: Vec<LogEntry>,
@@ -198,6 +199,7 @@ impl Default for LevelEditorSnapshot {
             scene_entities: Vec::new(),
             selected_entity_bits: Vec::new(),
             voxel_region: None,
+            voxel_move_delta: None,
             clipboard_voxels: 0,
             inspector_sections: Vec::new(),
             logs: Vec::new(),
@@ -1127,6 +1129,9 @@ fn sync_editor_hud_state(world: &mut World) {
             .map(Entity::to_bits)
             .collect(),
         voxel_region: selected.voxel_region,
+        voxel_move_delta: world
+            .get_resource::<editor_tools::GizmoDragState>()
+            .and_then(editor_tools::GizmoDragState::voxel_move_delta),
         clipboard_voxels: world
             .get_resource::<VoxelClipboard>()
             .map_or(0, VoxelClipboard::voxel_count),
@@ -1688,6 +1693,11 @@ fn sandbox_root_ui() -> Element {
                                     rsx! {
                                         p { class: "text-[11px] font-mono text-cyan-300",
                                             "Region: {dims.x}×{dims.y}×{dims.z} ({min.x},{min.y},{min.z})"
+                                        }
+                                        if let Some(d) = s.voxel_move_delta {
+                                            p { class: "text-[11px] font-mono text-amber-300",
+                                                "Moving: ({d.x:+}, {d.y:+}, {d.z:+})"
+                                            }
                                         }
                                     }
                                 }

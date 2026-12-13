@@ -422,6 +422,42 @@ pub fn mirror_voxel_region(
     undo.commit_stroke();
 }
 
+/// Move all occupied voxels inside the inclusive `[min, max]` region by
+/// `delta` voxels as a single atomic undoable stroke.
+///
+/// Clears source cells before writing destination cells so overlapping moves
+/// never clobber moved voxels. Returns `(new_min, new_max, moved_count)`.
+pub fn move_voxel_region(
+    world: &mut VoxelWorld,
+    undo: &mut VoxelUndoStack,
+    min: IVec3,
+    max: IVec3,
+    delta: IVec3,
+) -> (IVec3, IVec3, usize) {
+    let lo = min.min(max);
+    let hi = min.max(max);
+    if delta == IVec3::ZERO {
+        return (lo, hi, 0);
+    }
+    let new_lo = lo + delta;
+    let new_hi = hi + delta;
+
+    let clip = VoxelClipboard::copy_from_world(world, lo, hi);
+    if clip.is_empty() {
+        return (new_lo, new_hi, 0);
+    }
+
+    undo.begin_stroke("Move Voxel Region");
+    for &(offset, _) in &clip.voxels {
+        undo.apply_and_record(world, lo + offset, None);
+    }
+    for &(offset, mat) in &clip.voxels {
+        undo.apply_and_record(world, new_lo + offset, Some(mat));
+    }
+    undo.commit_stroke();
+    (new_lo, new_hi, clip.voxels.len())
+}
+
 // ---------------------------------------------------------------------------
 // Box-Select Drag State & Plugin
 // ---------------------------------------------------------------------------
@@ -989,6 +1025,70 @@ mod tests {
         assert!(undo.undo(&mut svo));
         assert_eq!(svo.get_voxel(IVec3::new(8, 8, 8)), Some(mat));
         assert_eq!(svo.get_voxel(IVec3::new(10, 8, 8)), None);
+    }
+
+    #[test]
+    fn move_voxel_region_handles_non_overlapping_overlapping_and_undo() {
+        let mut svo = VoxelWorld::new(6);
+        let mut undo = VoxelUndoStack::default();
+        let red = VoxelMaterial::new(220, 40, 40, 16);
+        let blue = VoxelMaterial::new(40, 80, 220, 16);
+
+        // 4-wide strip on X: [10..=13, 10, 10] with distinct endpoints.
+        let min = IVec3::new(10, 10, 10);
+        let max = IVec3::new(13, 10, 10);
+        svo.set_voxel(IVec3::new(10, 10, 10), red);
+        svo.set_voxel(IVec3::new(11, 10, 10), red);
+        svo.set_voxel(IVec3::new(12, 10, 10), blue);
+        svo.set_voxel(IVec3::new(13, 10, 10), blue);
+
+        // Overlapping self-move by +2 on X: [10..=13] -> [12..=15].
+        let (nmin, nmax, moved) = move_voxel_region(
+            &mut svo,
+            &mut undo,
+            min,
+            max,
+            IVec3::new(2, 0, 0),
+        );
+        assert_eq!(nmin, IVec3::new(12, 10, 10));
+        assert_eq!(nmax, IVec3::new(15, 10, 10));
+        assert_eq!(moved, 4);
+        assert_eq!(svo.get_voxel(IVec3::new(10, 10, 10)), None);
+        assert_eq!(svo.get_voxel(IVec3::new(11, 10, 10)), None);
+        assert_eq!(svo.get_voxel(IVec3::new(12, 10, 10)), Some(red));
+        assert_eq!(svo.get_voxel(IVec3::new(13, 10, 10)), Some(red));
+        assert_eq!(svo.get_voxel(IVec3::new(14, 10, 10)), Some(blue));
+        assert_eq!(svo.get_voxel(IVec3::new(15, 10, 10)), Some(blue));
+        assert_eq!(undo.undo_len(), 1);
+
+        // Single undo restores exact original overlapping cells.
+        assert!(undo.undo(&mut svo));
+        assert_eq!(svo.get_voxel(IVec3::new(10, 10, 10)), Some(red));
+        assert_eq!(svo.get_voxel(IVec3::new(11, 10, 10)), Some(red));
+        assert_eq!(svo.get_voxel(IVec3::new(12, 10, 10)), Some(blue));
+        assert_eq!(svo.get_voxel(IVec3::new(13, 10, 10)), Some(blue));
+        assert_eq!(svo.get_voxel(IVec3::new(14, 10, 10)), None);
+        assert_eq!(svo.get_voxel(IVec3::new(15, 10, 10)), None);
+
+        // Redo re-applies the move cleanly.
+        assert!(undo.redo(&mut svo));
+        assert_eq!(svo.get_voxel(IVec3::new(10, 10, 10)), None);
+        assert_eq!(svo.get_voxel(IVec3::new(12, 10, 10)), Some(red));
+        assert_eq!(svo.get_voxel(IVec3::new(15, 10, 10)), Some(blue));
+
+        // Non-overlapping move on +Y.
+        let (ymin, ymax, moved_y) = move_voxel_region(
+            &mut svo,
+            &mut undo,
+            nmin,
+            nmax,
+            IVec3::new(0, 5, 0),
+        );
+        assert_eq!(ymin, IVec3::new(12, 15, 10));
+        assert_eq!(ymax, IVec3::new(15, 15, 10));
+        assert_eq!(moved_y, 4);
+        assert_eq!(svo.get_voxel(IVec3::new(12, 10, 10)), None);
+        assert_eq!(svo.get_voxel(IVec3::new(12, 15, 10)), Some(red));
     }
 
     #[test]

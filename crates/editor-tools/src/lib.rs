@@ -51,6 +51,7 @@ pub use selection::{
     cut_voxel_region,
     fill_voxel_region,
     mirror_voxel_region,
+    move_voxel_region,
     rotate_voxel_region_y90,
     BoxSelectState,
     MirrorAxis,
