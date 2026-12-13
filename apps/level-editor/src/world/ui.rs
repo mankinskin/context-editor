@@ -18,6 +18,7 @@ use kernel_introspect::{
     InspectorValue,
 };
 use ui_shell::{
+    use_ui_state,
     ActionButton,
     CommandPalette,
     DockLayout,
@@ -40,27 +41,8 @@ use super::state::{
 
 pub(super) fn sandbox_root_ui() -> Element {
     let bridge = editor_bridge();
-    let mut snap = use_signal(|| bridge.state.snapshot());
-    let mut tel = use_signal(|| bridge.telemetry.snapshot());
-
-    use_future(move || async move {
-        let mut last_ver = bridge.state.version();
-        let mut last_tel_ver = bridge.telemetry.version();
-        loop {
-            futures_timer::Delay::new(std::time::Duration::from_millis(60))
-                .await;
-            let ver = bridge.state.version();
-            if ver != last_ver {
-                last_ver = ver;
-                snap.set(bridge.state.snapshot());
-            }
-            let tel_ver = bridge.telemetry.version();
-            if tel_ver != last_tel_ver {
-                last_tel_ver = tel_ver;
-                tel.set(bridge.telemetry.snapshot());
-            }
-        }
-    });
+    let snap = use_ui_state(bridge.state.clone(), 60);
+    let tel = use_ui_state(bridge.telemetry.clone(), 60);
 
     let s = snap();
     let t = tel();

@@ -234,6 +234,35 @@ impl<T: Send + Sync + 'static> UiStateHandle<T> {
     }
 }
 
+/// Dioxus hook that polls a [`UiStateHandle<T>`] at `poll_ms` intervals and
+/// updates a reactive [`dioxus::prelude::Signal<T>`] only when the monotonic
+/// version counter changes.
+pub fn use_ui_state<T: Clone + Send + Sync + 'static>(
+    handle: UiStateHandle<T>,
+    poll_ms: u64,
+) -> dioxus::prelude::Signal<T> {
+    use dioxus::prelude::*;
+    let mut snap = use_signal(|| handle.snapshot());
+    use_future(move || {
+        let handle = handle.clone();
+        async move {
+            let mut last_ver = handle.version();
+            loop {
+                futures_timer::Delay::new(std::time::Duration::from_millis(
+                    poll_ms,
+                ))
+                .await;
+                let ver = handle.version();
+                if ver != last_ver {
+                    last_ver = ver;
+                    snap.set(handle.snapshot());
+                }
+            }
+        }
+    });
+    snap
+}
+
 // ---------------------------------------------------------------------------
 // UI → ECS command queue
 // ---------------------------------------------------------------------------

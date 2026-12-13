@@ -498,7 +498,31 @@ pub fn camera_rig_orbit_and_ortho_system(
                 settings.ortho_scale = scale;
             }
         },
-        CameraModeKind::FreeFly | CameraModeKind::FpsCharacter => {
+        CameraModeKind::FreeFly => {
+            *last_ortho_snap = None;
+            for (mut tf, mut pose) in &mut query {
+                if camera_captured && delta != Vec2::ZERO {
+                    pose.yaw -= delta.x * FREE_FLY_MOUSE_SENSITIVITY;
+                    pose.pitch = (pose.pitch - delta.y * FREE_FLY_MOUSE_SENSITIVITY)
+                        .clamp(-1.54, 1.54);
+                    tf.rotation =
+                        Quat::from_euler(EulerRot::YXZ, pose.yaw, pose.pitch, 0.0);
+                }
+                let disp = free_fly_displacement(
+                    axes.move_2d,
+                    axes.vertical,
+                    *tf.forward(),
+                    *tf.right(),
+                    Vec3::Y,
+                    move_speed,
+                    delta_secs,
+                );
+                if disp != Vec3::ZERO {
+                    tf.translation += disp;
+                }
+            }
+        },
+        CameraModeKind::FpsCharacter => {
             *last_ortho_snap = None;
         },
     }
@@ -507,6 +531,24 @@ pub fn camera_rig_orbit_and_ortho_system(
 /// Exponential zoom factor per normalized scroll notch (`e^∓0.08` ≈ 8%).
 const ZOOM_SCROLL_SENSITIVITY: f32 = 0.08;
 const ORBIT_SPRINT_MULT: f32 = 2.0;
+const FREE_FLY_MOUSE_SENSITIVITY: f32 = 0.003;
+
+fn free_fly_displacement(
+    move_2d: Vec2,
+    vertical: f32,
+    forward: Vec3,
+    right: Vec3,
+    up: Vec3,
+    speed: f32,
+    delta_secs: f32,
+) -> Vec3 {
+    let move_dir = forward * move_2d.y + right * move_2d.x + up * vertical;
+    if move_dir.length_squared() > 0.0 {
+        move_dir.normalize() * speed * delta_secs
+    } else {
+        Vec3::ZERO
+    }
+}
 
 fn apply_zoom_scroll(value: f32, scroll_y: f32, min: f32, max: f32) -> f32 {
     (value * (-scroll_y * ZOOM_SCROLL_SENSITIVITY).exp()).clamp(min, max)
@@ -753,5 +795,55 @@ mod tests {
 
         let rig = app.world().resource::<CameraRigSettings>();
         assert!((rig.orbit_target - Vec3::new(200.0, 100.0, 50.0)).length() < 1e-3);
+    }
+
+    #[test]
+    fn freefly_moves_with_wasd_and_rotates_on_rmb_capture() {
+        let mut app = App::new();
+        app.insert_resource(CameraRigSettings {
+            mode: CameraModeKind::FreeFly,
+            move_speed: 10.0,
+            ..default()
+        });
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(0.5));
+        app.insert_resource(time);
+        app.init_resource::<AxisState>();
+        app.init_resource::<ActionState<CameraAction>>();
+        app.init_resource::<PointerCaptureState>();
+        app.add_systems(Update, camera_rig_orbit_and_ortho_system);
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::from_xyz(0.0, 5.0, 0.0),
+                CameraPose::default(),
+            ))
+            .id();
+
+        // Capture pointer with RMB and move forward (W) + fly up (E) + mouse look.
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        mouse.press(MouseButton::Right);
+        let chain = kernel_input::CaptureChain(&[CaptureTargetId::CAMERA_RIG]);
+        app.world_mut()
+            .resource_mut::<PointerCaptureState>()
+            .propose(CaptureTargetId::CAMERA_RIG, MouseButton::Right);
+        app.world_mut()
+            .resource_mut::<PointerCaptureState>()
+            .resolve(&chain, &mouse, &UiInputGate::default());
+        {
+            let mut axes = app.world_mut().resource_mut::<AxisState>();
+            axes.move_2d = Vec2::new(0.0, 1.0);
+            axes.vertical = 0.0;
+            axes.look_delta = Vec2::new(100.0, -50.0);
+        }
+        app.update();
+
+        let tf = app.world().get::<Transform>(cam).unwrap();
+        let pose = app.world().get::<CameraPose>(cam).unwrap();
+        assert!((pose.yaw - (-0.3)).abs() < 1e-4);
+        assert!((pose.pitch - 0.15).abs() < 1e-4);
+        assert!((tf.translation - Vec3::new(0.0, 5.0, 0.0)).length() > 4.0);
     }
 }

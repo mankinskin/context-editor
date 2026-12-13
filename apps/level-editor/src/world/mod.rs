@@ -57,6 +57,7 @@ use commands::{
 use overlays::{
     draw_calibration_markers,
     draw_physics_drop_bodies,
+    draw_player_character_marker,
     draw_test_diagram_gizmo,
 };
 use state::{
@@ -135,6 +136,77 @@ fn register_foreign_component_inspectors(
     );
     register_standard_bevy_inspectors(&mut registry);
     register_selected_voxel_volume_inspector(&mut registry);
+    register_selected_player_character_inspector(&mut registry);
+}
+
+fn register_selected_player_character_inspector(
+    registry: &mut InspectableRegistry
+) {
+    use editor_tools::character::PlayerPawn;
+    use kernel_introspect::{
+        InspectorField,
+        InspectorFieldKind,
+        InspectorValue,
+        SelectedEntities,
+    };
+
+    registry.register_section(
+        "selected_player_character",
+        "Player Character",
+        true,
+        |world| {
+            let Some(entity) = world
+                .get_resource::<SelectedEntities>()
+                .and_then(SelectedEntities::primary)
+            else {
+                return Vec::new();
+            };
+            let Some(pawn) = world.get::<PlayerPawn>(entity) else {
+                return Vec::new();
+            };
+            vec![
+                InspectorField {
+                    id: "eye_height".into(),
+                    label: "Eye Height".into(),
+                    tooltip: "First-person camera eye offset above character capsule center.".into(),
+                    kind: InspectorFieldKind::FloatScrubber {
+                        min: 0.1,
+                        max: 2.0,
+                        step: 0.05,
+                    },
+                    value: InspectorValue::Float(pawn.eye_height),
+                },
+                InspectorField {
+                    id: "vertical_velocity".into(),
+                    label: "Vertical Velocity".into(),
+                    tooltip: "Current PLAY-mode vertical physics velocity (read-only).".into(),
+                    kind: InspectorFieldKind::ReadOnlyBadge,
+                    value: InspectorValue::ReadOnly(format!(
+                        "{:.2} m/s",
+                        pawn.vertical_velocity
+                    )),
+                },
+            ]
+        },
+        |world, field_id, value| {
+            let Some(entity) = world
+                .get_resource::<SelectedEntities>()
+                .and_then(SelectedEntities::primary)
+            else {
+                return false;
+            };
+            let Some(mut pawn) = world.get_mut::<PlayerPawn>(entity) else {
+                return false;
+            };
+            match (field_id, value) {
+                ("eye_height", InspectorValue::Float(h)) => {
+                    pawn.eye_height = h.clamp(0.1, 2.0);
+                    true
+                },
+                _ => false,
+            }
+        },
+    );
 }
 
 fn register_selected_voxel_volume_inspector(
@@ -500,6 +572,7 @@ pub fn run() {
                 draw_test_diagram_gizmo,
                 draw_physics_drop_bodies,
                 draw_calibration_markers,
+                draw_player_character_marker,
                 sync_editor_hud_state,
             )
                 .chain(),

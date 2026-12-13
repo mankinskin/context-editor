@@ -121,3 +121,65 @@ pub(super) fn draw_calibration_markers(
         );
     }
 }
+
+/// Render a 3D wireframe character capsule and facing arrow for [`editor_tools::character::PlayerPawn`]
+/// whenever the editor is NOT in `FpsCharacter` (PLAY) mode so the character can be seen,
+/// picked, and positioned freely in EDIT mode.
+pub(super) fn draw_player_character_marker(
+    rig: Res<editor_tools::camera_rig::CameraRigSettings>,
+    selected: Res<kernel_introspect::SelectedEntities>,
+    pawns: Query<(Entity, &Transform, &editor_tools::character::PlayerPawn)>,
+    diagram: Option<ResMut<DiagramDrawBuffer>>,
+) {
+    if matches!(
+        rig.mode,
+        editor_tools::camera_rig::CameraModeKind::FpsCharacter
+    ) {
+        return;
+    }
+    let Some(mut diagram) = diagram else {
+        return;
+    };
+
+    for (entity, tf, pawn) in &pawns {
+        let is_selected = selected.entities.contains(&entity);
+        let body_col = if is_selected {
+            LinearRgba::new(0.25, 0.98, 1.0, 1.0)
+        } else {
+            LinearRgba::new(0.28, 0.86, 0.52, 0.95)
+        };
+        let eye_col = LinearRgba::new(1.0, 0.85, 0.25, 1.0);
+
+        let c = tf.translation;
+        let radius = 0.35;
+        let half_h = 0.8;
+        let foot_y = c.y - half_h - 0.3;
+        let head_y = c.y + half_h + 0.3;
+        let eye_pos = c + Vec3::Y * pawn.eye_height;
+
+        // Horizontal capsule rings (feet, waist, shoulders, crown)
+        for y in [foot_y, c.y - half_h * 0.5, c.y + half_h * 0.5, head_y] {
+            diagram.circle(
+                Vec3::new(c.x, y, c.z),
+                Vec3::Y,
+                radius,
+                16,
+                body_col,
+                false,
+            );
+        }
+        // 4 vertical struts connecting foot to head
+        for dir in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+            let off = dir * radius;
+            diagram.line(
+                Vec3::new(c.x + off.x, foot_y, c.z + off.z),
+                Vec3::new(c.x + off.x, head_y, c.z + off.z),
+                body_col,
+                false,
+            );
+        }
+        // Facing direction arrow at eye height (X-ray so orientation is always legible)
+        let forward = (tf.rotation * Vec3::NEG_Z).normalize_or_zero();
+        diagram.arrow(eye_pos, eye_pos + forward * 1.4, 0.3, eye_col, true);
+    }
+}

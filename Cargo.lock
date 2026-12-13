@@ -4223,9 +4223,13 @@ name = "graph-editor"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "camera-rig",
+ "diagram-render",
  "dioxus",
  "futures-timer",
  "getrandom 0.3.4",
+ "kernel-input",
+ "kernel-introspect",
  "ui-shell",
  "wasm-bindgen",
 ]
@@ -7905,10 +7909,15 @@ name = "strategy-rpg"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "camera-rig",
+ "diagram-render",
  "dioxus",
  "futures-timer",
  "getrandom 0.3.4",
+ "kernel-input",
+ "kernel-introspect",
  "ui-shell",
+ "voxel-render",
  "voxel-svo",
  "wasm-bindgen",
 ]

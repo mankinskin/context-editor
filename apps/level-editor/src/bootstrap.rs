@@ -8,7 +8,6 @@ use editor_tools::{
         PlayerPawn,
     },
     CameraPose,
-    NonPickable,
     PickBounds,
 };
 use voxel_svo::{
@@ -113,10 +112,11 @@ fn setup_baseline_scene(mut commands: Commands) {
         CharacterController::default(),
     ));
 
-    // Physical PLAY-mode pawn owning the Rapier capsule collider & KCC.
+    // Physical PLAY-mode character entity owning the Rapier capsule collider & KCC.
+    // Pickable and gizmo-editable in EDIT mode; PLAY mode spawns from its Transform.
     commands.spawn((
-        Name::new("Player Pawn"),
-        NonPickable,
+        Name::new("Player Character"),
+        PickBounds::new(Vec3::new(0.55, 1.15, 0.55)),
         PlayerPawn::default(),
         Transform::from_xyz(SCENE_X, FLOOR_Y + 2.0, SCENE_Z + 32.0),
         RigidBody::KinematicPositionBased,

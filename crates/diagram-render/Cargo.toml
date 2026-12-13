@@ -4,8 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "Shared 3D diagram, debug vector, and X-ray gizmo line renderer integrated with voxel-render's DepthBridge"
 
+[features]
+default = ["voxel-depth-bridge"]
+voxel-depth-bridge = ["dep:voxel-render"]
+
 [dependencies]
-voxel-render = { path = "../voxel-render" }
+voxel-render = { path = "../voxel-render", optional = true }
 bevy = { version = "0.18", default-features = false, features = [
     "bevy_render",
     "bevy_core_pipeline",

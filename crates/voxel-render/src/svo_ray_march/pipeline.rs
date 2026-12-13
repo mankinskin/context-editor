@@ -138,13 +138,15 @@ pub struct SvoRayMarchComputeBindGroup(pub BindGroup);
 #[derive(Resource)]
 pub struct SvoRayMarchBlitBindGroup(pub BindGroup, pub BindGroup);
 
-/// Queue both pipelines for compilation (runs once at startup).
+/// Queue both pipelines for compilation once the primary `Camera3d` view
+/// target is available, matching its color format and MSAA sample count.
 pub fn queue_ray_march_pipelines(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
     asset_server: Res<AssetServer>,
     existing_cmp: Option<Res<SvoRayMarchComputePipeline>>,
     existing_blit: Option<Res<SvoRayMarchBlitPipeline>>,
+    views: Query<(&ViewTarget, &Msaa), With<Camera3d>>,
 ) {
     let shader = asset_server
         .load("embedded://voxel_render/svo_ray_march.wgsl");
@@ -164,6 +166,9 @@ pub fn queue_ray_march_pipelines(
     }
 
     if existing_blit.is_none() {
+        let Ok((view_target, msaa)) = views.single() else {
+            return;
+        };
         let id =
             pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some("svo_ray_march_blit".into()),
@@ -183,7 +188,7 @@ pub fn queue_ray_march_pipelines(
                     shader_defs: vec![],
                     entry_point: Some("blit_fs".into()),
                     targets: vec![Some(ColorTargetState {
-                        format: TextureFormat::bevy_default(),
+                        format: view_target.main_texture_format(),
                         blend: Some(BlendState {
                             color: BlendComponent {
                                 src_factor: BlendFactor::One,
@@ -198,7 +203,7 @@ pub fn queue_ray_march_pipelines(
                 primitive: PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: MultisampleState {
-                    count: 4,
+                    count: msaa.samples(),
                     mask: !0,
                     alpha_to_coverage_enabled: false,
                 },

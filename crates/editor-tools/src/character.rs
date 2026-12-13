@@ -30,23 +30,6 @@ const MOVE_SPEED: f32 = 8.0;
 const SPRINT_MULT: f32 = 2.0;
 const MOUSE_SENSITIVITY: f32 = 0.003;
 
-fn free_fly_displacement(
-    move_2d: Vec2,
-    vertical: f32,
-    forward: Vec3,
-    right: Vec3,
-    up: Vec3,
-    speed: f32,
-    delta_secs: f32,
-) -> Vec3 {
-    let move_dir = forward * move_2d.y + right * move_2d.x + up * vertical;
-    if move_dir.length_squared() > 0.0 {
-        move_dir.normalize() * speed * delta_secs
-    } else {
-        Vec3::ZERO
-    }
-}
-
 fn physics_displacement(
     vertical_velocity: &mut f32,
     move_2d: Vec2,
@@ -145,19 +128,18 @@ impl Plugin for CharacterPlugin {
 // Systems
 // ---------------------------------------------------------------------------
 
-/// Mouse-look rotation driven by [`AxisState::look_delta`], which is already
-/// gated by `PointerLockController::is_locked || PointerCaptureState(CAMERA_RIG)`.
+/// Mouse-look rotation in `FpsCharacter` (PLAY) mode driven by
+/// [`AxisState::look_delta`] (gated by `PointerLockController::is_locked`).
+/// `FreeFly`, `OrbitFocus`, and `Orthographic` are handled by `camera-rig`.
 fn character_look(
     axes: Res<AxisState>,
     rig: Option<Res<CameraRigSettings>>,
     mut query: Query<(&mut Transform, &mut CameraPose), With<CharacterController>>,
 ) {
-    if rig.as_deref().is_some_and(|r| {
-        matches!(
-            r.mode,
-            CameraModeKind::OrbitFocus | CameraModeKind::Orthographic
-        )
-    }) {
+    if !rig
+        .as_deref()
+        .is_some_and(|r| matches!(r.mode, CameraModeKind::FpsCharacter))
+    {
         return;
     }
     let delta = axes.look_delta;
@@ -174,8 +156,12 @@ fn character_look(
     }
 }
 
-/// Unconstrained `FreeFly` camera movement on `Camera3d`, or physical
-/// gravity/jump/collision movement on [`PlayerPawn`] in `FpsCharacter` mode.
+/// Physical gravity/jump/collision movement on [`PlayerPawn`] in `FpsCharacter`
+/// (PLAY) mode. `FreeFly`, `OrbitFocus`, and `Orthographic` are handled by
+/// `camera-rig`.
+///
+/// When entering `FpsCharacter` from an EDIT camera mode, `PlayerPawn`'s edited
+/// `Transform` is preserved as the character's starting position and orientation.
 #[allow(clippy::too_many_arguments)]
 fn character_movement(
     axes: Res<AxisState>,
@@ -184,7 +170,7 @@ fn character_movement(
     rig: Option<Res<CameraRigSettings>>,
     mut tracker: ResMut<PawnModeTracker>,
     mut cam_q: Query<
-        (&mut Transform, &mut CharacterController),
+        (&mut Transform, &mut CameraPose, &mut CharacterController),
         (With<Camera3d>, Without<PlayerPawn>),
     >,
     mut pawn_q: Query<
@@ -198,8 +184,7 @@ fn character_movement(
     >,
 ) {
     let mode = rig.as_deref().map_or(CameraModeKind::FreeFly, |r| r.mode);
-    if matches!(mode, CameraModeKind::OrbitFocus | CameraModeKind::Orthographic)
-    {
+    if !matches!(mode, CameraModeKind::FpsCharacter) {
         tracker.was_fps = false;
         return;
     }
@@ -213,39 +198,29 @@ fn character_movement(
     let speed = base_speed * sprint;
     let delta_secs = time.delta_secs();
 
-    let Ok((mut cam_tf, mut ctrl)) = cam_q.single_mut() else {
+    let Ok((mut cam_tf, mut cam_pose, mut ctrl)) = cam_q.single_mut() else {
         return;
     };
-    let forward = *cam_tf.forward();
-    let right = *cam_tf.right();
-
-    if matches!(mode, CameraModeKind::FreeFly) {
-        tracker.was_fps = false;
-        ctrl.vertical_velocity = 0.0;
-        let displacement = free_fly_displacement(
-            axes.move_2d,
-            axes.vertical,
-            forward,
-            right,
-            Vec3::Y,
-            speed,
-            delta_secs,
-        );
-        cam_tf.translation += displacement;
-        return;
-    }
 
     // FpsCharacter (PLAY) mode — drive the physical PlayerPawn entity.
     let jump_pressed = cam_actions.pressed(CameraAction::Jump);
     if let Ok((mut pawn_tf, mut pawn, mut kcc, output)) = pawn_q.single_mut() {
         if !tracker.was_fps {
-            // Teleport the pawn to the current editor camera position when
-            // entering PLAY mode so the transition is seamless.
-            pawn_tf.translation =
-                cam_tf.translation - Vec3::Y * pawn.eye_height;
+            // Preserve the PlayerPawn's edited Transform when entering PLAY mode,
+            // and align the camera to the character's eye position and facing yaw.
+            let (pawn_yaw, _, _) = pawn_tf.rotation.to_euler(EulerRot::YXZ);
+            cam_pose.yaw = pawn_yaw;
+            cam_pose.pitch = 0.0;
+            cam_tf.rotation = Quat::from_euler(EulerRot::YXZ, cam_pose.yaw, cam_pose.pitch, 0.0);
+            cam_tf.translation = pawn_tf.translation + Vec3::Y * pawn.eye_height;
             pawn.vertical_velocity = 0.0;
             tracker.was_fps = true;
         }
+        // Keep the PlayerPawn entity's yaw synced with the player's facing direction.
+        pawn_tf.rotation = Quat::from_rotation_y(cam_pose.yaw);
+
+        let forward = *cam_tf.forward();
+        let right = *cam_tf.right();
         let grounded = output.is_some_and(|o| o.grounded);
         let displacement = physics_displacement(
             &mut pawn.vertical_velocity,
@@ -305,5 +280,63 @@ fn pointer_lock_system(
     }
     if cam_actions.just_pressed(CameraAction::LookLock) {
         pointer_lock.request_lock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entering_fps_preserves_edited_player_pawn_transform() {
+        let mut app = App::new();
+        app.insert_resource(CameraRigSettings {
+            mode: CameraModeKind::FpsCharacter,
+            ..default()
+        });
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(0.016));
+        app.insert_resource(time);
+        app.init_resource::<AxisState>();
+        app.init_resource::<ActionState<CameraAction>>();
+        app.init_resource::<PawnModeTracker>();
+        app.add_systems(Update, character_movement);
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::from_xyz(100.0, 80.0, 100.0),
+                CameraPose { yaw: 0.0, pitch: -0.4 },
+                CharacterController::default(),
+            ))
+            .id();
+
+        let edited_pos = Vec3::new(12.0, 24.0, -8.0);
+        let edited_yaw = 1.25_f32;
+        let pawn = app
+            .world_mut()
+            .spawn((
+                PlayerPawn {
+                    eye_height: 0.6,
+                    vertical_velocity: 0.0,
+                },
+                Transform::from_translation(edited_pos)
+                    .with_rotation(Quat::from_rotation_y(edited_yaw)),
+                KinematicCharacterController::default(),
+            ))
+            .id();
+
+        app.update();
+
+        let pawn_tf = app.world().get::<Transform>(pawn).unwrap();
+        assert!((pawn_tf.translation - edited_pos).length() < 1e-4);
+
+        let cam_tf = app.world().get::<Transform>(cam).unwrap();
+        assert!(
+            (cam_tf.translation - (edited_pos + Vec3::Y * 0.6)).length() < 1e-4
+        );
+        let cam_pose = app.world().get::<CameraPose>(cam).unwrap();
+        assert!((cam_pose.yaw - edited_yaw).abs() < 1e-4);
     }
 }

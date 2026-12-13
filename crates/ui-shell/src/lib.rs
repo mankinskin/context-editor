@@ -23,6 +23,7 @@ pub use bridge::{
     ui_pointer_dragging,
     ui_pointer_over,
     ui_state_channel,
+    use_ui_state,
     UiCommandSender,
     UiCommands,
     UiState,

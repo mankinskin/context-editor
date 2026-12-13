@@ -47,6 +47,10 @@
         }
         window.addEventListener("load", focusCanvas);
         window.addEventListener("pointerdown", focusCanvas);
+        window.addEventListener("contextmenu", function (e) {
+          var canvas = document.getElementById("bevy-canvas");
+          if (e.target === canvas) e.preventDefault();
+        });
       })();
     </script>
     <link data-trunk rel="rust" data-wasm-opt="z" />

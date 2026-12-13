@@ -67,12 +67,16 @@ use bevy::{
             RenderDevice,
             RenderQueue,
         },
-        view::ViewTarget,
+        view::{
+            ViewDepthTexture,
+            ViewTarget,
+        },
         Render,
         RenderApp,
         RenderSystems,
     },
 };
+#[cfg(feature = "voxel-depth-bridge")]
 use voxel_render::{
     depth_bridge::SvoDepthTexture,
     VoxelRenderLabel,
@@ -347,7 +351,8 @@ fn rebuild_diagram_bind_group(
 }
 
 struct DiagramRenderNode {
-    view_query: QueryState<&'static ViewTarget, With<Camera3d>>,
+    view_query:
+        QueryState<(&'static ViewTarget, Option<&'static ViewDepthTexture>), With<Camera3d>>,
 }
 
 impl FromWorld for DiagramRenderNode {
@@ -389,24 +394,43 @@ impl Node for DiagramRenderNode {
             return Ok(());
         }
         let binding = self.view_query.query_manual(world);
-        let Ok(view_target) = binding.single() else {
+        let Ok((view_target, view_depth)) = binding.single() else {
             return Ok(());
         };
 
-        // Pass 1: depth-tested lines (occluded by SVO geometry).
+        // Pass 1: depth-tested lines (occluded by SVO DepthBridge if present,
+        // otherwise by Bevy's standard ViewDepthTexture for mesh-only apps).
         if buffers.depth_vertex_count > 0 {
-            if let (Some(depth_pipe), Some(depth_tex)) = (
-                pipeline_cache.get_render_pipeline(pipelines.depth_pipeline),
-                world.get_resource::<SvoDepthTexture>(),
-            ) {
+            if let Some(depth_pipe) =
+                pipeline_cache.get_render_pipeline(pipelines.depth_pipeline)
+            {
                 let target_size = view_target.main_texture().size();
-                if depth_tex.width == target_size.width
-                    && depth_tex.height == target_size.height
-                {
+                #[cfg(feature = "voxel-depth-bridge")]
+                let svo_depth_view = world
+                    .get_resource::<SvoDepthTexture>()
+                    .filter(|dt| {
+                        dt.width == target_size.width
+                            && dt.height == target_size.height
+                    })
+                    .map(|dt| &dt.view);
+                #[cfg(not(feature = "voxel-depth-bridge"))]
+                let svo_depth_view: Option<&bevy::render::render_resource::TextureView> = None;
+
+                let depth_view = svo_depth_view.or_else(|| {
+                    view_depth
+                        .filter(|vd| {
+                            let sz = vd.texture.size();
+                            sz.width == target_size.width
+                                && sz.height == target_size.height
+                        })
+                        .map(|vd| vd.view())
+                });
+
+                if let Some(depth_view) = depth_view {
                     let color_attachment =
                         view_target.get_unsampled_color_attachment();
                     let depth_attachment = RenderPassDepthStencilAttachment {
-                        view: &depth_tex.view,
+                        view: depth_view,
                         depth_ops: Some(Operations {
                             load: LoadOp::Load,
                             store: StoreOp::Discard,
@@ -498,10 +522,25 @@ impl Plugin for DiagramRenderPlugin {
         let mut graph = render_app.world_mut().resource_mut::<RenderGraph>();
         let core3d = graph.sub_graph_mut(Core3d);
         core3d.add_node(DiagramRenderLabel::DiagramLines, node);
-        core3d.add_node_edge(
-            VoxelRenderLabel::DepthBridge,
-            DiagramRenderLabel::DiagramLines,
-        );
+
+        #[cfg(feature = "voxel-depth-bridge")]
+        let hooked_to_voxel =
+            core3d.get_node_state(VoxelRenderLabel::DepthBridge).is_ok();
+        #[cfg(not(feature = "voxel-depth-bridge"))]
+        let hooked_to_voxel = false;
+
+        if hooked_to_voxel {
+            #[cfg(feature = "voxel-depth-bridge")]
+            core3d.add_node_edge(
+                VoxelRenderLabel::DepthBridge,
+                DiagramRenderLabel::DiagramLines,
+            );
+        } else {
+            core3d.add_node_edge(
+                Node3d::EndMainPass,
+                DiagramRenderLabel::DiagramLines,
+            );
+        }
         core3d.add_node_edge(
             DiagramRenderLabel::DiagramLines,
             Node3d::Tonemapping,

@@ -103,6 +103,15 @@ impl VoxelWorld {
         }
     }
 
+#[inline]
+fn physics_chunk_origin(pos: IVec3) -> IVec3 {
+    IVec3::new(
+        pos.x.div_euclid(16) * 16,
+        pos.y.div_euclid(16) * 16,
+        pos.z.div_euclid(16) * 16,
+    )
+}
+
     /// Walk occupied subtrees down to the `16³` physics-chunk level and mark
     /// every non-empty chunk dirty in [`VoxelWorld::dirty_physics_chunks`].
     pub fn mark_occupied_physics_chunks_dirty(&mut self) {
@@ -115,7 +124,7 @@ impl VoxelWorld {
             if depth >= chunk_depth {
                 if node.child_mask() != 0 || node.color_data != 0 {
                     self.dirty_physics_chunks
-                        .insert(crate::physics::chunk_origin(origin));
+                        .insert(Self::physics_chunk_origin(origin));
                 }
                 continue;
             }
@@ -180,7 +189,7 @@ impl VoxelWorld {
         // Internal node average colors need refreshing after geometry changes.
         self.needs_color_propagation = true;
         self.dirty_physics_chunks
-            .insert(crate::physics::chunk_origin(pos));
+            .insert(Self::physics_chunk_origin(pos));
     }
 
     /// Remove the voxel at `pos` (set to empty/transparent).
@@ -197,7 +206,7 @@ impl VoxelWorld {
             self.mark_dirty(node_idx);
             self.needs_color_propagation = true;
             self.dirty_physics_chunks
-                .insert(crate::physics::chunk_origin(pos));
+                .insert(Self::physics_chunk_origin(pos));
 
             // Neighbors can no longer be interior — clear their flags.
             let max_c = (1i32 << self.max_depth) - 1;

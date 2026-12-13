@@ -871,11 +871,12 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         }
     }
 
-    // Append selected entity foreign component sections (Transform / DirectionalLight / VoxelVolumeInstance).
+    // Append selected entity foreign component sections (Transform / DirectionalLight / VoxelVolumeInstance / PlayerPawn).
     for extra_id in [
         "selected_transform",
         "selected_directional_light",
         "selected_voxel_volume",
+        "selected_player_character",
     ] {
         if let Some(sec) = registry
             .snapshot(world)

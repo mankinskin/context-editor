@@ -14,7 +14,7 @@
 | **Cross-Cutting** | [VERIFICATION-STRATEGY.md](./VERIFICATION-STRATEGY.md) | 4-layer verification pyramid (Rust/WASM gates, visual baselines, live agent browser tests, and human user test checkpoints) |
 | **Phase 0** | [00-inventory-and-migration](./00-inventory-and-migration/README.md) | **Completed (`e722e95`)** — Current repository audit, cleanup/consolidation, and classification/migration of `.workflow-tools` tickets, specs, and `transcripts/` |
 | **Phase 1** | [01-shared-kernel-and-platform](./01-shared-kernel-and-platform/README.md) | Common platform requirements split into **Phase 1A** (**Completed `4a30b5f`**), **Phase 1A.5** (**Completed** — `#[derive(Inspectable)]`, compile-time keymaps, tooltips & panel dedup), and **Phase 1B** (deferred JIT for Phases 3–4) |
-| **Phase 2** | [02-level-asset-editor-debugger](./02-level-asset-editor-debugger/README.md) | **App 1: Level & Asset Editor and Debugger** — Tasks `2.1`–`2.7b` **Completed**; **Next:** Task `2.7c` (Multi-App Kernel Adoption) & Task `2.8` |
+| **Phase 2** | [02-level-asset-editor-debugger](./02-level-asset-editor-debugger/README.md) | **App 1: Level & Asset Editor and Debugger** — Tasks `2.1`–`2.7c` **Completed**; **Next:** Task `2.8` (Graphics Debugger HUD, Scene Persistence & Visual Baselines) |
 | **Phase 3** | [03-context-graph-viewer-editor](./03-context-graph-viewer-editor/README.md) | **App 2: Context Graph Viewer & Editor** — 3D visualization, strict command editing, `graph-replay/v1` trace playback, and dD / SVDAG convergence with `context-stack` |
 | **Phase 4** | [04-strategy-rpg-game](./04-strategy-rpg-game/README.md) | **App 3: Strategy RPG Game** — classification of 8 inspiration games, unified vision, core gameplay loops & mechanics, and an incremental milestone roadmap (M0–M8) |
 
@@ -59,9 +59,9 @@ Level & Asset Editor           Context Graph Viewer           Strategy RPG Game
 1. ~~**Execute Phase 0 cleanup & `.workflow-tools` migration**~~ — **Completed (`e722e95`)** ([00-inventory-and-migration/README.md](./00-inventory-and-migration/README.md)).
 2. ~~**Execute Phase 1A (`1A.1`–`1A.4`) core kernel & initial `apps/level-editor` integration**~~ — **Completed (`4a30b5f`)** ([04-phase-1a-task-breakdown.md](./01-shared-kernel-and-platform/04-phase-1a-task-breakdown.md)).
 3. ~~**Execute Phase 1A.5**~~ — **Completed** ([06-phase-1a5-schema-introspection-and-keymaps.md](./01-shared-kernel-and-platform/06-phase-1a5-schema-introspection-and-keymaps.md)).
-4. **Execute Phase 2 Remaining Tasks (`2.7c` → `2.8`)** ([03-execution-tasks-and-blueprint-spec.md](./02-level-asset-editor-debugger/03-execution-tasks-and-blueprint-spec.md)):
-   - Tasks `2.1`–`2.7b` are complete (viewport resize, camera rig, workbench UI, unified selection, X-ray transform gizmo, mutable `16³` SVO Rapier physics, `.svo` blueprints, and 4-step [Task 2.7b](./02-level-asset-editor-debugger/task-2-7b/README.md) `VoxelVolumeInstance` + CoW + GPU Instance TLAS + Detach/Bake).
-   - **Next Up:** **Task `2.7c` (Multi-App Kernel Adoption)** upgrading `apps/graph-editor` (Phase 3A-lite) and `apps/strategy-rpg` (Phase 4 M0) onto the shared kernel + TLAS, followed by Task `2.8` (Graphics Debugger HUD, projected-size LOD controls, Scene Persistence, and multi-scenario regression suite).
+4. **Execute Phase 2 Remaining Task (`2.8`)** ([03-execution-tasks-and-blueprint-spec.md](./02-level-asset-editor-debugger/03-execution-tasks-and-blueprint-spec.md)):
+   - Tasks `2.1`–`2.7c` are complete (viewport resize, camera rig, workbench UI, unified selection, X-ray transform gizmo, mutable `16³` SVO Rapier physics, `.svo` blueprints, 4-step [Task 2.7b](./02-level-asset-editor-debugger/task-2-7b/README.md) `VoxelVolumeInstance` + CoW + GPU Instance TLAS + Detach/Bake, and Task `2.7c` Multi-App Kernel Adoption across `apps/graph-editor` & `apps/strategy-rpg` M0).
+   - **Next Up:** **Task `2.8`** (Graphics Debugger HUD with `TlasStats` + projected-size LOD controls, Scene Persistence/`SceneManifest` contract, and multi-scenario visual regression suite).
    - Every task updates `.workflow-tools/spec/` and `apps/level-editor/e2e/verify-behavioral.mjs` (or the target app's E2E suite) per `.github/copilot-instructions.md`.
 5. **Deepen Phase 1B + Phase 3 (3A/3B) and Phase 4 (M0/M1) just-in-time** once Phase 2 is signed off.
 

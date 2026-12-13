@@ -2,16 +2,20 @@
 name = "strategy-rpg"
 version = "0.1.0"
 edition = "2021"
-description = "3D low-fi tactical Strategy RPG with mutable voxel-svo terrain"
+description = "3D tactical Strategy RPG on voxel-render SVO terrain + VoxelVolumeInstance TLAS units + ui-shell HudOverlayLayout"
 
 [dependencies]
 ui-shell = { path = "../../crates/ui-shell" }
 voxel-svo = { path = "../../crates/voxel-svo", default-features = false }
+voxel-render = { path = "../../crates/voxel-render" }
+diagram-render = { path = "../../crates/diagram-render" }
+camera-rig = { path = "../../crates/camera-rig" }
+kernel-input = { path = "../../crates/kernel-input" }
+kernel-introspect = { path = "../../crates/kernel-introspect" }
 bevy = { version = "0.18", default-features = false, features = [
     "bevy_render",
     "bevy_core_pipeline",
     "bevy_pbr",
-    "bevy_gizmos",
     "bevy_winit",
     "bevy_window",
     "bevy_asset",
