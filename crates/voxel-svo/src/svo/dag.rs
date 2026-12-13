@@ -124,6 +124,7 @@ impl CompressedSvo {
             max_depth: self.max_depth,
             dirty_ranges: vec![(0, byte_len)],
             needs_color_propagation: false,
+            dirty_physics_chunks: std::collections::HashSet::new(),
         }
     }
 

@@ -5,6 +5,7 @@ use editor_tools::{
     character::{
         CharacterController,
         CharacterPlugin,
+        PlayerPawn,
     },
     NonPickable,
     PickBounds,
@@ -33,11 +34,10 @@ use voxel_svo::{
 /// Scene center in voxel/world coordinates (middle of 4096³ SVO).
 pub const SCENE_X: f32 = 2048.0;
 pub const SCENE_Z: f32 = 2048.0;
-/// Floor surface Y level — physics collider sits here.
+/// Floor surface Y level — top of the `y = SVO_GROUND_Y` grass voxel layer.
 pub const FLOOR_Y: f32 = 1024.0;
-/// SVO ground reference — a few voxels below the physics floor so
-/// the visual ground surface sits beneath the character's feet.
-pub const SVO_GROUND_Y: f32 = 1021.0;
+/// SVO ground voxel Y coordinate (top surface of this voxel sits at `1024.0 == FLOOR_Y`).
+pub const SVO_GROUND_Y: f32 = 1023.0;
 
 pub struct BootstrapPlugin;
 
@@ -70,19 +70,8 @@ impl Plugin for BootstrapPlugin {
 // ---------------------------------------------------------------------------
 
 fn setup_baseline_scene(mut commands: Commands) {
-    // Floor / terrain (with physics collider) — centered in SVO world
-    // Keep as invisible physics ground plane; voxel terrain is rendered by the
-    // splat pipeline from the SVO data painted in paint_palette_voxels().
-    commands.spawn((
-        Name::new("Ground Collider"),
-        NonPickable,
-        Transform::from_xyz(SCENE_X, FLOOR_Y - 0.15, SCENE_Z),
-        RigidBody::Fixed,
-        Collider::cuboid(160.0, 0.15, 160.0),
-    ));
-
-    // Primary, secondary, highlight objects are now voxelized SDFs
-    // in the SVO (see paint_palette_voxels). No forward-rendered meshes here.
+    // Terrain collisions are driven directly by mutable 16³ SVO chunk
+    // colliders (`voxel_svo::physics::PhysicsPlugin`), not a static plane.
 
     // Lights
     commands.spawn((
@@ -108,7 +97,8 @@ fn setup_baseline_scene(mut commands: Commands) {
             .looking_at(Vec3::new(SCENE_X, FLOOR_Y + 4.0, SCENE_Z), Vec3::Y),
     ));
 
-    // Camera — first-person character controller with physics
+    // Unconstrained editor camera (no Rapier collider — FreeFly can move
+    // freely through terrain; PLAY mode tracks `PlayerPawn` eye height).
     commands.spawn((
         Name::new("Main Camera"),
         Camera3d::default(),
@@ -120,6 +110,14 @@ fn setup_baseline_scene(mut commands: Commands) {
             pitch: -0.3,
             vertical_velocity: 0.0,
         },
+    ));
+
+    // Physical PLAY-mode pawn owning the Rapier capsule collider & KCC.
+    commands.spawn((
+        Name::new("Player Pawn"),
+        NonPickable,
+        PlayerPawn::default(),
+        Transform::from_xyz(SCENE_X, FLOOR_Y + 2.0, SCENE_Z + 32.0),
         RigidBody::KinematicPositionBased,
         Collider::capsule_y(0.8, 0.3),
         KinematicCharacterController::default(),

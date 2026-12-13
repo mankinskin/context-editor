@@ -29,7 +29,6 @@ use voxel_svo::svo::VoxelWorld;
 use crate::{
     character::CharacterController,
     core::VoxelHit,
-    debug_overlay::DebugOverlayState,
 };
 
 /// Canonical viewing direction for [`CameraModeKind::Orthographic`].
@@ -257,18 +256,13 @@ fn propose_camera_rig_capture(
     }
 }
 
-/// Sync `CameraRigSettings` → `DebugOverlayState::free_fly` and the primary
-/// `Camera3d`'s `Projection`.
+/// Sync `CameraRigSettings` → primary `Camera3d`'s `Projection`.
 fn sync_camera_rig_settings(
     settings: Res<CameraRigSettings>,
-    mut debug_state: Option<ResMut<DebugOverlayState>>,
     mut cameras: Query<&mut Projection, With<Camera3d>>,
 ) {
     if !settings.is_changed() {
         return;
-    }
-    if let Some(ref mut dbg) = debug_state {
-        dbg.free_fly = !matches!(settings.mode, CameraModeKind::FpsCharacter);
     }
     let next_proj = projection_for_settings(&settings);
     for mut proj in &mut cameras {

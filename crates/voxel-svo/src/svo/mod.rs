@@ -55,6 +55,10 @@ pub struct VoxelWorld {
     /// Set when any voxel is added/removed; cleared after `propagate_colors_up()`
     /// runs in the upload system (Phase 4a).
     pub needs_color_propagation: bool,
+    /// `16³` physics chunk origins modified since the last physics collider
+    /// sync pass. Automatically populated by [`VoxelWorld::set_voxel`] and
+    /// [`VoxelWorld::remove_voxel`].
+    pub dirty_physics_chunks: std::collections::HashSet<IVec3>,
 }
 
 impl Default for VoxelWorld {
@@ -73,6 +77,43 @@ impl VoxelWorld {
             max_depth,
             dirty_ranges: Vec::new(),
             needs_color_propagation: false,
+            dirty_physics_chunks: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Walk occupied subtrees down to the `16³` physics-chunk level and mark
+    /// every non-empty chunk dirty in [`VoxelWorld::dirty_physics_chunks`].
+    pub fn mark_occupied_physics_chunks_dirty(&mut self) {
+        let chunk_depth = self.max_depth.saturating_sub(4);
+        let mut stack = vec![(self.root_index as usize, 0u32, IVec3::ZERO)];
+        while let Some((idx, depth, origin)) = stack.pop() {
+            let Some(&node) = self.nodes.get(idx) else {
+                continue;
+            };
+            if depth >= chunk_depth {
+                if node.child_mask() != 0 || node.color_data != 0 {
+                    self.dirty_physics_chunks
+                        .insert(crate::physics::chunk_origin(origin));
+                }
+                continue;
+            }
+            let mask = node.child_mask();
+            if mask == 0 {
+                continue;
+            }
+            let fc = node.first_child_index();
+            let half = 1i32 << (self.max_depth - depth - 1);
+            for ci in 0..8u8 {
+                if (mask & (1 << ci)) != 0 {
+                    let child_origin = origin
+                        + IVec3::new(
+                            if (ci & 1) != 0 { half } else { 0 },
+                            if (ci & 2) != 0 { half } else { 0 },
+                            if (ci & 4) != 0 { half } else { 0 },
+                        );
+                    stack.push((fc + ci as usize, depth + 1, child_origin));
+                }
+            }
         }
     }
 
@@ -116,6 +157,8 @@ impl VoxelWorld {
         self.reclassify_interior_around(pos);
         // Internal node average colors need refreshing after geometry changes.
         self.needs_color_propagation = true;
+        self.dirty_physics_chunks
+            .insert(crate::physics::chunk_origin(pos));
     }
 
     /// Remove the voxel at `pos` (set to empty/transparent).
@@ -131,6 +174,8 @@ impl VoxelWorld {
             self.nodes[node_idx].child_pointer &= !OctreeNode::INTERIOR_FLAG;
             self.mark_dirty(node_idx);
             self.needs_color_propagation = true;
+            self.dirty_physics_chunks
+                .insert(crate::physics::chunk_origin(pos));
 
             // Neighbors can no longer be interior — clear their flags.
             let max_c = (1i32 << self.max_depth) - 1;

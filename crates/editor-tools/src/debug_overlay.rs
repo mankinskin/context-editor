@@ -56,7 +56,6 @@ pub struct DebugSnapshot {
     pub cam_pos: [f32; 3],
     pub yaw_deg: f32,
     pub pitch_deg: f32,
-    pub free_fly: bool,
 
     // SVO introspection
     pub svo_node_count: u64,
@@ -89,7 +88,6 @@ impl Default for DebugSnapshot {
             cam_pos: [0.0; 3],
             yaw_deg: 0.0,
             pitch_deg: 0.0,
-            free_fly: false,
             svo_node_count: 0,
             svo_dirty_ranges: 0,
             svo_max_depth: 0,
@@ -112,7 +110,6 @@ impl Default for DebugSnapshot {
 /// Typed commands sent from [`DebugPanel`] to Bevy ECS.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DebugCommand {
-    SetFreeFly(bool),
     SetWireframeEnabled(bool),
     SetWireframeDepth(u32),
     SetWireframeOccupiedOnly(bool),
@@ -165,7 +162,6 @@ pub struct DebugOverlayState {
     pub display_depth: u32,
     pub wire_color: Color,
     pub occupied_only: bool,
-    pub free_fly: bool,
     pub neighbor_blend: bool,
     pub shadow_rays: bool,
     pub reflection_rays: bool,
@@ -196,7 +192,6 @@ impl Default for DebugOverlayState {
             display_depth: snap.wireframe_depth,
             wire_color: Color::srgb(0.0, 1.0, 0.0),
             occupied_only: snap.wireframe_occupied_only,
-            free_fly: snap.free_fly,
             neighbor_blend: snap.neighbor_blend,
             shadow_rays: snap.shadow_rays,
             reflection_rays: snap.reflection_rays,
@@ -228,7 +223,6 @@ impl DebugOverlayState {
             cam_pos: self.cam_pos,
             yaw_deg: self.yaw_deg,
             pitch_deg: self.pitch_deg,
-            free_fly: self.free_fly,
             svo_node_count: self.svo_node_count,
             svo_dirty_ranges: self.svo_dirty_ranges,
             svo_max_depth: self.svo_max_depth,
@@ -249,7 +243,6 @@ impl DebugOverlayState {
 
     pub fn apply_command(&mut self, cmd: DebugCommand) {
         match cmd {
-            DebugCommand::SetFreeFly(v) => self.free_fly = v,
             DebugCommand::SetWireframeEnabled(v) => self.enabled = v,
             DebugCommand::SetWireframeDepth(v) => {
                 self.display_depth = v.min(11)

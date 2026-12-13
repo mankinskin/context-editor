@@ -120,7 +120,6 @@ pub fn DebugPanel() -> Element {
         .cloned()
         .unwrap_or_else(|| "?".to_string());
 
-    let mut free_fly = use_signal(|| snap.free_fly);
     let mut neighbor_blend = use_signal(|| snap.neighbor_blend);
     let mut shadow_rays = use_signal(|| snap.shadow_rays);
     let mut reflection_rays = use_signal(|| snap.reflection_rays);
@@ -168,21 +167,6 @@ pub fn DebugPanel() -> Element {
                         span { class: "font-mono text-right", "{yaw_deg:.1}°" }
                         span { "Pitch" }
                         span { class: "font-mono text-right", "{pitch_deg:.1}°" }
-                    }
-                    label { class: "flex items-center gap-2 cursor-pointer text-white/70 hover:text-white mt-1.5",
-                        input {
-                            r#type: "checkbox",
-                            checked: *free_fly.read(),
-                            onclick: {
-                                let send_cmd = send_cmd.clone();
-                                move |_| {
-                                    let v = !*free_fly.read();
-                                    free_fly.set(v);
-                                    send_cmd(DebugCommand::SetFreeFly(v));
-                                }
-                            }
-                        }
-                        "Free Fly  (Q/E = up/down)"
                     }
                 }
 

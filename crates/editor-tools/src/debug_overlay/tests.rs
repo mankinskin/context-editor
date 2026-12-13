@@ -15,13 +15,11 @@ fn debug_command_roundtrip_via_bridge() {
     state.apply_command(DebugCommand::SetWireframeEnabled(true));
     state.apply_command(DebugCommand::SetWireframeDepth(7));
     state.apply_command(DebugCommand::SetDebugViewMode(3));
-    state.apply_command(DebugCommand::SetFreeFly(true));
 
     let snap = state.snapshot();
     assert!(snap.wireframe_enabled);
     assert_eq!(snap.wireframe_depth, 7);
     assert_eq!(snap.debug_view_mode, 3);
-    assert!(snap.free_fly);
 }
 
 #[test]

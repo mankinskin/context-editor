@@ -136,3 +136,107 @@ pub fn paint_caves(world: &mut World) {
 
 /// Cleared world — VoxelWorld is already reset by the kernel before this runs.
 pub fn paint_empty(_world: &mut World) {}
+
+// ---------------------------------------------------------------------------
+// Preset 5 — Dynamic Physics Drop
+// ---------------------------------------------------------------------------
+
+/// Marker component for dynamic physics test bodies rendered via
+/// `DiagramDrawBuffer` so their motion against mutable SVO chunk colliders is
+/// immediately visible in the viewport.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct PhysicsDropBody {
+    pub half_extents: Vec3,
+    pub color: LinearRgba,
+}
+
+/// Elevated destructible voxel bridge/platform over a lower catch basin, with
+/// 3 dynamic Rapier rigid bodies dropped onto the platform. Carving voxels
+/// under a body causes it to fall into the catch basin.
+pub fn paint_physics_drop(world: &mut World) {
+    use bevy_rapier3d::prelude::*;
+    use editor_tools::{
+        PickBounds,
+        PresetTransient,
+    };
+
+    let cx = SCENE_X as i32;
+    let cz = SCENE_Z as i32;
+    let fy = SVO_GROUND_Y as i32;
+
+    let platform_mat = VoxelMaterial::new(190, 150, 95, 18);
+    let pillar_mat = VoxelMaterial::new(110, 115, 125, 24);
+    let basin_mat = VoxelMaterial::new(55, 115, 65, 22);
+
+    {
+        let mut vw = world.resource_mut::<VoxelWorld>();
+
+        // Lower catch basin 14 voxels below the upper platform.
+        for x in (cx - 24)..=(cx + 24) {
+            for z in (cz - 24)..=(cz + 24) {
+                for dy in 0..3 {
+                    vw.set_voxel(IVec3::new(x, fy - 14 - dy, z), basin_mat);
+                }
+            }
+        }
+
+        // Upper destructible platform (2 voxels thick, top surface = fy + 1 = FLOOR_Y).
+        for x in (cx - 12)..=(cx + 12) {
+            for z in (cz - 8)..=(cz + 8) {
+                vw.set_voxel(IVec3::new(x, fy, z), platform_mat);
+                vw.set_voxel(IVec3::new(x, fy - 1, z), platform_mat);
+            }
+        }
+
+        // Four corner support pillars connecting platform to basin.
+        for &(px, pz) in &[
+            (cx - 11, cz - 7),
+            (cx + 11, cz - 7),
+            (cx - 11, cz + 7),
+            (cx + 11, cz + 7),
+        ] {
+            for y in (fy - 13)..(fy - 1) {
+                vw.set_voxel(IVec3::new(px, y, pz), pillar_mat);
+                vw.set_voxel(IVec3::new(px + 1, y, pz), pillar_mat);
+            }
+        }
+    }
+
+    let drop_y = (fy as f32) + 8.0;
+    world.spawn((
+        Name::new("Drop Crate A"),
+        PresetTransient,
+        PhysicsDropBody {
+            half_extents: Vec3::splat(1.2),
+            color: LinearRgba::new(1.0, 0.45, 0.15, 1.0),
+        },
+        PickBounds::new(Vec3::splat(1.4)),
+        Transform::from_xyz(SCENE_X - 5.0, drop_y, SCENE_Z),
+        RigidBody::Dynamic,
+        Collider::cuboid(1.2, 1.2, 1.2),
+    ));
+    world.spawn((
+        Name::new("Drop Crate B"),
+        PresetTransient,
+        PhysicsDropBody {
+            half_extents: Vec3::new(1.5, 1.0, 1.5),
+            color: LinearRgba::new(0.25, 0.85, 1.0, 1.0),
+        },
+        PickBounds::new(Vec3::new(1.6, 1.2, 1.6)),
+        Transform::from_xyz(SCENE_X, drop_y + 3.0, SCENE_Z),
+        RigidBody::Dynamic,
+        Collider::cuboid(1.5, 1.0, 1.5),
+    ));
+    world.spawn((
+        Name::new("Drop Crate C"),
+        PresetTransient,
+        PhysicsDropBody {
+            half_extents: Vec3::splat(1.0),
+            color: LinearRgba::new(0.95, 0.85, 0.2, 1.0),
+        },
+        PickBounds::new(Vec3::splat(1.2)),
+        Transform::from_xyz(SCENE_X + 5.0, drop_y + 6.0, SCENE_Z),
+        RigidBody::Dynamic,
+        Collider::cuboid(1.0, 1.0, 1.0),
+    ));
+}

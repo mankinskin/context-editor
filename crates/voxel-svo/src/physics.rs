@@ -15,6 +15,11 @@
 //! A 16³ voxel chunk of solid voxels becomes a single box collider rather
 //! than 4 096 unit boxes. Non-uniform chunks produce a `Compound` collider.
 
+use std::collections::{
+    HashMap,
+    HashSet,
+};
+
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
@@ -24,16 +29,16 @@ use crate::svo::VoxelWorld;
 pub const CHUNK_SIZE: i32 = 16;
 
 // ---------------------------------------------------------------------------
-// DirtyChunks resource
+// DirtyChunks, ChunkColliderMap & ChunkRebuildBudget resources
 // ---------------------------------------------------------------------------
 
 /// Tracks which voxel chunks need their Rapier colliders rebuilt.
 ///
-/// Populated by any system that calls `VoxelWorld::set_voxel()` or the brush
-/// APIs. Call [`DirtyChunks::mark`] with the world-space voxel position to
-/// mark the enclosing chunk.
+/// Populated automatically by [`VoxelWorld::set_voxel`] /
+/// [`VoxelWorld::remove_voxel`] (via [`VoxelWorld::dirty_physics_chunks`]),
+/// and can also be marked explicitly via [`DirtyChunks::mark`].
 #[derive(Resource, Default)]
-pub struct DirtyChunks(pub std::collections::HashSet<IVec3>);
+pub struct DirtyChunks(pub HashSet<IVec3>);
 
 impl DirtyChunks {
     /// Mark the chunk containing `voxel_pos` as dirty.
@@ -42,6 +47,42 @@ impl DirtyChunks {
         voxel_pos: IVec3,
     ) {
         self.0.insert(chunk_origin(voxel_pos));
+    }
+}
+
+/// Maps each active `16³` chunk origin to its spawned [`VoxelChunkCollider`]
+/// entity, and queues pending dirty chunks for budgeted rebuilding.
+#[derive(Resource, Default)]
+pub struct ChunkColliderMap {
+    /// Active chunk lower-corner → spawned physics entity.
+    pub entities: HashMap<IVec3, Entity>,
+    /// Dirty chunk origins awaiting rebuild.
+    pub pending: HashSet<IVec3>,
+    /// When `true`, all existing chunk collider entities are despawned on the
+    /// next sync pass (e.g. after switching world presets or loading `.svo`).
+    pub reset_requested: bool,
+}
+
+impl ChunkColliderMap {
+    /// Schedule despawning all existing chunk colliders before rebuilding.
+    pub fn request_reset(&mut self) {
+        self.reset_requested = true;
+        self.pending.clear();
+    }
+}
+
+/// Per-frame budget for [`rapier_rebuild_system`] to avoid frame stalls when
+/// bootstrapping or switching world presets.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct ChunkRebuildBudget {
+    pub max_chunks_per_frame: usize,
+}
+
+impl Default for ChunkRebuildBudget {
+    fn default() -> Self {
+        Self {
+            max_chunks_per_frame: 64,
+        }
     }
 }
 
@@ -85,6 +126,8 @@ impl Plugin for PhysicsPlugin {
     ) {
         app.add_plugins(RapierPhysicsPlugin::<NoUserData>::default())
             .init_resource::<DirtyChunks>()
+            .init_resource::<ChunkColliderMap>()
+            .init_resource::<ChunkRebuildBudget>()
             .add_systems(
                 PostUpdate,
                 (dirty_chunks_propagation_system, rapier_rebuild_system)
@@ -97,41 +140,126 @@ impl Plugin for PhysicsPlugin {
 // Systems
 // ---------------------------------------------------------------------------
 
-/// Drain [`DirtyChunks`] and mark the corresponding [`VoxelChunkCollider`]
-/// components dirty so [`rapier_rebuild_system`] picks them up.
+/// Drain [`DirtyChunks`] and [`VoxelWorld::dirty_physics_chunks`] into
+/// [`ChunkColliderMap::pending`], despawning stale chunks on reset.
 pub fn dirty_chunks_propagation_system(
+    mut commands: Commands,
     mut dirty: ResMut<DirtyChunks>,
-    mut chunks: Query<&mut VoxelChunkCollider>,
+    mut voxel_world: Option<ResMut<VoxelWorld>>,
+    mut chunk_map: ResMut<ChunkColliderMap>,
+    mut existing_chunks: Query<&mut VoxelChunkCollider>,
 ) {
-    if dirty.0.is_empty() {
-        return;
+    if chunk_map.reset_requested {
+        for (_, entity) in chunk_map.entities.drain() {
+            commands.entity(entity).despawn();
+        }
+        chunk_map.reset_requested = false;
     }
-    for mut chunk in chunks.iter_mut() {
-        if dirty.0.contains(&chunk.chunk_pos) {
-            chunk.dirty = true;
+
+    if let Some(ref mut vw) = voxel_world {
+        if !vw.dirty_physics_chunks.is_empty() {
+            for pos in vw.dirty_physics_chunks.drain() {
+                chunk_map.pending.insert(pos);
+            }
         }
     }
-    dirty.0.clear();
+
+    if !dirty.0.is_empty() {
+        for pos in dirty.0.drain() {
+            chunk_map.pending.insert(pos);
+        }
+    }
+
+    // Also pick up any manually-spawned VoxelChunkCollider entities marked dirty.
+    for mut chunk in existing_chunks.iter_mut() {
+        if chunk.dirty {
+            chunk_map.pending.insert(chunk.chunk_pos);
+            chunk.dirty = false;
+        }
+    }
 }
 
-/// Rebuild Rapier colliders for dirty chunks using greedy box merge.
-///
-/// Only dirty chunks are rebuilt (O(1) chunk-entity lookups via query).
-/// Target: < 2 ms per 16³ chunk.
+/// Auto-spawn, update, and despawn Rapier [`VoxelChunkCollider`] entities for
+/// pending dirty chunks using greedy box merge, prioritizing chunks closest to
+/// dynamic bodies and the active camera.
+#[allow(clippy::too_many_arguments)]
 pub fn rapier_rebuild_system(
-    voxel_world: Res<VoxelWorld>,
-    mut chunks: Query<(&mut VoxelChunkCollider, &mut Collider)>,
+    mut commands: Commands,
+    voxel_world: Option<Res<VoxelWorld>>,
+    budget: Res<ChunkRebuildBudget>,
+    mut chunk_map: ResMut<ChunkColliderMap>,
+    dynamic_bodies: Query<(&Transform, &RigidBody)>,
+    cameras: Query<&Transform, With<Camera3d>>,
 ) {
-    for (mut chunk, mut collider) in chunks.iter_mut() {
-        if !chunk.dirty {
-            continue;
+    let Some(voxel_world) = voxel_world else {
+        return;
+    };
+    if chunk_map.pending.is_empty() {
+        return;
+    }
+
+    // Collect focus positions (dynamic rigid bodies first, then cameras) so
+    // floor chunks directly beneath moving objects always rebuild on frame 0.
+    let mut focus_points: Vec<Vec3> = dynamic_bodies
+        .iter()
+        .filter(|(_, rb)| matches!(rb, RigidBody::Dynamic))
+        .map(|(tf, _)| tf.translation)
+        .collect();
+    if focus_points.is_empty() {
+        focus_points.extend(cameras.iter().map(|tf| tf.translation));
+    }
+
+    let limit = budget.max_chunks_per_frame.max(1);
+    let batch: Vec<IVec3> = if chunk_map.pending.len() <= limit {
+        chunk_map.pending.drain().collect()
+    } else {
+        let mut ordered: Vec<(f32, IVec3)> = chunk_map
+            .pending
+            .iter()
+            .map(|&cp| {
+                let center = cp.as_vec3() + Vec3::splat(CHUNK_SIZE as f32 * 0.5);
+                let dist_sq = focus_points
+                    .iter()
+                    .map(|p| p.distance_squared(center))
+                    .fold(f32::INFINITY, f32::min);
+                (dist_sq, cp)
+            })
+            .collect();
+        ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let chosen: Vec<IVec3> =
+            ordered.into_iter().take(limit).map(|(_, cp)| cp).collect();
+        for cp in &chosen {
+            chunk_map.pending.remove(cp);
         }
-        if let Some(new_collider) =
-            rebuild_chunk_collider(&voxel_world, chunk.chunk_pos, CHUNK_SIZE)
-        {
-            *collider = new_collider;
+        chosen
+    };
+
+    for chunk_pos in batch {
+        match rebuild_chunk_collider(&voxel_world, chunk_pos, CHUNK_SIZE) {
+            Some(new_collider) => {
+                if let Some(&entity) = chunk_map.entities.get(&chunk_pos) {
+                    commands.entity(entity).insert(new_collider);
+                } else {
+                    let entity = commands
+                        .spawn((
+                            VoxelChunkCollider {
+                                chunk_pos,
+                                dirty: false,
+                            },
+                            Transform::from_translation(chunk_pos.as_vec3()),
+                            RigidBody::Fixed,
+                            new_collider,
+                        ))
+                        .id();
+                    chunk_map.entities.insert(chunk_pos, entity);
+                }
+            },
+            None => {
+                if let Some(entity) = chunk_map.entities.remove(&chunk_pos) {
+                    commands.entity(entity).despawn();
+                }
+            },
         }
-        chunk.dirty = false;
     }
 }
 
@@ -332,10 +460,9 @@ pub fn rebuild_chunk_collider(
 
     if boxes.is_empty() {
         None
-    } else if boxes.len() == 1 {
-        let (_, _, c) = boxes.remove(0);
-        Some(c)
     } else {
+        // Always wrap in a compound so even a single merged box preserves its
+        // local `center` offset relative to `chunk_pos`.
         Some(Collider::compound(boxes))
     }
 }
@@ -399,5 +526,95 @@ mod tests {
         // Should be 2 boxes after greedy merge, not 4 individual unit boxes.
         let collider = rebuild_chunk_collider(&world, IVec3::ZERO, 4);
         assert!(collider.is_some(), "non-empty chunk must yield a collider");
+    }
+
+    #[test]
+    fn single_box_collider_preserves_local_center_offset() {
+        let mut world = VoxelWorld::new(5);
+        world.set_voxel(IVec3::new(10, 5, 3), red());
+        let collider =
+            rebuild_chunk_collider(&world, IVec3::ZERO, CHUNK_SIZE).unwrap();
+        let compound = collider
+            .as_compound()
+            .expect("single-box chunk must stay compound to preserve center");
+        let shapes: Vec<_> = compound.shapes().collect();
+        assert_eq!(shapes.len(), 1);
+        let (pos, _, _) = shapes[0];
+        assert!((pos.x - 10.5).abs() < 1e-4);
+        assert!((pos.y - 5.5).abs() < 1e-4);
+        assert!((pos.z - 3.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn dynamic_body_rests_on_voxel_floor_and_falls_when_carved() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            PhysicsPlugin,
+        ));
+        app.insert_resource(TimestepMode::Fixed {
+            dt: 1.0 / 60.0,
+            substeps: 1,
+        });
+
+        // Paint a 6×1×6 voxel floor at y = 4 (top surface = 5.0).
+        let mut svo = VoxelWorld::new(5);
+        for x in 2..8 {
+            for z in 2..8 {
+                svo.set_voxel(IVec3::new(x, 4, z), red());
+            }
+        }
+        app.insert_resource(svo);
+
+        // Spawn a 1×1×1 dynamic cube centered above the floor at y = 7.0.
+        let body = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(5.0, 7.0, 5.0),
+                RigidBody::Dynamic,
+                Collider::cuboid(0.5, 0.5, 0.5),
+            ))
+            .id();
+
+        // Step physics enough frames for the cube to land and settle on y = 5.5.
+        for _ in 0..90 {
+            app.update();
+        }
+        let landed_y = app.world().get::<Transform>(body).unwrap().translation.y;
+        assert!(
+            (landed_y - 5.5).abs() < 0.25,
+            "dynamic body should rest on top of y=4 voxel floor (~5.5), got {landed_y}"
+        );
+        assert_eq!(
+            app.world().resource::<ChunkColliderMap>().entities.len(),
+            1,
+            "chunk collider should have been auto-spawned"
+        );
+
+        // Carve the entire voxel floor underneath the dynamic body.
+        {
+            let mut svo = app.world_mut().resource_mut::<VoxelWorld>();
+            for x in 2..8 {
+                for z in 2..8 {
+                    svo.remove_voxel(IVec3::new(x, 4, z));
+                }
+            }
+        }
+
+        // Step physics again — empty chunk collider despawns and cube falls!
+        for _ in 0..90 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<ChunkColliderMap>().entities.len(),
+            0,
+            "empty chunk collider should be despawned"
+        );
+        let fallen_y = app.world().get::<Transform>(body).unwrap().translation.y;
+        assert!(
+            fallen_y < 2.0,
+            "dynamic body should fall through carved floor (< 2.0), got {fallen_y}"
+        );
     }
 }

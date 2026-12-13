@@ -1,9 +1,11 @@
-//! First-person character controller with physics-based movement.
+//! First-person character controller (`PlayerPawn`) and unconstrained editor
+//! camera (`FreeFly`) movement.
 //!
-//! Uses `bevy_rapier3d`'s kinematic character controller for gravity,
-//! grounding, wall sliding, and jumping. Driven by [`kernel_input::AxisState`],
-//! [`kernel_input::ActionState<CameraAction>`], and
-//! [`kernel_input::PointerLockController`].
+//! Decouples the editor camera (`Camera3d` + [`CharacterController`], zero
+//! Rapier collider so `FreeFly` is truly unconstrained) from the physical
+//! `PLAY`-mode [`PlayerPawn`] (owns the capsule `Collider` and
+//! `KinematicCharacterController` for gravity, grounding, wall sliding, and
+//! jumping).
 
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
@@ -16,12 +18,9 @@ use kernel_input::{
     UiInputGate,
 };
 
-use crate::{
-    camera_rig::{
-        CameraModeKind,
-        CameraRigSettings,
-    },
-    debug_overlay::DebugOverlayState,
+use crate::camera_rig::{
+    CameraModeKind,
+    CameraRigSettings,
 };
 
 const GRAVITY: f32 = 20.0;
@@ -31,7 +30,6 @@ const SPRINT_MULT: f32 = 2.0;
 const MOUSE_SENSITIVITY: f32 = 0.003;
 
 fn free_fly_displacement(
-    ctrl: &mut CharacterController,
     move_2d: Vec2,
     vertical: f32,
     forward: Vec3,
@@ -41,8 +39,6 @@ fn free_fly_displacement(
     delta_secs: f32,
 ) -> Vec3 {
     let move_dir = forward * move_2d.y + right * move_2d.x + up * vertical;
-    ctrl.vertical_velocity = 0.0;
-
     if move_dir.length_squared() > 0.0 {
         move_dir.normalize() * speed * delta_secs
     } else {
@@ -51,7 +47,7 @@ fn free_fly_displacement(
 }
 
 fn physics_displacement(
-    ctrl: &mut CharacterController,
+    vertical_velocity: &mut f32,
     move_2d: Vec2,
     jump_pressed: bool,
     forward: Vec3,
@@ -67,27 +63,54 @@ fn physics_displacement(
     }
 
     if jump_pressed {
-        ctrl.vertical_velocity += FLY_THRUST * delta_secs;
+        *vertical_velocity += FLY_THRUST * delta_secs;
     }
-    ctrl.vertical_velocity -= GRAVITY * delta_secs;
-    if grounded && ctrl.vertical_velocity < 0.0 {
-        ctrl.vertical_velocity = 0.0;
+    *vertical_velocity -= GRAVITY * delta_secs;
+    if grounded && *vertical_velocity < 0.0 {
+        *vertical_velocity = 0.0;
     }
 
-    move_dir * speed * delta_secs
-        + Vec3::Y * ctrl.vertical_velocity * delta_secs
+    move_dir * speed * delta_secs + Vec3::Y * (*vertical_velocity) * delta_secs
 }
 
 // ---------------------------------------------------------------------------
-// Component
+// Components
 // ---------------------------------------------------------------------------
 
-/// Marks the player camera entity for first-person character control.
+/// Stores the active camera's unified `(yaw, pitch)` orientation across
+/// `FreeFly`, `FpsCharacter`, `OrbitFocus`, and `Orthographic` modes.
 #[derive(Component)]
 pub struct CharacterController {
     pub yaw: f32,
     pub pitch: f32,
     pub vertical_velocity: f32,
+}
+
+/// Physical `PLAY`-mode pawn entity owning the Rapier capsule `Collider` and
+/// `KinematicCharacterController`.
+///
+/// Kept separate from the `Camera3d` entity so `FreeFly` editing is never
+/// blocked by terrain colliders.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct PlayerPawn {
+    /// Camera eye offset above the pawn capsule center in world units.
+    pub eye_height: f32,
+    /// Current vertical velocity for gravity and jumping.
+    pub vertical_velocity: f32,
+}
+
+impl Default for PlayerPawn {
+    fn default() -> Self {
+        Self {
+            eye_height: 0.6,
+            vertical_velocity: 0.0,
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+struct PawnModeTracker {
+    was_fps: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -102,9 +125,14 @@ impl Plugin for CharacterPlugin {
         app: &mut App,
     ) {
         app.add_plugins(KernelInputCorePlugin);
+        app.init_resource::<PawnModeTracker>();
         app.add_systems(
             Update,
-            (character_look, character_movement, pointer_lock_system),
+            (character_look, character_movement, pointer_lock_system).chain(),
+        );
+        app.add_systems(
+            PostUpdate,
+            sync_camera_to_pawn.after(PhysicsSet::Writeback),
         );
     }
 }
@@ -142,33 +170,36 @@ fn character_look(
     }
 }
 
-/// Physics-based WASD + gravity + jump movement, or unconstrained free-fly
-/// when [`DebugOverlayState::free_fly`] or [`CameraModeKind::FreeFly`] is active.
+/// Unconstrained `FreeFly` camera movement on `Camera3d`, or physical
+/// gravity/jump/collision movement on [`PlayerPawn`] in `FpsCharacter` mode.
+#[allow(clippy::too_many_arguments)]
 fn character_movement(
     axes: Res<AxisState>,
     cam_actions: Res<ActionState<CameraAction>>,
     time: Res<Time>,
     rig: Option<Res<CameraRigSettings>>,
-    debug_state: Option<Res<DebugOverlayState>>,
-    mut query: Query<(
-        &mut CharacterController,
-        &mut KinematicCharacterController,
-        &Transform,
-        Option<&KinematicCharacterControllerOutput>,
-    )>,
+    mut tracker: ResMut<PawnModeTracker>,
+    mut cam_q: Query<
+        (&mut Transform, &mut CharacterController),
+        (With<Camera3d>, Without<PlayerPawn>),
+    >,
+    mut pawn_q: Query<
+        (
+            &mut Transform,
+            &mut PlayerPawn,
+            &mut KinematicCharacterController,
+            Option<&KinematicCharacterControllerOutput>,
+        ),
+        Without<Camera3d>,
+    >,
 ) {
-    if rig.as_deref().is_some_and(|r| {
-        matches!(
-            r.mode,
-            CameraModeKind::OrbitFocus | CameraModeKind::Orthographic
-        )
-    }) {
+    let mode = rig.as_deref().map_or(CameraModeKind::FreeFly, |r| r.mode);
+    if matches!(mode, CameraModeKind::OrbitFocus | CameraModeKind::Orthographic)
+    {
+        tracker.was_fps = false;
         return;
     }
-    let free_fly = rig
-        .as_deref()
-        .map(|r| matches!(r.mode, CameraModeKind::FreeFly))
-        .unwrap_or_else(|| debug_state.as_deref().is_some_and(|s| s.free_fly));
+
     let base_speed = rig.as_deref().map_or(MOVE_SPEED, |r| r.move_speed);
     let sprint = if cam_actions.pressed(CameraAction::Sprint) {
         SPRINT_MULT
@@ -176,41 +207,76 @@ fn character_movement(
         1.0
     };
     let speed = base_speed * sprint;
+    let delta_secs = time.delta_secs();
+
+    let Ok((mut cam_tf, mut ctrl)) = cam_q.single_mut() else {
+        return;
+    };
+    let forward = *cam_tf.forward();
+    let right = *cam_tf.right();
+
+    if matches!(mode, CameraModeKind::FreeFly) {
+        tracker.was_fps = false;
+        ctrl.vertical_velocity = 0.0;
+        let displacement = free_fly_displacement(
+            axes.move_2d,
+            axes.vertical,
+            forward,
+            right,
+            Vec3::Y,
+            speed,
+            delta_secs,
+        );
+        cam_tf.translation += displacement;
+        return;
+    }
+
+    // FpsCharacter (PLAY) mode — drive the physical PlayerPawn entity.
     let jump_pressed = cam_actions.pressed(CameraAction::Jump);
-
-    for (mut ctrl, mut kcc, transform, output) in &mut query {
-        let forward = *transform.forward();
-        let right = *transform.right();
-        let up = Vec3::Y;
-        let delta_secs = time.delta_secs();
-
-        let displacement = if free_fly {
-            free_fly_displacement(
-                &mut ctrl,
-                axes.move_2d,
-                axes.vertical,
-                forward,
-                right,
-                up,
-                speed,
-                delta_secs,
-            )
-        } else {
-            let grounded = output.map_or(false, |o| o.grounded);
-            physics_displacement(
-                &mut ctrl,
-                axes.move_2d,
-                jump_pressed,
-                forward,
-                right,
-                speed,
-                delta_secs,
-                grounded,
-            )
-        };
-
+    if let Ok((mut pawn_tf, mut pawn, mut kcc, output)) = pawn_q.single_mut() {
+        if !tracker.was_fps {
+            // Teleport the pawn to the current editor camera position when
+            // entering PLAY mode so the transition is seamless.
+            pawn_tf.translation =
+                cam_tf.translation - Vec3::Y * pawn.eye_height;
+            pawn.vertical_velocity = 0.0;
+            tracker.was_fps = true;
+        }
+        let grounded = output.is_some_and(|o| o.grounded);
+        let displacement = physics_displacement(
+            &mut pawn.vertical_velocity,
+            axes.move_2d,
+            jump_pressed,
+            forward,
+            right,
+            speed,
+            delta_secs,
+            grounded,
+        );
+        ctrl.vertical_velocity = pawn.vertical_velocity;
         kcc.translation = Some(displacement);
     }
+}
+
+/// Keep the `Camera3d` positioned at [`PlayerPawn`]'s eye height after Rapier
+/// resolves collisions in `FpsCharacter` mode.
+fn sync_camera_to_pawn(
+    rig: Option<Res<CameraRigSettings>>,
+    pawn_q: Query<(&Transform, &PlayerPawn), Without<Camera3d>>,
+    mut cam_q: Query<&mut Transform, (With<Camera3d>, Without<PlayerPawn>)>,
+) {
+    if !rig
+        .as_deref()
+        .is_some_and(|r| matches!(r.mode, CameraModeKind::FpsCharacter))
+    {
+        return;
+    }
+    let (Ok((pawn_tf, pawn)), Ok(mut cam_tf)) =
+        (pawn_q.single(), cam_q.single_mut())
+    else {
+        return;
+    };
+    cam_tf.translation = pawn_tf.translation + Vec3::Y * pawn.eye_height;
 }
 
 /// Request pointer lock ONLY when in `FpsCharacter` (PLAY) mode and

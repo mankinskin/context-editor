@@ -680,6 +680,9 @@ fn process_editor_hud_commands(world: &mut World) {
                     match VoxelWorld::from_bytes(&bytes) {
                         Ok(loaded) => {
                             let node_count = loaded.nodes.len();
+                            if let Some(mut chunk_map) = world.get_resource_mut::<voxel_svo::physics::ChunkColliderMap>() {
+                                chunk_map.request_reset();
+                            }
                             *world.resource_mut::<VoxelWorld>() = loaded;
                             world.resource_mut::<VoxelUndoStack>().clear();
                             let msg = format!("Loaded {node_count} nodes");
@@ -1845,6 +1848,10 @@ pub fn run() {
             "Empty",
             super::presets::paint_empty as fn(&mut bevy::prelude::World),
         ),
+        (
+            "Physics Drop",
+            super::presets::paint_physics_drop as fn(&mut bevy::prelude::World),
+        ),
     ]);
 
     let (ui_state, state_handle) =
@@ -1900,9 +1907,57 @@ pub fn run() {
                 process_editor_hud_commands,
                 sync_active_input_profile,
                 draw_test_diagram_gizmo,
+                draw_physics_drop_bodies,
                 sync_editor_hud_state,
             )
                 .chain(),
         );
     });
+}
+
+/// Render oriented wireframe boxes for [`super::presets::PhysicsDropBody`]
+/// dynamic rigid bodies via [`DiagramDrawBuffer`] so physics motion against
+/// mutable SVO chunk colliders is clearly visible in the viewport.
+fn draw_physics_drop_bodies(
+    bodies: Query<(&Transform, &super::presets::PhysicsDropBody)>,
+    diagram: Option<ResMut<DiagramDrawBuffer>>,
+) {
+    let Some(mut diagram) = diagram else {
+        return;
+    };
+    const EDGES: [(usize, usize); 12] = [
+        (0, 1),
+        (1, 3),
+        (3, 2),
+        (2, 0),
+        (4, 5),
+        (5, 7),
+        (7, 6),
+        (6, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    for (tf, body) in &bodies {
+        let h = body.half_extents;
+        let corners = [
+            tf.transform_point(Vec3::new(-h.x, -h.y, -h.z)),
+            tf.transform_point(Vec3::new(h.x, -h.y, -h.z)),
+            tf.transform_point(Vec3::new(-h.x, h.y, -h.z)),
+            tf.transform_point(Vec3::new(h.x, h.y, -h.z)),
+            tf.transform_point(Vec3::new(-h.x, -h.y, h.z)),
+            tf.transform_point(Vec3::new(h.x, -h.y, h.z)),
+            tf.transform_point(Vec3::new(-h.x, h.y, h.z)),
+            tf.transform_point(Vec3::new(h.x, h.y, h.z)),
+        ];
+        for (a, b) in EDGES {
+            diagram.line(corners[a], corners[b], body.color, false);
+        }
+        // Subtle X-ray cross at center so fallen bodies remain easy to spot.
+        let c = tf.translation;
+        diagram.line(c - Vec3::X * 0.4, c + Vec3::X * 0.4, body.color, true);
+        diagram.line(c - Vec3::Y * 0.4, c + Vec3::Y * 0.4, body.color, true);
+        diagram.line(c - Vec3::Z * 0.4, c + Vec3::Z * 0.4, body.color, true);
+    }
 }

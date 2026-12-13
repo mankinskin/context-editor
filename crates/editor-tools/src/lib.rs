@@ -68,6 +68,7 @@ pub use presets::{
     apply_registered_preset,
     register_world_presets,
     world_preset_names,
+    PresetTransient,
     WorldPresetFn,
 };
 
