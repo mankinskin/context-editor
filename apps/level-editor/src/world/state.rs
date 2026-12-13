@@ -145,6 +145,11 @@ pub(super) enum LevelEditorCommand {
         socket_index: usize,
         blueprint_id: String,
     },
+    ExportBlueprintSvob(String),
+    ImportBlueprintBytes {
+        name: String,
+        bytes: Vec<u8>,
+    },
     DeleteBlueprint(String),
     ApplyPreset(usize),
     SetPaletteOpen(bool),

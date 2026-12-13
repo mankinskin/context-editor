@@ -303,13 +303,13 @@ pub(super) fn sandbox_root_ui() -> Element {
                             }
                             ActionButton {
                                 label: "Import .ctxscene",
-                                description: "Open a .ctxscene or .svo file from disk",
+                                description: "Open a .ctxscene v2 file from disk (all referenced .svob assets must resolve)",
                                 onclick: move |_| {
                                     #[cfg(target_arch = "wasm32")]
                                     {
                                         let cmds = editor_bridge().commands.clone();
                                         ui_shell::file_io::pick_file_bytes(
-                                            ".ctxscene,.svo",
+                                            ".ctxscene",
                                             move |name, bytes| {
                                                 cmds.send(LevelEditorCommand::ImportSceneBytes {
                                                     name,
@@ -456,18 +456,38 @@ pub(super) fn sandbox_root_ui() -> Element {
                         }
                     }
 
-                    // Asset Browser (.svo Blueprints)
+                    // Asset Browser (.svob Blueprints)
                     TreeSection {
-                        label: "Asset Browser".to_string(),
+                        label: "Asset Browser (.svob)".to_string(),
                         default_open: true,
                         div { class: "space-y-2 pt-1",
                             div { class: "flex flex-wrap gap-1",
                                 ActionButton {
                                     id: Some("btn-bp-extract".to_string()),
                                     label: "Extract Selection",
-                                    description: "Extract the active voxel region as a reusable .svo AssetBlueprint",
+                                    description: "Extract the active voxel region as a reusable .svob AssetBlueprint",
                                     disabled: s.voxel_region.is_none(),
                                     onclick: move |_| send(LevelEditorCommand::ExtractBlueprint),
+                                }
+                                ActionButton {
+                                    id: Some("btn-bp-import".to_string()),
+                                    label: "Import .svob",
+                                    description: "Import a standalone .svob blueprint file into the Asset Browser",
+                                    onclick: move |_| {
+                                        #[cfg(target_arch = "wasm32")]
+                                        {
+                                            let cmds = editor_bridge().commands.clone();
+                                            ui_shell::file_io::pick_file_bytes(
+                                                ".svob",
+                                                move |name, bytes| {
+                                                    cmds.send(LevelEditorCommand::ImportBlueprintBytes {
+                                                        name,
+                                                        bytes,
+                                                    });
+                                                },
+                                            );
+                                        }
+                                    },
                                 }
                                 ActionButton {
                                     id: Some("btn-bp-spawn-mode".to_string()),
@@ -514,6 +534,7 @@ pub(super) fn sandbox_root_ui() -> Element {
                                         {
                                             let bp_id = bp.id.clone();
                                             let bp_id_sel = bp.id.clone();
+                                            let bp_id_exp = bp.id.clone();
                                             let bp_id_del = bp.id.clone();
                                             let is_sel = s.selected_blueprint_id.as_deref() == Some(bp.id.as_str());
                                             let row_cls = if is_sel {
@@ -547,6 +568,12 @@ pub(super) fn sandbox_root_ui() -> Element {
                                                             }
                                                         },
                                                         if s.blueprint_spawn_as_entity { "Spawn" } else { "Stamp" }
+                                                    }
+                                                    button {
+                                                        class: "px-1 py-0.5 rounded text-[10px] text-slate-300 hover:text-sky-200",
+                                                        title: "Export standalone .svob file",
+                                                        onclick: move |_| send(LevelEditorCommand::ExportBlueprintSvob(bp_id_exp.clone())),
+                                                        "↓"
                                                     }
                                                     button {
                                                         class: "px-1 py-0.5 rounded text-[10px] text-slate-400 hover:text-rose-300",

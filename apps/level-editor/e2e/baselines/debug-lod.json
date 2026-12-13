@@ -1,12 +1,12 @@
 {
   "scenario": "debug-lod",
-  "sha256": "363c2be70c45565700fb62f0b091dd5eb97637edb9fb4e20ce9f506b4d89e21b",
+  "sha256": "833aa37354eb32f044f3714d4f501159c4de9e11aa2d189885ad4675ad19e310",
   "viewport": {
     "width": 960,
     "height": 640
   },
   "settleFrames": 15,
-  "capturedAt": "2026-12-13T20:56:26.987Z",
+  "capturedAt": "2026-12-13T22:51:31.495Z",
   "comparisonMethod": "per-pixel-tolerance",
   "channelTolerance": 6,
   "maxMismatchRatio": 0.01

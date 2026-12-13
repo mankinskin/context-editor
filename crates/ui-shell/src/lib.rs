@@ -6,6 +6,7 @@
 //! - **Web (`wasm32`):** mounts the Dioxus root component into the browser DOM
 //!   over the Bevy WebGPU `<canvas>` and keeps canvas resolution in sync.
 
+pub mod asset_store;
 pub mod bridge;
 pub mod canvas;
 pub mod components;
@@ -14,6 +15,14 @@ pub mod file_io;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
 pub mod native_ui;
 
+pub use asset_store::{
+    is_valid_relative_uri,
+    slugify_asset_uri,
+    AssetStore,
+    StorageBackend,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use asset_store::discover_workspace_assets_dir;
 pub use bridge::{
     set_ui_keyboard_captured,
     set_ui_pointer_dragging,

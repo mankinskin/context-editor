@@ -2,7 +2,7 @@
 
 > Parent: [Phase 1B Deferred Scope](./05-phase-1b-deferred-scope.md) · [Phase 1 Index](./README.md) · [Plan 02 Index](../README.md)
 >
-> **Status:** Planned (recommended before Phase 4 `apps/strategy-rpg` M1 so all units, props, weapons, and levels use persistent file-backed assets from day one).
+> **Status:** Completed (implemented & verified across L1 Rust/WASM tests, Trunk `dist/assets/` bundles, L2 `T9` behavioral E2E, and visual baseline parity).
 
 ---
 

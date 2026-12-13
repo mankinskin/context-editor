@@ -37,6 +37,8 @@ use kernel_introspect::{
     SelectedEntities,
 };
 use ui_shell::{
+    AssetStore,
+    StorageBackend,
     UiCommandSender,
     UiCommands,
     UiState,
@@ -44,6 +46,7 @@ use ui_shell::{
 };
 use voxel_render::gpu::TlasStats;
 use voxel_svo::{
+    AssetBlueprint,
     VoxelMaterial,
     VoxelVolumeAsset,
     VoxelVolumeInstance,
@@ -311,78 +314,71 @@ pub fn build_battlefield_terrain(world: &mut VoxelWorld) {
     world.needs_color_propagation = false;
 }
 
-/// Build a stylized multi-voxel tactical unit `VoxelVolumeAsset` (4×6×4 local voxels).
-fn build_unit_volume_asset(
-    body: VoxelMaterial,
-    accent: VoxelMaterial,
-    head: VoxelMaterial,
-    weapon: VoxelMaterial,
-) -> VoxelVolumeAsset {
-    let mut w = VoxelWorld::new(3); // 8³ local SVO
-    // Boots / legs (y = 0..2)
-    for y in 0..2 {
-        w.set_voxel(IVec3::new(1, y, 1), accent);
-        w.set_voxel(IVec3::new(2, y, 2), accent);
-    }
-    // Torso / armor (y = 2..4)
-    for x in 1..3 {
-        for y in 2..4 {
-            for z in 1..3 {
-                w.set_voxel(IVec3::new(x, y, z), body);
-            }
-        }
-    }
-    // Shoulders & weapon (y = 3)
-    w.set_voxel(IVec3::new(0, 3, 1), accent);
-    w.set_voxel(IVec3::new(3, 3, 1), weapon);
-    w.set_voxel(IVec3::new(3, 4, 1), weapon);
-    w.set_voxel(IVec3::new(3, 5, 1), weapon);
-    // Head / helm (y = 4..6)
-    for x in 1..3 {
-        for z in 1..3 {
-            w.set_voxel(IVec3::new(x, 4, z), head);
-        }
-    }
-    w.set_voxel(IVec3::new(1, 5, 1), accent);
-    w.set_voxel(IVec3::new(2, 5, 2), accent);
-
-    let mut asset = VoxelVolumeAsset::from_world_region(
-        &w,
-        IVec3::ZERO,
-        IVec3::new(3, 5, 3),
-    )
-    .expect("unit volume asset");
-    // Anchor at bottom-center so entity Transform sits flush on terrain surface!
-    asset.origin_anchor = Vec3::new(2.0, 0.0, 2.0);
-    asset.recompute_local_aabb();
-    asset
+/// Construct the workspace [`AssetStore`] with all shipped `.svob` blueprints
+/// registered for `wasm32` / portable runs (on Native, `<workspace>/assets/`
+/// files on disk take precedence).
+pub fn build_strategy_rpg_asset_store() -> AssetStore {
+    let mut store = AssetStore::new_workspace();
+    store.register_shipped(
+        "blueprints/rpg_player_knight.svob",
+        include_bytes!("../../../assets/blueprints/rpg_player_knight.svob"),
+    );
+    store.register_shipped(
+        "blueprints/rpg_player_ranger.svob",
+        include_bytes!("../../../assets/blueprints/rpg_player_ranger.svob"),
+    );
+    store.register_shipped(
+        "blueprints/rpg_enemy_brute.svob",
+        include_bytes!("../../../assets/blueprints/rpg_enemy_brute.svob"),
+    );
+    store.register_shipped(
+        "blueprints/rpg_enemy_shaman.svob",
+        include_bytes!("../../../assets/blueprints/rpg_enemy_shaman.svob"),
+    );
+    store.register_shipped(
+        "blueprints/rpg_cover_crate.svob",
+        include_bytes!("../../../assets/blueprints/rpg_cover_crate.svob"),
+    );
+    store.register_shipped(
+        "blueprints/stone_pillar.svob",
+        include_bytes!("../../../assets/blueprints/stone_pillar.svob"),
+    );
+    store.register_shipped(
+        "blueprints/wood_crate.svob",
+        include_bytes!("../../../assets/blueprints/wood_crate.svob"),
+    );
+    store.register_shipped(
+        "blueprints/showcase_crate.svob",
+        include_bytes!("../../../assets/blueprints/showcase_crate.svob"),
+    );
+    store.register_shipped(
+        "blueprints/turret_base.svob",
+        include_bytes!("../../../assets/blueprints/turret_base.svob"),
+    );
+    store.register_shipped(
+        "blueprints/turret_barrel.svob",
+        include_bytes!("../../../assets/blueprints/turret_barrel.svob"),
+    );
+    store.register_shipped(
+        "blueprints/gothic_watchtower.svob",
+        include_bytes!("../../../assets/blueprints/gothic_watchtower.svob"),
+    );
+    store.register_shipped(
+        "blueprints/heavy_mech_turret.svob",
+        include_bytes!("../../../assets/blueprints/heavy_mech_turret.svob"),
+    );
+    store.register_shipped(
+        "blueprints/layered_pine_tree.svob",
+        include_bytes!("../../../assets/blueprints/layered_pine_tree.svob"),
+    );
+    store
 }
 
-/// Build a reusable 4×4×4 tactical cover crate `VoxelVolumeAsset`.
-fn build_cover_crate_asset() -> VoxelVolumeAsset {
-    let mut w = VoxelWorld::new(3);
-    let wood = VoxelMaterial::new(166, 118, 68, 22);
-    let iron = VoxelMaterial::new_metallic(94, 100, 110, 8, true);
-    for x in 0..4 {
-        for y in 0..4 {
-            for z in 0..4 {
-                let corner = (x == 0 || x == 3) && (z == 0 || z == 3);
-                w.set_voxel(
-                    IVec3::new(x, y, z),
-                    if corner { iron } else { wood },
-                );
-            }
-        }
-    }
-    let mut asset = VoxelVolumeAsset::from_world_region(
-        &w,
-        IVec3::ZERO,
-        IVec3::splat(3),
-    )
-    .expect("cover crate asset");
-    asset.origin_anchor = Vec3::new(2.0, 0.0, 2.0);
-    asset.recompute_local_aabb();
-    asset
+fn load_svob_asset(store: &AssetStore, uri: &str) -> Result<VoxelVolumeAsset, String> {
+    let bytes = store.read_bytes(uri)?;
+    let bp = AssetBlueprint::from_bytes(&bytes)
+        .map_err(|e| format!("failed to decode '{uri}': {e}"))?;
+    Ok(VoxelVolumeAsset::from_blueprint(&bp).with_source_uri(uri))
 }
 
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -580,36 +576,32 @@ pub fn setup_strategy_rpg(
     mut commands: Commands,
     mut voxel_world: ResMut<VoxelWorld>,
     mut volume_assets: ResMut<Assets<VoxelVolumeAsset>>,
+    asset_store: Res<AssetStore>,
     mut rig: ResMut<CameraRigSettings>,
 ) {
     build_battlefield_terrain(&mut voxel_world);
 
     let vol_assets = RpgVolumeAssets {
-        player_knight: volume_assets.add(build_unit_volume_asset(
-            VoxelMaterial::new(56, 132, 224, 12),
-            VoxelMaterial::new_metallic(196, 206, 220, 6, true),
-            VoxelMaterial::new(235, 198, 168, 20),
-            VoxelMaterial::new_metallic(220, 226, 236, 4, true),
-        )),
-        player_ranger: volume_assets.add(build_unit_volume_asset(
-            VoxelMaterial::new(52, 168, 118, 18),
-            VoxelMaterial::new(138, 96, 54, 22),
-            VoxelMaterial::new(230, 192, 158, 20),
-            VoxelMaterial::new(162, 114, 62, 18),
-        )),
-        enemy_brute: volume_assets.add(build_unit_volume_asset(
-            VoxelMaterial::new(204, 66, 58, 16),
-            VoxelMaterial::new_metallic(96, 86, 84, 8, true),
-            VoxelMaterial::new(148, 178, 92, 22),
-            VoxelMaterial::new_metallic(164, 158, 152, 6, true),
-        )),
-        enemy_shaman: volume_assets.add(build_unit_volume_asset(
-            VoxelMaterial::new(142, 72, 196, 18),
-            VoxelMaterial::new_metallic(218, 172, 68, 6, true),
-            VoxelMaterial::new(152, 182, 98, 22),
-            VoxelMaterial::new_metallic(235, 112, 48, 4, true),
-        )),
-        cover_crate: volume_assets.add(build_cover_crate_asset()),
+        player_knight: volume_assets.add(
+            load_svob_asset(&asset_store, "blueprints/rpg_player_knight.svob")
+                .expect("load blueprints/rpg_player_knight.svob"),
+        ),
+        player_ranger: volume_assets.add(
+            load_svob_asset(&asset_store, "blueprints/rpg_player_ranger.svob")
+                .expect("load blueprints/rpg_player_ranger.svob"),
+        ),
+        enemy_brute: volume_assets.add(
+            load_svob_asset(&asset_store, "blueprints/rpg_enemy_brute.svob")
+                .expect("load blueprints/rpg_enemy_brute.svob"),
+        ),
+        enemy_shaman: volume_assets.add(
+            load_svob_asset(&asset_store, "blueprints/rpg_enemy_shaman.svob")
+                .expect("load blueprints/rpg_enemy_shaman.svob"),
+        ),
+        cover_crate: volume_assets.add(
+            load_svob_asset(&asset_store, "blueprints/rpg_cover_crate.svob")
+                .expect("load blueprints/rpg_cover_crate.svob"),
+        ),
     };
 
     let mut state = TacticalState {
@@ -771,6 +763,7 @@ pub struct RpgHudParams<'w> {
     ui_state: Res<'w, UiState<RpgSnapshot>>,
     metrics: Res<'w, FrameMetrics>,
     tlas_stats: Option<Res<'w, TlasStats>>,
+    asset_store: Res<'w, AssetStore>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1065,6 +1058,7 @@ pub fn update_strategy_rpg(
                             let msg = load_scene_manifest_into_battlefield(
                                 "scene.ctxscene",
                                 &bytes,
+                                &hud.asset_store,
                                 &mut commands,
                                 &mut voxel_world,
                                 &mut volume_assets,
@@ -1090,6 +1084,7 @@ pub fn update_strategy_rpg(
                 let msg = load_scene_manifest_into_battlefield(
                     &name,
                     &bytes,
+                    &hud.asset_store,
                     &mut commands,
                     &mut voxel_world,
                     &mut volume_assets,
@@ -1422,103 +1417,112 @@ pub fn update_strategy_rpg(
     }
 }
 
-/// Load a `.ctxscene` ([`voxel_svo::SceneManifest`]) or legacy `.svo` file
-/// authored in `apps/level-editor` directly into the `strategy-rpg` battlefield.
+/// Load a `.ctxscene` v2 ([`voxel_svo::SceneManifest`]) authored in
+/// `apps/level-editor` directly into the `strategy-rpg` battlefield, resolving
+/// every external `.svob` asset reference from [`AssetStore`].
 fn load_scene_manifest_into_battlefield(
     source_name: &str,
     bytes: &[u8],
+    asset_store: &AssetStore,
     commands: &mut Commands,
     voxel_world: &mut VoxelWorld,
     volume_assets: &mut Assets<VoxelVolumeAsset>,
     state: &mut TacticalState,
     rig: &mut CameraRigSettings,
 ) -> String {
-    if bytes.starts_with(b"CTXS") {
-        let manifest = match voxel_svo::SceneManifest::from_bytes(bytes) {
-            Ok(m) => m,
-            Err(e) => return format!("Failed to decode {source_name}: {e}"),
-        };
-        let loaded_world = match manifest.decode_world() {
-            Ok(w) => w,
-            Err(e) => {
-                return format!(
-                    "Failed to decode terrain in {source_name}: {e}"
-                );
-            },
-        };
-        *voxel_world = loaded_world;
+    let manifest = match voxel_svo::SceneManifest::from_bytes(bytes) {
+        Ok(m) => m,
+        Err(e) => return format!("Failed to decode {source_name}: {e}"),
+    };
+    let loaded_world = match manifest.decode_world() {
+        Ok(w) => w,
+        Err(e) => {
+            return format!(
+                "Failed to decode terrain in {source_name}: {e}"
+            );
+        },
+    };
 
-        // Despawn previous static prop entities before spawning scene instances.
-        for e in state.prop_entities.drain(..) {
-            commands.entity(e).despawn();
+    // Resolve all external .svob asset references atomically before mutating.
+    let mut resolved: Vec<(String, VoxelVolumeAsset)> =
+        Vec::with_capacity(manifest.asset_refs.len());
+    let mut missing: Vec<String> = Vec::new();
+    for aref in &manifest.asset_refs {
+        match load_svob_asset(asset_store, &aref.uri) {
+            Ok(asset) => resolved.push((aref.asset_id.clone(), asset)),
+            Err(_) => missing.push(aref.uri.clone()),
         }
-
-        let mut bp_handles: HashMap<String, Handle<VoxelVolumeAsset>> =
-            HashMap::new();
-        for bp in &manifest.blueprints {
-            let h = volume_assets.add(VoxelVolumeAsset::from_blueprint(bp));
-            bp_handles.insert(bp.id.clone(), h);
-        }
-
-        let mut id_to_entity: HashMap<u32, Entity> = HashMap::new();
-        let mut pending_parents: Vec<(Entity, u32)> = Vec::new();
-        let mut spawned_instances = 0usize;
-        for inst in &manifest.instances {
-            let Some(handle) = bp_handles.get(&inst.asset_id).cloned() else {
-                continue;
-            };
-            let mut comp = VoxelVolumeInstance::new(handle);
-            comp.voxel_scale = inst.voxel_scale;
-            comp.tint = inst.tint;
-            comp.flags = inst.flags;
-            let tf = Transform {
-                translation: Vec3::from_array(inst.translation),
-                rotation: Quat::from_array(inst.rotation).normalize(),
-                scale: Vec3::from_array(inst.scale),
-            };
-            let e = commands
-                .spawn((Name::new(inst.name.clone()), tf, comp))
-                .id();
-            state.prop_entities.push(e);
-            id_to_entity.insert(inst.id, e);
-            if let Some(pid) = inst.parent_id {
-                pending_parents.push((e, pid));
-            }
-            spawned_instances += 1;
-        }
-        for (child, pid) in pending_parents {
-            if let Some(&parent) = id_to_entity.get(&pid) {
-                commands.entity(child).insert(ChildOf(parent));
-            }
-        }
-
-        // Reposition active squad onto player_spawn if present in the manifest.
-        if let Some(ps) = &manifest.player_spawn {
-            let spawn_pos = Vec3::from_array(ps.translation);
-            if let Some(u) = state.units.first_mut() {
-                u.world_pos = spawn_pos;
-                u.yaw = ps.yaw;
-                u.move_path.clear();
-            }
-            rig.orbit_target = spawn_pos;
-        }
-
+    }
+    if !missing.is_empty() {
         return format!(
-            "Loaded scene '{}' ({} nodes, {} instances)",
-            manifest.name,
-            voxel_world.nodes.len(),
-            spawned_instances
+            "Failed to load {source_name}: {}",
+            voxel_svo::SceneLoadError::MissingAssets(missing)
         );
     }
 
-    match VoxelWorld::from_bytes(bytes) {
-        Ok(loaded) => {
-            let nodes = loaded.nodes.len();
-            *voxel_world = loaded;
-            format!("Loaded legacy .svo '{source_name}' ({nodes} nodes)")
-        },
-        Err(e) => format!("Failed to decode {source_name}: {e:?}"),
+    *voxel_world = loaded_world;
+
+    // Despawn previous static prop entities before spawning scene instances.
+    for e in state.prop_entities.drain(..) {
+        commands.entity(e).despawn();
     }
+
+    let mut bp_handles: HashMap<String, Handle<VoxelVolumeAsset>> =
+        HashMap::new();
+    for (asset_id, asset) in resolved {
+        let h = volume_assets.add(asset);
+        bp_handles.insert(asset_id, h);
+    }
+
+    let mut id_to_entity: HashMap<u32, Entity> = HashMap::new();
+    let mut pending_parents: Vec<(Entity, u32)> = Vec::new();
+    let mut spawned_instances = 0usize;
+    for inst in &manifest.instances {
+        let Some(handle) = bp_handles.get(&inst.asset_id).cloned() else {
+            continue;
+        };
+        let mut comp = VoxelVolumeInstance::new(handle);
+        comp.voxel_scale = inst.voxel_scale;
+        comp.tint = inst.tint;
+        comp.flags = inst.flags;
+        let tf = Transform {
+            translation: Vec3::from_array(inst.translation),
+            rotation: Quat::from_array(inst.rotation).normalize(),
+            scale: Vec3::from_array(inst.scale),
+        };
+        let e = commands
+            .spawn((Name::new(inst.name.clone()), tf, comp))
+            .id();
+        state.prop_entities.push(e);
+        id_to_entity.insert(inst.id, e);
+        if let Some(pid) = inst.parent_id {
+            pending_parents.push((e, pid));
+        }
+        spawned_instances += 1;
+    }
+    for (child, pid) in pending_parents {
+        if let Some(&parent) = id_to_entity.get(&pid) {
+            commands.entity(child).insert(ChildOf(parent));
+        }
+    }
+
+    // Reposition active squad onto player_spawn if present in the manifest.
+    if let Some(ps) = &manifest.player_spawn {
+        let spawn_pos = Vec3::from_array(ps.translation);
+        if let Some(u) = state.units.first_mut() {
+            u.world_pos = spawn_pos;
+            u.yaw = ps.yaw;
+            u.move_path.clear();
+        }
+        rig.orbit_target = spawn_pos;
+    }
+
+    format!(
+        "Loaded scene '{}' ({} nodes, {} instances)",
+        manifest.name,
+        voxel_world.nodes.len(),
+        spawned_instances
+    )
 }
 
 #[cfg(test)]
@@ -1566,17 +1570,20 @@ mod tests {
     }
 
     #[test]
-    fn unit_and_crate_volume_assets_have_non_empty_compressed_svos() {
-        let unit = build_unit_volume_asset(
-            VoxelMaterial::new(50, 120, 220, 12),
-            VoxelMaterial::new(180, 180, 190, 8),
-            VoxelMaterial::new(230, 195, 160, 20),
-            VoxelMaterial::new(210, 210, 220, 6),
-        );
-        let crate_asset = build_cover_crate_asset();
+    fn unit_and_crate_volume_assets_load_from_persistent_svob_files() {
+        let store = build_strategy_rpg_asset_store();
+        let unit = load_svob_asset(&store, "blueprints/rpg_player_knight.svob")
+            .expect("load knight svob");
+        let crate_asset =
+            load_svob_asset(&store, "blueprints/rpg_cover_crate.svob")
+                .expect("load crate svob");
         assert!(!unit.svo.nodes.is_empty());
         assert!(!crate_asset.svo.nodes.is_empty());
         assert_eq!(unit.origin_anchor.y, 0.0);
         assert_eq!(crate_asset.origin_anchor.y, 0.0);
+        assert_eq!(
+            unit.source_uri.as_deref(),
+            Some("blueprints/rpg_player_knight.svob")
+        );
     }
 }

@@ -1,6 +1,6 @@
 mod commands;
 mod overlays;
-mod scene_io;
+pub(crate) mod scene_io;
 mod state;
 mod ui;
 
@@ -539,7 +539,10 @@ pub fn run() {
     };
 
     launch_app(config, sandbox_root_ui, |app| {
+        let asset_store = scene_io::build_level_editor_asset_store();
+        let starter_blueprints = seed_starter_blueprints(&asset_store);
         app.insert_resource(VoxelWorld::new(12));
+        app.insert_resource(asset_store);
         app.insert_resource(ui_state);
         app.insert_resource(ui_telemetry);
         app.insert_resource(ui_commands);
@@ -547,7 +550,7 @@ pub fn run() {
         app.init_resource::<BlueprintAssetCache>();
         app.init_resource::<EditModeCameraMemory>();
         app.init_resource::<TelemetryThrottle>();
-        app.insert_resource(seed_starter_blueprints());
+        app.insert_resource(starter_blueprints);
         app.add_plugins((
             KernelInputPlugin::new(
                 &PROFILE_EDIT_FREEFLY,
@@ -591,76 +594,26 @@ pub fn run() {
     });
 }
 
-fn seed_starter_blueprints() -> editor_tools::BlueprintLibrary {
-    use voxel_svo::{
-        AssetBlueprint,
-        BlueprintSocket,
-        VoxelMaterial,
-    };
+fn seed_starter_blueprints(
+    store: &ui_shell::AssetStore,
+) -> editor_tools::BlueprintLibrary {
+    use ui_shell::StorageBackend;
+    use voxel_svo::AssetBlueprint;
 
     let mut lib = editor_tools::BlueprintLibrary::default();
-
-    // 1. Stone Pillar (3×6×3 with a top turret/torch mount socket)
-    let mut pillar_world = VoxelWorld::new(4);
-    let stone = VoxelMaterial::new(135, 138, 145, 24);
-    let trim = VoxelMaterial::new(175, 165, 140, 20);
-    for x in 0..3 {
-        for z in 0..3 {
-            pillar_world.set_voxel(IVec3::new(x, 0, z), trim);
-            pillar_world.set_voxel(IVec3::new(x, 5, z), trim);
-        }
-    }
-    for y in 1..5 {
-        pillar_world.set_voxel(IVec3::new(1, y, 1), stone);
-        pillar_world.set_voxel(IVec3::new(0, y, 1), stone);
-        pillar_world.set_voxel(IVec3::new(2, y, 1), stone);
-        pillar_world.set_voxel(IVec3::new(1, y, 0), stone);
-        pillar_world.set_voxel(IVec3::new(1, y, 2), stone);
-    }
-    if let Some(bp) = AssetBlueprint::from_world_region(
-        &pillar_world,
-        IVec3::ZERO,
-        IVec3::new(2, 5, 2),
-        "starter-stone-pillar",
-        "Stone Pillar",
-        vec!["structure".into(), "starter".into()],
-        vec![BlueprintSocket {
-            name: "top_mount".into(),
-            kind: "turret".into(),
-            local_pos: [1.5, 6.0, 1.5],
-            local_forward: [0.0, 0.0, -1.0],
-        }],
-    ) {
-        lib.insert(bp);
-    }
-
-    // 2. Wood Crate (3×3×3 reinforced cube)
-    let mut crate_world = VoxelWorld::new(3);
-    let wood = VoxelMaterial::new(170, 125, 75, 20);
-    let iron = VoxelMaterial::new_metallic(95, 100, 110, 10, true);
-    for x in 0..3 {
-        for y in 0..3 {
-            for z in 0..3 {
-                let edges = (x == 0 || x == 2) as u8
-                    + (y == 0 || y == 2) as u8
-                    + (z == 0 || z == 2) as u8;
-                let mat = if edges >= 2 { iron } else { wood };
-                crate_world.set_voxel(IVec3::new(x, y, z), mat);
+    for uri in [
+        "blueprints/stone_pillar.svob",
+        "blueprints/wood_crate.svob",
+        "blueprints/gothic_watchtower.svob",
+        "blueprints/heavy_mech_turret.svob",
+        "blueprints/layered_pine_tree.svob",
+    ] {
+        if let Ok(bytes) = store.read_bytes(uri) {
+            if let Ok(bp) = AssetBlueprint::from_bytes(&bytes) {
+                lib.insert(bp);
             }
         }
     }
-    if let Some(bp) = AssetBlueprint::from_world_region(
-        &crate_world,
-        IVec3::ZERO,
-        IVec3::new(2, 2, 2),
-        "starter-wood-crate",
-        "Wood Crate",
-        vec!["prop".into(), "starter".into()],
-        Vec::new(),
-    ) {
-        lib.insert(bp);
-    }
-
     lib
 }
 

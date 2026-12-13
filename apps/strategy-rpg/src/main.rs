@@ -60,6 +60,7 @@ fn main() {
         StrategyRpgHud,
         move |app| {
             app.insert_resource(VoxelWorld::new(8));
+            app.insert_resource(battlefield::build_strategy_rpg_asset_store());
             app.insert_resource(ui_state);
             app.insert_resource(ui_cmds);
             app.add_plugins((

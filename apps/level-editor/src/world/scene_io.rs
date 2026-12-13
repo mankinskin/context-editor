@@ -1,5 +1,6 @@
 //! Capture and restore a complete Bevy [`World`] scene as a versioned
-//! [`voxel_svo::SceneManifest`] (`.ctxscene`).
+//! [`voxel_svo::SceneManifest`] (`.ctxscene` v2) referencing external `.svob`
+//! assets in [`ui_shell::AssetStore`].
 
 use std::collections::HashMap;
 
@@ -15,10 +16,19 @@ use editor_tools::{
     VoxelUndoStack,
 };
 use kernel_introspect::SelectedEntities;
+use ui_shell::{
+    slugify_asset_uri,
+    AssetStore,
+    StorageBackend,
+};
 use voxel_svo::{
+    content_hash_bytes,
+    AssetBlueprint,
+    SceneAssetRef,
     SceneCameraBookmark,
     SceneLight,
     SceneLightKind,
+    SceneLoadError,
     SceneManifest,
     ScenePlayerSpawn,
     SceneVolumeInstance,
@@ -29,9 +39,86 @@ use voxel_svo::{
 
 use super::state::BlueprintAssetCache;
 
-/// Snapshot the live `level-editor` world (terrain SVO, deduplicated
-/// `VoxelVolumeInstance` blueprints & socket links, lights, camera bookmarks,
-/// and `PlayerPawn` spawn) into a self-contained [`SceneManifest`].
+/// Construct the workspace [`AssetStore`] with all shipped `.svob` blueprints
+/// registered as fallback bytes for `wasm32` / portable runs (on Native, files
+/// in `<workspace>/assets/blueprints/*.svob` on disk take precedence).
+pub(crate) fn build_level_editor_asset_store() -> AssetStore {
+    let mut store = AssetStore::new_workspace();
+    store.register_shipped(
+        "blueprints/stone_pillar.svob",
+        include_bytes!("../../../../assets/blueprints/stone_pillar.svob"),
+    );
+    store.register_shipped(
+        "blueprints/wood_crate.svob",
+        include_bytes!("../../../../assets/blueprints/wood_crate.svob"),
+    );
+    store.register_shipped(
+        "blueprints/showcase_crate.svob",
+        include_bytes!("../../../../assets/blueprints/showcase_crate.svob"),
+    );
+    store.register_shipped(
+        "blueprints/turret_base.svob",
+        include_bytes!("../../../../assets/blueprints/turret_base.svob"),
+    );
+    store.register_shipped(
+        "blueprints/turret_barrel.svob",
+        include_bytes!("../../../../assets/blueprints/turret_barrel.svob"),
+    );
+    store.register_shipped(
+        "blueprints/gothic_watchtower.svob",
+        include_bytes!("../../../../assets/blueprints/gothic_watchtower.svob"),
+    );
+    store.register_shipped(
+        "blueprints/heavy_mech_turret.svob",
+        include_bytes!("../../../../assets/blueprints/heavy_mech_turret.svob"),
+    );
+    store.register_shipped(
+        "blueprints/layered_pine_tree.svob",
+        include_bytes!("../../../../assets/blueprints/layered_pine_tree.svob"),
+    );
+    store.register_shipped(
+        "blueprints/rpg_player_knight.svob",
+        include_bytes!("../../../../assets/blueprints/rpg_player_knight.svob"),
+    );
+    store.register_shipped(
+        "blueprints/rpg_player_ranger.svob",
+        include_bytes!("../../../../assets/blueprints/rpg_player_ranger.svob"),
+    );
+    store.register_shipped(
+        "blueprints/rpg_enemy_brute.svob",
+        include_bytes!("../../../../assets/blueprints/rpg_enemy_brute.svob"),
+    );
+    store.register_shipped(
+        "blueprints/rpg_enemy_shaman.svob",
+        include_bytes!("../../../../assets/blueprints/rpg_enemy_shaman.svob"),
+    );
+    store.register_shipped(
+        "blueprints/rpg_cover_crate.svob",
+        include_bytes!("../../../../assets/blueprints/rpg_cover_crate.svob"),
+    );
+    store
+}
+
+/// Load a [`VoxelVolumeAsset`] from `store` by relative `.svob` URI, preserving
+/// `source_uri` provenance.
+pub(crate) fn load_volume_asset_from_store(
+    store: &AssetStore,
+    uri: &str,
+) -> Result<VoxelVolumeAsset, String> {
+    let bytes = store.read_bytes(uri)?;
+    let bp = AssetBlueprint::from_bytes(&bytes)
+        .map_err(|e| format!("failed to decode '{uri}': {e}"))?;
+    Ok(VoxelVolumeAsset::from_blueprint(&bp).with_source_uri(uri))
+}
+
+/// Snapshot the live `level-editor` world (terrain SVO, external `.svob`
+/// `SceneAssetRef`s, dynamic `VoxelVolumeInstance` transforms & socket links,
+/// lights, camera bookmarks, and `PlayerPawn` spawn) into a reference-based
+/// [`SceneManifest`] v2.
+///
+/// Any CoW-forked or unsaved `VoxelVolumeAsset` is persisted into [`AssetStore`]
+/// as a `.svob` file and referenced by URI so `.ctxscene` never duplicates
+/// asset voxel payloads.
 pub(super) fn capture_scene_manifest(
     world: &mut World,
     name: &str,
@@ -41,7 +128,7 @@ pub(super) fn capture_scene_manifest(
         .metadata
         .push(("authored_by".into(), "level-editor".into()));
 
-    // 1. Collect VoxelVolumeInstance entities and deduplicate their assets.
+    // 1. Collect VoxelVolumeInstance entities and deduplicate their external .svob refs.
     let mut entity_to_id: HashMap<Entity, u32> = HashMap::new();
     let raw_instances: Vec<(
         Entity,
@@ -81,41 +168,113 @@ pub(super) fn capture_scene_manifest(
 
     let mut asset_id_map: HashMap<AssetId<VoxelVolumeAsset>, String> =
         HashMap::new();
-    if let Some(assets) = world.get_resource::<Assets<VoxelVolumeAsset>>() {
-        for (idx, (_, inst_name, aid, tf, voxel_scale, tint, flags, parent)) in
-            raw_instances.into_iter().enumerate()
-        {
-            let bp_id = if let Some(existing) = asset_id_map.get(&aid) {
-                existing.clone()
-            } else {
+    let mut pending_saves: Vec<(AssetId<VoxelVolumeAsset>, String, Vec<u8>)> =
+        Vec::new();
+
+    for (idx, (_, inst_name, aid, tf, voxel_scale, tint, flags, parent)) in
+        raw_instances.into_iter().enumerate()
+    {
+        let ref_id = if let Some(existing) = asset_id_map.get(&aid) {
+            existing.clone()
+        } else {
+            let (existing_uri, is_dirty, bp_bytes) = {
+                let Some(assets) =
+                    world.get_resource::<Assets<VoxelVolumeAsset>>()
+                else {
+                    continue;
+                };
                 let Some(asset) = assets.get(aid) else {
                     continue;
                 };
-                let new_id = format!("scene-asset-{}", manifest.blueprints.len());
+                let uri = asset.source_uri.clone();
+                let dirty = asset.source_dirty;
                 let bp = asset.to_blueprint(
-                    new_id.clone(),
+                    slugify_asset_uri("", &inst_name, "svob")
+                        .trim_end_matches(".svob")
+                        .to_string(),
                     inst_name.clone(),
                     vec!["scene-instance".into()],
                 );
-                manifest.blueprints.push(bp);
-                asset_id_map.insert(aid, new_id.clone());
-                new_id
+                (uri, dirty, bp.to_bytes())
             };
 
-            let parent_id = parent.and_then(|pe| entity_to_id.get(&pe).copied());
-            manifest.instances.push(SceneVolumeInstance {
-                id: idx as u32,
-                name: inst_name,
-                asset_id: bp_id,
-                translation: tf.translation.to_array(),
-                rotation: tf.rotation.to_array(),
-                scale: tf.scale.to_array(),
-                voxel_scale,
-                tint,
-                flags,
-                parent_id,
-                socket_name: None,
+            let (uri, hash) = match existing_uri {
+                Some(u) if !is_dirty => {
+                    let bytes = world
+                        .get_resource::<AssetStore>()
+                        .and_then(|s| s.read_bytes(&u).ok())
+                        .unwrap_or_else(|| {
+                            pending_saves.push((aid, u.clone(), bp_bytes.clone()));
+                            bp_bytes.clone()
+                        });
+                    (u, content_hash_bytes(&bytes))
+                },
+                Some(u) => {
+                    // Dirty edited asset with existing URI: persist updated bytes
+                    // to a new variant URI so the original shipped .svob is not
+                    // clobbered unexpectedly.
+                    let base = u
+                        .trim_start_matches("blueprints/")
+                        .trim_end_matches(".svob");
+                    let variant_uri = next_free_variant_uri(
+                        world.get_resource::<AssetStore>(),
+                        base,
+                    );
+                    let hash = content_hash_bytes(&bp_bytes);
+                    pending_saves.push((aid, variant_uri.clone(), bp_bytes));
+                    (variant_uri, hash)
+                },
+                None => {
+                    let base = slugify_asset_uri("", &inst_name, "svob");
+                    let base = base.trim_end_matches(".svob");
+                    let new_uri = next_free_variant_uri(
+                        world.get_resource::<AssetStore>(),
+                        base,
+                    );
+                    let hash = content_hash_bytes(&bp_bytes);
+                    pending_saves.push((aid, new_uri.clone(), bp_bytes));
+                    (new_uri, hash)
+                },
+            };
+
+            let new_id = format!("asset-{}", manifest.asset_refs.len());
+            manifest.asset_refs.push(SceneAssetRef {
+                asset_id: new_id.clone(),
+                uri,
+                content_hash: hash,
             });
+            asset_id_map.insert(aid, new_id.clone());
+            new_id
+        };
+
+        let parent_id = parent.and_then(|pe| entity_to_id.get(&pe).copied());
+        manifest.instances.push(SceneVolumeInstance {
+            id: idx as u32,
+            name: inst_name,
+            asset_id: ref_id,
+            translation: tf.translation.to_array(),
+            rotation: tf.rotation.to_array(),
+            scale: tf.scale.to_array(),
+            voxel_scale,
+            tint,
+            flags,
+            parent_id,
+            socket_name: None,
+        });
+    }
+
+    // Persist any newly forked/unsaved .svob assets into AssetStore and mark
+    // their VoxelVolumeAsset provenance clean.
+    for (aid, uri, bytes) in pending_saves {
+        if let Some(mut store) = world.get_resource_mut::<AssetStore>() {
+            let _ = store.write_bytes(&uri, &bytes);
+        }
+        if let Some(mut assets) =
+            world.get_resource_mut::<Assets<VoxelVolumeAsset>>()
+        {
+            if let Some(asset) = assets.get_mut(aid) {
+                asset.mark_saved(uri);
+            }
         }
     }
 
@@ -185,15 +344,61 @@ pub(super) fn capture_scene_manifest(
     manifest
 }
 
-/// Restore a [`SceneManifest`] into the live `level-editor` world.
+fn next_free_variant_uri(store: Option<&AssetStore>, base: &str) -> String {
+    let base = if base.is_empty() { "custom_asset" } else { base };
+    let first = format!("blueprints/{base}.svob");
+    let Some(store) = store else {
+        return first;
+    };
+    if !store.exists(&first) {
+        return first;
+    }
+    for n in 1..10_000u32 {
+        let candidate = format!("blueprints/{base}_v{n}.svob");
+        if !store.exists(&candidate) {
+            return candidate;
+        }
+    }
+    format!("blueprints/{base}_variant.svob")
+}
+
+/// Restore a reference-based [`SceneManifest`] v2 into the live `level-editor`
+/// world. Resolves **every** external `.svob` URI in [`AssetStore`] before
+/// mutating the world so missing assets fail cleanly without clobbering the
+/// current scene.
 pub(super) fn restore_scene_manifest(
     world: &mut World,
     manifest: &SceneManifest,
-) -> Result<String, String> {
+) -> Result<String, SceneLoadError> {
+    manifest.validate_refs().map_err(SceneLoadError::Manifest)?;
     let loaded_world = manifest
         .decode_world()
-        .map_err(|e| format!("failed to decode world SVO: {e}"))?;
+        .map_err(SceneLoadError::Manifest)?;
     let node_count = loaded_world.nodes.len();
+
+    // 1. Resolve all external .svob asset references atomically before mutating.
+    let mut resolved_assets: Vec<(String, String, VoxelVolumeAsset)> =
+        Vec::with_capacity(manifest.asset_refs.len());
+    let mut missing_uris: Vec<String> = Vec::new();
+    {
+        let store = world.get_resource::<AssetStore>();
+        for aref in &manifest.asset_refs {
+            let loaded = store
+                .ok_or_else(|| format!("AssetStore unavailable for '{}'", aref.uri))
+                .and_then(|s| load_volume_asset_from_store(s, &aref.uri));
+            match loaded {
+                Ok(asset) => resolved_assets.push((
+                    aref.asset_id.clone(),
+                    aref.uri.clone(),
+                    asset,
+                )),
+                Err(_) => missing_uris.push(aref.uri.clone()),
+            }
+        }
+    }
+    if !missing_uris.is_empty() {
+        return Err(SceneLoadError::MissingAssets(missing_uris));
+    }
 
     if let Some(mut chunk_map) =
         world.get_resource_mut::<voxel_svo::physics::ChunkColliderMap>()
@@ -222,20 +427,19 @@ pub(super) fn restore_scene_manifest(
         }
     }
 
-    // Load deduplicated AssetBlueprints into Assets<VoxelVolumeAsset>.
+    // Insert resolved external .svob assets into Assets<VoxelVolumeAsset>.
     let mut bp_handles: HashMap<String, Handle<VoxelVolumeAsset>> =
         HashMap::new();
-    for bp in &manifest.blueprints {
-        let asset = VoxelVolumeAsset::from_blueprint(bp);
+    for (asset_id, uri, asset) in resolved_assets {
         if let Some(mut assets) =
             world.get_resource_mut::<Assets<VoxelVolumeAsset>>()
         {
             let handle = assets.add(asset);
-            bp_handles.insert(bp.id.clone(), handle.clone());
+            bp_handles.insert(asset_id, handle.clone());
             if let Some(mut cache) =
                 world.get_resource_mut::<BlueprintAssetCache>()
             {
-                cache.handles.insert(bp.id.clone(), handle);
+                cache.handles.insert(uri, handle);
             }
         }
     }
@@ -347,31 +551,15 @@ pub(super) fn restore_scene_manifest(
     ))
 }
 
-/// Decode either a v1 [`SceneManifest`] (`.ctxscene`) or fall back to a legacy
-/// raw `.svo` [`VoxelWorld`] byte buffer.
-pub(super) fn restore_scene_or_legacy_svo(
+/// Decode a v2 [`SceneManifest`] (`.ctxscene`) and restore it into `world`,
+/// requiring every referenced `.svob` asset to resolve in [`AssetStore`].
+pub(super) fn restore_scene_bytes(
     world: &mut World,
     bytes: &[u8],
-) -> Result<String, String> {
-    if bytes.starts_with(b"CTXS") {
-        let manifest = SceneManifest::from_bytes(bytes)
-            .map_err(|e| format!("SceneManifest decode error: {e}"))?;
-        return restore_scene_manifest(world, &manifest);
-    }
-
-    let loaded = VoxelWorld::from_bytes(bytes)
-        .map_err(|e| format!("Legacy SVO decode error: {e:?}"))?;
-    let node_count = loaded.nodes.len();
-    if let Some(mut chunk_map) =
-        world.get_resource_mut::<voxel_svo::physics::ChunkColliderMap>()
-    {
-        chunk_map.request_reset();
-    }
-    *world.resource_mut::<VoxelWorld>() = loaded;
-    if let Some(mut undo) = world.get_resource_mut::<VoxelUndoStack>() {
-        undo.clear();
-    }
-    Ok(format!("Loaded legacy .svo ({node_count} nodes)"))
+) -> Result<String, SceneLoadError> {
+    let manifest =
+        SceneManifest::from_bytes(bytes).map_err(SceneLoadError::Manifest)?;
+    restore_scene_manifest(world, &manifest)
 }
 
 #[cfg(test)]
@@ -384,12 +572,13 @@ mod tests {
     };
 
     #[test]
-    fn capture_and_restore_scene_manifest_round_trip_in_bevy_world() {
+    fn capture_and_restore_scene_manifest_v2_round_trip_in_bevy_world() {
         let mut world = World::new();
         let mut vw = VoxelWorld::new(5);
         let mat = VoxelMaterial::new(180, 120, 80, 16);
         vw.set_voxel(IVec3::new(2, 1, 2), mat);
         world.insert_resource(vw);
+        world.insert_resource(AssetStore::new_memory());
         world.init_resource::<Assets<VoxelVolumeAsset>>();
         world.init_resource::<BlueprintAssetCache>();
         world.init_resource::<CameraRigSettings>();
@@ -437,12 +626,15 @@ mod tests {
             },
         ));
 
-        let bytes = capture_scene_manifest(&mut world, "Unit Scene").to_bytes();
+        let manifest = capture_scene_manifest(&mut world, "Unit Scene");
+        assert_eq!(manifest.asset_refs.len(), 1);
+        assert!(manifest.asset_refs[0].uri.ends_with(".svob"));
+        let bytes = manifest.to_bytes();
 
-        // Wipe world and entities, then restore.
+        // Wipe world and entities, then restore from AssetStore-backed .svob ref.
         *world.resource_mut::<VoxelWorld>() = VoxelWorld::new(5);
-        let msg = restore_scene_or_legacy_svo(&mut world, &bytes)
-            .expect("restore scene");
+        let msg = restore_scene_bytes(&mut world, &bytes)
+            .expect("restore scene v2");
         assert!(msg.contains("Unit Scene"));
         assert_eq!(
             world.resource::<VoxelWorld>().get_voxel(IVec3::new(2, 1, 2)),
@@ -457,5 +649,15 @@ mod tests {
         let (ptf, ppawn) = pq.single(&world).unwrap();
         assert!((ptf.translation - Vec3::new(3.0, 4.0, 5.0)).length() < 1e-4);
         assert!((ppawn.eye_height - 0.72).abs() < 1e-4);
+
+        // Missing .svob asset must fail cleanly without clobbering live world.
+        world.insert_resource(AssetStore::new_memory());
+        let err = restore_scene_bytes(&mut world, &bytes).unwrap_err();
+        assert!(matches!(err, SceneLoadError::MissingAssets(uris) if uris.len() == 1));
+        assert_eq!(
+            world.resource::<VoxelWorld>().get_voxel(IVec3::new(2, 1, 2)),
+            Some(mat),
+            "failed load must not clobber existing VoxelWorld"
+        );
     }
 }

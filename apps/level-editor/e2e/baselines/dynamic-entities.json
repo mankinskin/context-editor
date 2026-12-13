@@ -1,12 +1,12 @@
 {
   "scenario": "dynamic-entities",
-  "sha256": "0232f23242cecf2d9b83d69b27631e4c776ca04eeffd33ffcdac4a2e6b769088",
+  "sha256": "08cb949db76a83264896049595abe24e57803cde8a331e445cdc50d1ba4c24b9",
   "viewport": {
     "width": 960,
     "height": 640
   },
   "settleFrames": 15,
-  "capturedAt": "2026-12-13T20:14:40.415Z",
+  "capturedAt": "2026-12-13T22:46:08.984Z",
   "comparisonMethod": "per-pixel-tolerance",
   "channelTolerance": 6,
   "maxMismatchRatio": 0.01

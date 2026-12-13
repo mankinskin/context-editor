@@ -498,4 +498,38 @@ mod tests {
             "internal root node must have non-zero propagated LOD color"
         );
     }
+
+    #[test]
+    fn shipped_workspace_svob_assets_decode_with_lod_colors() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/blueprints");
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read workspace assets/blueprints")
+            .flatten()
+            .filter(|e| {
+                e.path().extension().and_then(|s| s.to_str()) == Some("svob")
+            })
+            .collect();
+        assert!(
+            entries.len() >= 13,
+            "expected at least 13 shipped .svob files, found {}",
+            entries.len()
+        );
+        for entry in entries {
+            let bytes = std::fs::read(entry.path()).expect("read .svob");
+            let bp = AssetBlueprint::from_bytes(&bytes).unwrap_or_else(|e| {
+                panic!("failed to decode {}: {e}", entry.path().display())
+            });
+            assert!(
+                !bp.svo.nodes.is_empty(),
+                "{} has empty SVO",
+                entry.path().display()
+            );
+            assert_ne!(
+                bp.svo.nodes[0].color_data, 0,
+                "{} root node missing propagated LOD color",
+                entry.path().display()
+            );
+        }
+    }
 }

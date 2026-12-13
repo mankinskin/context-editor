@@ -41,9 +41,12 @@ use kernel_introspect::{
     SelectedEntities,
 };
 use ui_shell::{
+    slugify_asset_uri,
+    AssetStore,
     LogEntry,
     LogLevel,
     PaletteAction,
+    StorageBackend,
     UiCommandSender,
     UiCommands,
     UiState,
@@ -255,12 +258,7 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                     if needs_disk {
                         if let Ok(disk) = ui_shell::file_io::read_file_bytes_native(
                             "scene.ctxscene",
-                        )
-                        .or_else(|_| {
-                            ui_shell::file_io::read_file_bytes_native(
-                                "scene.svo",
-                            )
-                        }) {
+                        ) {
                             world.resource_mut::<SavedSvoSlot>().bytes =
                                 Some(disk);
                         }
@@ -269,9 +267,7 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                 let maybe_bytes =
                     world.resource::<SavedSvoSlot>().bytes.clone();
                 if let Some(bytes) = maybe_bytes {
-                    match super::scene_io::restore_scene_or_legacy_svo(
-                        world, &bytes,
-                    ) {
+                    match super::scene_io::restore_scene_bytes(world, &bytes) {
                         Ok(msg) => {
                             world.resource_mut::<SavedSvoSlot>().status =
                                 msg.clone();
@@ -303,8 +299,7 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                 }
             },
             LevelEditorCommand::ImportSceneBytes { name, bytes } => {
-                match super::scene_io::restore_scene_or_legacy_svo(world, &bytes)
-                {
+                match super::scene_io::restore_scene_bytes(world, &bytes) {
                     Ok(summary) => {
                         let msg = format!("{name}: {summary}");
                         {
@@ -720,8 +715,15 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                         )
                     };
                     if let Some(bp) = bp {
+                        let uri =
+                            slugify_asset_uri("blueprints", &bp.name, "svob");
+                        if let Some(mut store) =
+                            world.get_resource_mut::<AssetStore>()
+                        {
+                            let _ = store.write_bytes(&uri, &bp.to_bytes());
+                        }
                         let msg = format!(
-                            "Extracted {} ({}×{}×{}, {} DAG nodes)",
+                            "Extracted {} ({}×{}×{}, {} DAG nodes → {uri})",
                             bp.name,
                             bp.dimensions[0],
                             bp.dimensions[1],
@@ -739,6 +741,78 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                             msg,
                         );
                     }
+                }
+            },
+            LevelEditorCommand::ExportBlueprintSvob(id) => {
+                let bp = world
+                    .resource::<editor_tools::BlueprintLibrary>()
+                    .get(&id)
+                    .cloned();
+                if let Some(bp) = bp {
+                    let bytes = bp.to_bytes();
+                    let uri = slugify_asset_uri("blueprints", &bp.name, "svob");
+                    let filename =
+                        uri.rsplit('/').next().unwrap_or("asset.svob");
+                    if let Some(mut store) =
+                        world.get_resource_mut::<AssetStore>()
+                    {
+                        let _ = store.write_bytes(&uri, &bytes);
+                    }
+                    let note = match ui_shell::file_io::save_file_bytes(
+                        filename, &bytes,
+                    ) {
+                        Ok(n) => n,
+                        Err(e) => e,
+                    };
+                    let msg = format!(
+                        "Exported {} ({:.1} KB, {note})",
+                        bp.name,
+                        bytes.len() as f32 / 1024.0
+                    );
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "blueprint",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::ImportBlueprintBytes { name, bytes } => {
+                match voxel_svo::AssetBlueprint::from_bytes(&bytes) {
+                    Ok(bp) => {
+                        let uri =
+                            slugify_asset_uri("blueprints", &bp.name, "svob");
+                        if let Some(mut store) =
+                            world.get_resource_mut::<AssetStore>()
+                        {
+                            let _ = store.write_bytes(&uri, &bytes);
+                        }
+                        let msg = format!(
+                            "Imported {} from {name} ({} DAG nodes → {uri})",
+                            bp.name,
+                            bp.svo.nodes.len()
+                        );
+                        world
+                            .resource_mut::<editor_tools::BlueprintLibrary>()
+                            .insert(bp);
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "blueprint",
+                            msg,
+                        );
+                    },
+                    Err(e) => {
+                        let msg = format!("Import .svob '{name}' failed: {e}");
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Error,
+                            "blueprint",
+                            msg,
+                        );
+                    },
                 }
             },
             LevelEditorCommand::SelectBlueprint(id) => {
@@ -1262,22 +1336,22 @@ pub(super) fn palette_actions(
         },
         PaletteAction {
             id: "extract-blueprint".into(),
-            label: "Extract Blueprint from Selection".into(),
-            description: Some("Save the active voxel region as a reusable .svo AssetBlueprint".into()),
+            label: "Extract Blueprint (.svob)".into(),
+            description: Some("Save the active voxel region as a reusable .svob AssetBlueprint".into()),
             category: "Assets".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "save-svo".into(),
-            label: "Save Scene (.svo)".into(),
-            description: Some("Serialize the live SVO voxel world to .svo bytes".into()),
+            label: "Save Scene (.ctxscene)".into(),
+            description: Some("Serialize the live scene and external .svob refs to .ctxscene v2".into()),
             category: "File".into(),
             shortcut: None,
         },
         PaletteAction {
             id: "load-svo".into(),
-            label: "Load Scene (.svo)".into(),
-            description: Some("Restore the last saved .svo voxel snapshot".into()),
+            label: "Load Scene (.ctxscene)".into(),
+            description: Some("Restore the last saved .ctxscene v2 snapshot".into()),
             category: "File".into(),
             shortcut: None,
         },
@@ -1369,7 +1443,14 @@ fn get_or_cache_blueprint_asset(
     {
         return existing;
     }
-    let asset = voxel_svo::VoxelVolumeAsset::from_blueprint(bp);
+    let uri = slugify_asset_uri("blueprints", &bp.name, "svob");
+    if let Some(mut store) = world.get_resource_mut::<AssetStore>() {
+        if !store.exists(&uri) {
+            let _ = store.write_bytes(&uri, &bp.to_bytes());
+        }
+    }
+    let asset = voxel_svo::VoxelVolumeAsset::from_blueprint(bp)
+        .with_source_uri(uri);
     let handle = world
         .resource_mut::<Assets<voxel_svo::VoxelVolumeAsset>>()
         .add(asset);

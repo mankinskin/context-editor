@@ -8,10 +8,18 @@
 //! materializing `mutable_world`, re-compressing `svo`, and incrementing
 //! `revision` so GPU slabs and Rapier colliders refresh automatically.
 
-use bevy::prelude::*;
+use bevy::{
+    asset::{
+        io::Reader,
+        AssetLoader,
+        LoadContext,
+    },
+    prelude::*,
+};
 
 use super::{
     AssetBlueprint,
+    BlueprintIoError,
     BLUEPRINT_FORMAT_VERSION,
     BlueprintSocket,
     CompressedSvo,
@@ -62,6 +70,13 @@ pub struct VoxelVolumeAsset {
     /// Monotonically incremented on every mutation so GPU slab uploads and
     /// Rapier collider syncs know exactly when to refresh.
     pub revision: u64,
+    /// Canonical relative `.svob` asset URI (e.g. `"blueprints/gothic_watchtower.svob"`)
+    /// when loaded from or saved to the shared asset store. `None` for unsaved
+    /// procedural or CoW-forked assets.
+    pub source_uri: Option<String>,
+    /// `true` when local voxel edits have been applied since the asset was
+    /// loaded from or saved to `source_uri`.
+    pub source_dirty: bool,
 }
 
 impl VoxelVolumeAsset {
@@ -85,9 +100,24 @@ impl VoxelVolumeAsset {
             local_aabb_min: -origin_anchor,
             local_aabb_max: dims.as_vec3() - origin_anchor,
             revision: 1,
+            source_uri: None,
+            source_dirty: false,
         };
         asset.recompute_local_aabb();
         asset
+    }
+
+    /// Attach a canonical relative `.svob` URI and mark the asset clean.
+    pub fn with_source_uri(mut self, uri: impl Into<String>) -> Self {
+        self.source_uri = Some(uri.into());
+        self.source_dirty = false;
+        self
+    }
+
+    /// Record that this asset has been persisted to `uri` and clear `source_dirty`.
+    pub fn mark_saved(&mut self, uri: impl Into<String>) {
+        self.source_uri = Some(uri.into());
+        self.source_dirty = false;
     }
 
     /// Convert this volume asset back into a serializable [`AssetBlueprint`].
@@ -250,6 +280,7 @@ impl VoxelVolumeAsset {
         }
         self.recompute_local_aabb();
         self.revision = self.revision.wrapping_add(1);
+        self.source_dirty = true;
     }
 
     /// Recompute `local_aabb_min`, `local_aabb_max`, and `dimensions` from
@@ -389,12 +420,67 @@ impl VoxelVolumeInstance {
     }
 }
 
-/// Registers [`VoxelVolumeAsset`] as a Bevy asset.
+/// Error returned by [`SvobAssetLoader`] when reading or decoding a `.svob` file.
+#[derive(Debug)]
+pub enum SvobAssetLoaderError {
+    Io(std::io::Error),
+    Decode(BlueprintIoError),
+}
+
+impl std::fmt::Display for SvobAssetLoaderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "failed to read .svob asset: {e}"),
+            Self::Decode(e) => write!(f, "failed to decode .svob asset: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for SvobAssetLoaderError {}
+
+/// Bevy [`AssetLoader`] decoding `.svob` [`AssetBlueprint`] files directly
+/// into [`VoxelVolumeAsset`] handles with `source_uri` provenance preserved.
+#[derive(Default, TypePath)]
+pub struct SvobAssetLoader;
+
+impl AssetLoader for SvobAssetLoader {
+    type Asset = VoxelVolumeAsset;
+    type Settings = ();
+    type Error = SvobAssetLoaderError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &Self::Settings,
+        load_context: &mut LoadContext<'_>,
+    ) -> Result<Self::Asset, Self::Error> {
+        let mut bytes = Vec::new();
+        reader
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(SvobAssetLoaderError::Io)?;
+        let bp = AssetBlueprint::from_bytes(&bytes)
+            .map_err(SvobAssetLoaderError::Decode)?;
+        let uri = load_context
+            .path()
+            .path()
+            .to_string_lossy()
+            .replace('\\', "/");
+        Ok(VoxelVolumeAsset::from_blueprint(&bp).with_source_uri(uri))
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["svob"]
+    }
+}
+
+/// Registers [`VoxelVolumeAsset`] and its `.svob` [`SvobAssetLoader`].
 pub struct VoxelVolumePlugin;
 
 impl Plugin for VoxelVolumePlugin {
     fn build(&self, app: &mut App) {
-        app.init_asset::<VoxelVolumeAsset>();
+        app.init_asset::<VoxelVolumeAsset>()
+            .init_asset_loader::<SvobAssetLoader>();
     }
 }
 
@@ -405,21 +491,25 @@ impl Plugin for VoxelVolumePlugin {
 /// Ensure `instance` owns a unique [`VoxelVolumeAsset`] before mutating it.
 ///
 /// - If `ref_count_is_shared` is `true`, clones the underlying
-///   [`VoxelVolumeAsset`] into a new `Handle<VoxelVolumeAsset>`, assigns it to
-///   `instance.asset`, materializes `mutable_world`, and returns `&mut`.
-/// - If `ref_count_is_shared` is `false`, materializes `mutable_world` in place
-///   and returns `&mut`.
+///   [`VoxelVolumeAsset`] into a new `Handle<VoxelVolumeAsset>`, clears its
+///   `source_uri` (since the fork is now a distinct unsaved variant), assigns
+///   it to `instance.asset`, materializes `mutable_world`, and returns `&mut`.
+/// - If `ref_count_is_shared` is `false`, marks `source_dirty`, materializes
+///   `mutable_world` in place, and returns `&mut`.
 pub fn fork_volume_asset_for_edit<'a>(
     instance: &mut VoxelVolumeInstance,
     assets: &'a mut Assets<VoxelVolumeAsset>,
     ref_count_is_shared: bool,
 ) -> Option<&'a mut VoxelVolumeAsset> {
     if ref_count_is_shared {
-        let cloned = assets.get(&instance.asset)?.clone();
+        let mut cloned = assets.get(&instance.asset)?.clone();
+        cloned.source_uri = None;
+        cloned.source_dirty = true;
         let new_handle = assets.add(cloned);
         instance.asset = new_handle;
     }
     let asset = assets.get_mut(&instance.asset)?;
+    asset.source_dirty = true;
     asset.ensure_mutable_world();
     Some(asset)
 }

@@ -142,7 +142,7 @@ pub fn StrategyRpgHud() -> Element {
                             {
                                 let cmds = bridge.cmds.clone();
                                 ui_shell::file_io::pick_file_bytes(
-                                    ".ctxscene,.svo",
+                                    ".ctxscene",
                                     move |name, bytes| {
                                         cmds.send(RpgCmd::LoadSceneBytes {
                                             name,

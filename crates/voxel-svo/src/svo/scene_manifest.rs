@@ -1,32 +1,86 @@
-//! Versioned Scene / Project Persistence container (`SceneManifest`, `.ctxscene`).
+//! Versioned Scene / Project Persistence container (`SceneManifest`, `.ctxscene` v2).
 //!
 //! Shared scene interchange contract between `apps/level-editor` and
 //! `apps/strategy-rpg`: bundles the terrain/world [`VoxelWorld`] SVO,
-//! deduplicated [`AssetBlueprint`] table, dynamic [`SceneVolumeInstance`]
-//! transforms + socket links, lights, camera bookmarks, optional player spawn,
-//! and app-specific metadata into one zero-dependency little-endian binary blob.
+//! external `.svob` [`SceneAssetRef`] URI table (zero embedded asset duplication),
+//! dynamic [`SceneVolumeInstance`] transforms + socket links, lights, camera
+//! bookmarks, optional player spawn, and app-specific metadata into one
+//! zero-dependency little-endian binary blob.
 //!
-//! # Wire format (little-endian)
+//! # Wire format (little-endian, v2)
 //! - `0..4`: magic `b"CTXS"`
-//! - `4..8`: `format_version: u32` (currently `1`)
+//! - `4..8`: `format_version: u32` (`2`)
 //! - `name: String` (`u32` len + UTF-8)
 //! - `world_svo_bytes: Vec<u8>` (`u32` len + raw `VoxelWorld::to_bytes()` payload)
-//! - `blueprints: Vec<AssetBlueprint>` (`u32` count + length-prefixed `AssetBlueprint::to_bytes()`)
+//! - `asset_refs: Vec<SceneAssetRef>` (`u32` count + `(asset_id, uri, [u8; 32] content_hash)`)
 //! - `instances: Vec<SceneVolumeInstance>`
 //! - `lights: Vec<SceneLight>`
 //! - `camera_bookmarks: Vec<SceneCameraBookmark>`
 //! - `player_spawn: Option<ScenePlayerSpawn>` (`u8` tag `0|1` + payload)
 //! - `metadata: Vec<(String, String)>` (`u32` count + key/val strings)
 
+use std::collections::HashSet;
+
 use super::{
-    AssetBlueprint,
-    BlueprintIoError,
     SvoIoError,
     VoxelWorld,
 };
 
-pub const SCENE_MANIFEST_VERSION: u32 = 1;
+pub const SCENE_MANIFEST_VERSION: u32 = 2;
 const SCENE_MAGIC: &[u8; 4] = b"CTXS";
+
+/// Deterministic 256-bit zero-dependency content fingerprint for `.svob` asset
+/// integrity & cache invalidation (four independent FNV-1a 64-bit lanes).
+pub fn content_hash_bytes(bytes: &[u8]) -> [u8; 32] {
+    const SEEDS: [u64; 4] = [
+        0xcbf2_9ce4_8422_2325,
+        0xaf63_dc4c_8601_ec8c,
+        0x8422_2325_cbf2_9ce4,
+        0x1000_0000_01b3_9e37,
+    ];
+    const PRIMES: [u64; 4] = [
+        0x0000_0100_0000_01b3,
+        0x0000_0100_0000_01c5,
+        0x0000_0100_0000_01d3,
+        0x0000_0100_0000_01f7,
+    ];
+    let mut out = [0u8; 32];
+    for lane in 0..4 {
+        let mut h = SEEDS[lane];
+        for (i, &b) in bytes.iter().enumerate() {
+            h ^= u64::from(b).wrapping_add((i as u64).wrapping_mul(lane as u64 + 1));
+            h = h.wrapping_mul(PRIMES[lane]);
+        }
+        out[lane * 8..(lane + 1) * 8].copy_from_slice(&h.to_le_bytes());
+    }
+    out
+}
+
+/// External `.svob` asset reference stored in a `.ctxscene` v2 manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneAssetRef {
+    /// Local identifier referenced by [`SceneVolumeInstance::asset_id`].
+    pub asset_id: String,
+    /// Canonical relative asset URI (e.g. `"blueprints/gothic_watchtower.svob"`).
+    pub uri: String,
+    /// Content hash of the `.svob` bytes (`[0; 32]` if unset).
+    pub content_hash: [u8; 32],
+}
+
+impl SceneAssetRef {
+    /// Validate that `uri` is a safe relative `.svob` path (no leading `/`,
+    /// no backslashes, no `..` traversal segments).
+    pub fn is_valid_uri(uri: &str) -> bool {
+        if uri.is_empty()
+            || uri.starts_with('/')
+            || uri.contains('\\')
+            || uri.contains(':')
+        {
+            return false;
+        }
+        uri.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -98,7 +152,7 @@ pub struct SceneManifest {
     pub format_version: u32,
     pub name: String,
     pub world_svo_bytes: Vec<u8>,
-    pub blueprints: Vec<AssetBlueprint>,
+    pub asset_refs: Vec<SceneAssetRef>,
     pub instances: Vec<SceneVolumeInstance>,
     pub lights: Vec<SceneLight>,
     pub camera_bookmarks: Vec<SceneCameraBookmark>,
@@ -106,7 +160,7 @@ pub struct SceneManifest {
     pub metadata: Vec<(String, String)>,
 }
 
-/// Errors returned when decoding a [`SceneManifest`] binary buffer.
+/// Errors returned when decoding or validating a [`SceneManifest`] binary buffer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SceneManifestIoError {
     UnexpectedEof,
@@ -114,7 +168,11 @@ pub enum SceneManifestIoError {
     UnsupportedVersion(u32),
     InvalidUtf8,
     InvalidLightKind(u8),
-    Blueprint(BlueprintIoError),
+    InvalidAssetUri(String),
+    UnresolvedInstanceAsset {
+        instance_name: String,
+        asset_id: String,
+    },
     WorldSvo(SvoIoError),
 }
 
@@ -131,7 +189,16 @@ impl std::fmt::Display for SceneManifestIoError {
             },
             Self::InvalidUtf8 => write!(f, "invalid UTF-8 string in scene"),
             Self::InvalidLightKind(k) => write!(f, "invalid light kind: {k}"),
-            Self::Blueprint(e) => write!(f, "embedded blueprint error: {e}"),
+            Self::InvalidAssetUri(uri) => {
+                write!(f, "invalid external asset URI in scene: '{uri}'")
+            },
+            Self::UnresolvedInstanceAsset {
+                instance_name,
+                asset_id,
+            } => write!(
+                f,
+                "instance '{instance_name}' references undeclared asset_id '{asset_id}'"
+            ),
             Self::WorldSvo(e) => write!(f, "embedded world SVO error: {e:?}"),
         }
     }
@@ -139,8 +206,31 @@ impl std::fmt::Display for SceneManifestIoError {
 
 impl std::error::Error for SceneManifestIoError {}
 
+/// High-level scene load error returned when restoring a `.ctxscene` into a
+/// live app world.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SceneLoadError {
+    Manifest(SceneManifestIoError),
+    MissingAssets(Vec<String>),
+}
+
+impl std::fmt::Display for SceneLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Manifest(e) => write!(f, "{e}"),
+            Self::MissingAssets(uris) => write!(
+                f,
+                "missing required .svob asset(s): {}",
+                uris.join(", ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SceneLoadError {}
+
 impl SceneManifest {
-    /// Construct a new v1 manifest wrapping a [`VoxelWorld`].
+    /// Construct a new v2 manifest wrapping a [`VoxelWorld`].
     pub fn new(
         name: impl Into<String>,
         world: &VoxelWorld,
@@ -149,13 +239,36 @@ impl SceneManifest {
             format_version: SCENE_MANIFEST_VERSION,
             name: name.into(),
             world_svo_bytes: world.to_bytes(),
-            blueprints: Vec::new(),
+            asset_refs: Vec::new(),
             instances: Vec::new(),
             lights: Vec::new(),
             camera_bookmarks: Vec::new(),
             player_spawn: None,
             metadata: Vec::new(),
         }
+    }
+
+    /// Validate that every [`SceneAssetRef`] has a well-formed relative URI and
+    /// every [`SceneVolumeInstance`] references a declared `asset_id`.
+    pub fn validate_refs(&self) -> Result<(), SceneManifestIoError> {
+        let mut declared: HashSet<&str> = HashSet::with_capacity(self.asset_refs.len());
+        for aref in &self.asset_refs {
+            if !SceneAssetRef::is_valid_uri(&aref.uri) {
+                return Err(SceneManifestIoError::InvalidAssetUri(
+                    aref.uri.clone(),
+                ));
+            }
+            declared.insert(aref.asset_id.as_str());
+        }
+        for inst in &self.instances {
+            if !declared.contains(inst.asset_id.as_str()) {
+                return Err(SceneManifestIoError::UnresolvedInstanceAsset {
+                    instance_name: inst.name.clone(),
+                    asset_id: inst.asset_id.clone(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Decode the embedded terrain/world [`VoxelWorld`].
@@ -172,10 +285,11 @@ impl SceneManifest {
         write_str(&mut out, &self.name);
         write_bytes(&mut out, &self.world_svo_bytes);
 
-        write_u32(&mut out, self.blueprints.len() as u32);
-        for bp in &self.blueprints {
-            let bp_bytes = bp.to_bytes();
-            write_bytes(&mut out, &bp_bytes);
+        write_u32(&mut out, self.asset_refs.len() as u32);
+        for aref in &self.asset_refs {
+            write_str(&mut out, &aref.asset_id);
+            write_str(&mut out, &aref.uri);
+            out.extend_from_slice(&aref.content_hash);
         }
 
         write_u32(&mut out, self.instances.len() as u32);
@@ -258,13 +372,17 @@ impl SceneManifest {
         let name = read_str(bytes, &mut cursor)?;
         let world_svo_bytes = read_bytes(bytes, &mut cursor)?;
 
-        let bp_count = read_u32(bytes, &mut cursor)? as usize;
-        let mut blueprints = Vec::with_capacity(bp_count.min(4096));
-        for _ in 0..bp_count {
-            let bp_raw = read_bytes(bytes, &mut cursor)?;
-            let bp = AssetBlueprint::from_bytes(&bp_raw)
-                .map_err(SceneManifestIoError::Blueprint)?;
-            blueprints.push(bp);
+        let ref_count = read_u32(bytes, &mut cursor)? as usize;
+        let mut asset_refs = Vec::with_capacity(ref_count.min(4096));
+        for _ in 0..ref_count {
+            let asset_id = read_str(bytes, &mut cursor)?;
+            let uri = read_str(bytes, &mut cursor)?;
+            let content_hash = read_exact::<32>(bytes, &mut cursor)?;
+            asset_refs.push(SceneAssetRef {
+                asset_id,
+                uri,
+                content_hash,
+            });
         }
 
         let inst_count = read_u32(bytes, &mut cursor)? as usize;
@@ -360,17 +478,19 @@ impl SceneManifest {
             metadata.push((k, v));
         }
 
-        Ok(Self {
+        let manifest = Self {
             format_version,
             name,
             world_svo_bytes,
-            blueprints,
+            asset_refs,
             instances,
             lights,
             camera_bookmarks,
             player_spawn,
             metadata,
-        })
+        };
+        manifest.validate_refs()?;
+        Ok(manifest)
     }
 }
 
@@ -495,6 +615,7 @@ fn read_str(
 mod tests {
     use super::*;
     use crate::svo::{
+        AssetBlueprint,
         BlueprintSocket,
         VoxelMaterial,
         VOLUME_FLAGS_DEFAULT,
@@ -502,7 +623,7 @@ mod tests {
     use bevy::math::IVec3;
 
     #[test]
-    fn scene_manifest_round_trip_preserves_world_instances_sockets_and_spawn() {
+    fn scene_manifest_v2_round_trip_preserves_asset_refs_instances_and_spawn() {
         let mut world = VoxelWorld::new(5);
         let stone = VoxelMaterial::new(140, 145, 150, 22);
         let gold = VoxelMaterial::new(230, 190, 60, 4);
@@ -528,9 +649,14 @@ mod tests {
             }],
         )
         .expect("extract blueprint");
+        let bp_hash = content_hash_bytes(&bp.to_bytes());
 
         let mut manifest = SceneManifest::new("Test Outpost", &world);
-        manifest.blueprints.push(bp);
+        manifest.asset_refs.push(SceneAssetRef {
+            asset_id: "crate-01".into(),
+            uri: "blueprints/supply_crate.svob".into(),
+            content_hash: bp_hash,
+        });
         manifest.instances.push(SceneVolumeInstance {
             id: 0,
             name: "Crate Base".into(),
@@ -587,8 +713,10 @@ mod tests {
             SceneManifest::from_bytes(&bytes).expect("round-trip decode");
         assert_eq!(decoded.format_version, SCENE_MANIFEST_VERSION);
         assert_eq!(decoded.name, "Test Outpost");
-        assert_eq!(decoded.blueprints.len(), 1);
-        assert_eq!(decoded.blueprints[0].id, "crate-01");
+        assert_eq!(decoded.asset_refs.len(), 1);
+        assert_eq!(decoded.asset_refs[0].asset_id, "crate-01");
+        assert_eq!(decoded.asset_refs[0].uri, "blueprints/supply_crate.svob");
+        assert_eq!(decoded.asset_refs[0].content_hash, bp_hash);
         assert_eq!(decoded.instances, manifest.instances);
         assert_eq!(decoded.lights, manifest.lights);
         assert_eq!(decoded.camera_bookmarks, manifest.camera_bookmarks);
@@ -598,6 +726,41 @@ mod tests {
         let decoded_world = decoded.decode_world().expect("decode world SVO");
         assert_eq!(decoded_world.get_voxel(IVec3::new(1, 1, 1)), Some(gold));
         assert_eq!(decoded_world.get_voxel(IVec3::new(3, 0, 3)), Some(stone));
+    }
+
+    #[test]
+    fn scene_manifest_v2_rejects_traversal_uri_and_unresolved_instance_ref() {
+        let world = VoxelWorld::new(4);
+
+        let mut bad_uri = SceneManifest::new("Bad URI", &world);
+        bad_uri.asset_refs.push(SceneAssetRef {
+            asset_id: "a".into(),
+            uri: "../secrets.svob".into(),
+            content_hash: [0; 32],
+        });
+        assert!(matches!(
+            SceneManifest::from_bytes(&bad_uri.to_bytes()),
+            Err(SceneManifestIoError::InvalidAssetUri(_))
+        ));
+
+        let mut dangling = SceneManifest::new("Dangling Ref", &world);
+        dangling.instances.push(SceneVolumeInstance {
+            id: 0,
+            name: "Orphan".into(),
+            asset_id: "missing-id".into(),
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            voxel_scale: 1.0,
+            tint: [1.0; 4],
+            flags: VOLUME_FLAGS_DEFAULT,
+            parent_id: None,
+            socket_name: None,
+        });
+        assert!(matches!(
+            SceneManifest::from_bytes(&dangling.to_bytes()),
+            Err(SceneManifestIoError::UnresolvedInstanceAsset { .. })
+        ));
     }
 
     #[test]

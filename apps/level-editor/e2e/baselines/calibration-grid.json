@@ -1,12 +1,12 @@
 {
   "scenario": "calibration-grid",
-  "sha256": "62f3d57ec1b49277ad45cbea758776826bd0593b9693aa318b3b2818909e299e",
+  "sha256": "e7a1b89a69560d15d70dabcc461386d6cb33b4123b8e6309b707eb97427da9fe",
   "viewport": {
     "width": 960,
     "height": 640
   },
   "settleFrames": 15,
-  "capturedAt": "2026-12-13T20:13:28.229Z",
+  "capturedAt": "2026-12-13T22:45:00.560Z",
   "comparisonMethod": "per-pixel-tolerance",
   "channelTolerance": 6,
   "maxMismatchRatio": 0.01

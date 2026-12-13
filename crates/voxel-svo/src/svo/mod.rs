@@ -39,9 +39,12 @@ pub use dag::{
 };
 pub use io::SvoIoError;
 pub use scene_manifest::{
+    content_hash_bytes,
+    SceneAssetRef,
     SceneCameraBookmark,
     SceneLight,
     SceneLightKind,
+    SceneLoadError,
     SceneManifest,
     SceneManifestIoError,
     ScenePlayerSpawn,
@@ -58,6 +61,8 @@ pub use volume_instance::{
     raycast_compressed_svo_local,
     raycast_volume_instance,
     InstanceVoxelHit,
+    SvobAssetLoader,
+    SvobAssetLoaderError,
     VoxelVolumeAsset,
     VoxelVolumeInstance,
     VoxelVolumePlugin,

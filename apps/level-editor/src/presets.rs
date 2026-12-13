@@ -414,8 +414,6 @@ pub fn paint_calibration_grid(world: &mut World) {
 pub fn paint_dynamic_entities(world: &mut World) {
     use editor_tools::PresetTransient;
     use voxel_svo::{
-        AssetBlueprint,
-        BlueprintSocket,
         VoxelVolumeAsset,
         VoxelVolumeInstance,
     };
@@ -449,95 +447,26 @@ pub fn paint_dynamic_entities(world: &mut World) {
         }
     }
 
-    // Build shared 4×4×4 crate VoxelVolumeAsset (reused by 3 instances -> 1 GPU slab).
-    let crate_asset = {
-        let mut w = VoxelWorld::new(3);
-        let wood = VoxelMaterial::new(178, 122, 68, 20);
-        let band = VoxelMaterial::new_metallic(90, 96, 106, 8, true);
-        for x in 0..4 {
-            for y in 0..4 {
-                for z in 0..4 {
-                    let edge = x == 0 || x == 3 || y == 0 || y == 3 || z == 0 || z == 3;
-                    let corner = (x == 0 || x == 3) && (z == 0 || z == 3);
-                    if edge {
-                        w.set_voxel(
-                            IVec3::new(x, y, z),
-                            if corner { band } else { wood },
-                        );
-                    }
-                }
-            }
-        }
-        let bp = AssetBlueprint::from_world_region(
-            &w,
-            IVec3::ZERO,
-            IVec3::splat(3),
-            "showcase_crate",
-            "Showcase Crate",
-            vec!["prop".into()],
-            vec![BlueprintSocket {
-                name: "top_mount".into(),
-                kind: "mount".into(),
-                local_pos: [2.0, 4.0, 2.0],
-                local_forward: [0.0, 0.0, 1.0],
-            }],
+    // Load persistent .svob assets from AssetStore (reused across instances -> 1 GPU slab each).
+    let (crate_asset, turret_base_asset, turret_barrel_asset) = {
+        let store = world.resource::<ui_shell::AssetStore>();
+        (
+            crate::world::scene_io::load_volume_asset_from_store(
+                store,
+                "blueprints/showcase_crate.svob",
+            )
+            .expect("load blueprints/showcase_crate.svob"),
+            crate::world::scene_io::load_volume_asset_from_store(
+                store,
+                "blueprints/turret_base.svob",
+            )
+            .expect("load blueprints/turret_base.svob"),
+            crate::world::scene_io::load_volume_asset_from_store(
+                store,
+                "blueprints/turret_barrel.svob",
+            )
+            .expect("load blueprints/turret_barrel.svob"),
         )
-        .expect("crate blueprint");
-        VoxelVolumeAsset::from_blueprint(&bp)
-    };
-
-    // Build 2-part turret rig (base with top socket + barrel child).
-    let turret_base_asset = {
-        let mut w = VoxelWorld::new(3);
-        let hull = VoxelMaterial::new(72, 118, 152, 14);
-        let trim = VoxelMaterial::new_metallic(205, 170, 75, 6, true);
-        for x in 0..5 {
-            for y in 0..3 {
-                for z in 0..5 {
-                    let mat = if y == 2 { trim } else { hull };
-                    w.set_voxel(IVec3::new(x, y, z), mat);
-                }
-            }
-        }
-        let bp = AssetBlueprint::from_world_region(
-            &w,
-            IVec3::ZERO,
-            IVec3::new(4, 2, 4),
-            "turret_base",
-            "Turret Base",
-            vec!["rig".into()],
-            vec![BlueprintSocket {
-                name: "barrel_joint".into(),
-                kind: "joint".into(),
-                local_pos: [2.5, 3.0, 2.5],
-                local_forward: [0.0, 0.0, -1.0],
-            }],
-        )
-        .expect("turret base");
-        VoxelVolumeAsset::from_blueprint(&bp)
-    };
-
-    let turret_barrel_asset = {
-        let mut w = VoxelWorld::new(3);
-        let gun = VoxelMaterial::new_metallic(190, 72, 58, 6, true);
-        for z in 0..5 {
-            for x in 0..2 {
-                for y in 0..2 {
-                    w.set_voxel(IVec3::new(x, y, z), gun);
-                }
-            }
-        }
-        let bp = AssetBlueprint::from_world_region(
-            &w,
-            IVec3::ZERO,
-            IVec3::new(1, 1, 4),
-            "turret_barrel",
-            "Turret Barrel",
-            vec!["rig".into()],
-            Vec::new(),
-        )
-        .expect("turret barrel");
-        VoxelVolumeAsset::from_blueprint(&bp)
     };
 
     let (crate_handle, base_handle, barrel_handle) = {
@@ -603,315 +532,6 @@ pub fn paint_dynamic_entities(world: &mut World) {
 // Preset 8 — LOD Showcase (High-Detail Multi-Level Assets & Distance Corridor)
 // ---------------------------------------------------------------------------
 
-/// Build a high-detail 24×48×24 (`max_depth = 6`) Gothic Watchtower blueprint
-/// with stepped plinth, recessed arched windows, trim bands, crenellations,
-/// and a metallic spire + golden lantern.
-fn build_lod_watchtower_asset() -> voxel_svo::VoxelVolumeAsset {
-    use voxel_svo::{
-        AssetBlueprint,
-        VoxelVolumeAsset,
-    };
-
-    let mut w = VoxelWorld::new(6);
-    let stone_dark = VoxelMaterial::new(82, 86, 94, 26);
-    let stone_mid = VoxelMaterial::new(124, 128, 136, 24);
-    let stone_trim = VoxelMaterial::new(178, 172, 158, 20);
-    let interior = VoxelMaterial::new(34, 36, 44, 28);
-    let metal = VoxelMaterial::new_metallic(175, 190, 210, 6, true);
-    let gold = VoxelMaterial::new_metallic(235, 190, 72, 5, true);
-
-    // 1. Stepped plinth (y = 0..6)
-    for y in 0..6 {
-        let inset = y / 2;
-        for x in inset..(24 - inset) {
-            for z in inset..(24 - inset) {
-                let shell = x == inset
-                    || x == 23 - inset
-                    || z == inset
-                    || z == 23 - inset
-                    || y == 0
-                    || y == 5;
-                if shell {
-                    let mat = if y == 5 { stone_trim } else { stone_dark };
-                    w.set_voxel(IVec3::new(x, y, z), mat);
-                }
-            }
-        }
-    }
-
-    // 2. Main shaft (y = 6..32) with corner buttresses, trim bands & arched windows
-    for y in 6..32 {
-        let is_band = y == 6 || y == 15 || y == 24 || y == 31;
-        for x in 4..20 {
-            for z in 4..20 {
-                let on_x = x == 4 || x == 19;
-                let on_z = z == 4 || z == 19;
-                if !on_x && !on_z {
-                    // Inner dark core behind windows for high-contrast silhouette
-                    if (x == 6 || x == 17 || z == 6 || z == 17) && y % 2 == 0 {
-                        w.set_voxel(IVec3::new(x, y, z), interior);
-                    }
-                    continue;
-                }
-                let is_corner = (x <= 6 || x >= 17) && (z <= 6 || z >= 17);
-                // Recessed arched windows on all 4 faces at two stories
-                let local_h = (y - 8).rem_euclid(9);
-                let u = if on_x { z } else { x };
-                let in_window = y >= 8
-                    && y <= 29
-                    && local_h < 5
-                    && ((u >= 9 && u <= 14)
-                        && (local_h < 3 || (u >= 10 && u <= 13)));
-                if in_window && !is_corner {
-                    continue;
-                }
-                let mat = if is_band {
-                    stone_trim
-                } else if is_corner {
-                    stone_dark
-                } else if (x + y + z) % 3 == 0 {
-                    stone_dark
-                } else {
-                    stone_mid
-                };
-                w.set_voxel(IVec3::new(x, y, z), mat);
-            }
-        }
-    }
-
-    // 3. Overhanging battlement & crenellations (y = 32..37)
-    for y in 32..37 {
-        for x in 2..22 {
-            for z in 2..22 {
-                let rim = x <= 3 || x >= 20 || z <= 3 || z >= 20;
-                if y == 32 {
-                    w.set_voxel(IVec3::new(x, y, z), stone_trim);
-                } else if rim {
-                    let merlon = y < 35 || ((x + z) / 2) % 2 == 0;
-                    if merlon {
-                        let mat = if y == 36 { stone_trim } else { stone_mid };
-                        w.set_voxel(IVec3::new(x, y, z), mat);
-                    }
-                }
-            }
-        }
-    }
-
-    // 4. Metallic spire + golden beacon lantern (y = 33..48)
-    for y in 33..48 {
-        let half = ((48 - y) / 3).max(0);
-        for x in (11 - half)..=(12 + half) {
-            for z in (11 - half)..=(12 + half) {
-                let mat = if y >= 43 { gold } else { metal };
-                w.set_voxel(IVec3::new(x, y, z), mat);
-            }
-        }
-    }
-
-    let bp = AssetBlueprint::from_world_region(
-        &w,
-        IVec3::ZERO,
-        IVec3::new(23, 47, 23),
-        "lod_watchtower",
-        "Gothic Watchtower",
-        vec!["architecture".into(), "lod".into()],
-        Vec::new(),
-    )
-    .expect("lod watchtower blueprint");
-    VoxelVolumeAsset::from_blueprint(&bp)
-}
-
-/// Build a high-detail 24×24×24 (`max_depth = 5`) Heavy Mech Turret with
-/// armor seams, radiator vent slats, glowing cyan sensor core, and dual ribbed barrels.
-fn build_lod_mech_turret_asset() -> voxel_svo::VoxelVolumeAsset {
-    use voxel_svo::{
-        AssetBlueprint,
-        VoxelVolumeAsset,
-    };
-
-    let mut w = VoxelWorld::new(5);
-    let armor_blue = VoxelMaterial::new(58, 98, 138, 14);
-    let armor_dark = VoxelMaterial::new(42, 48, 58, 18);
-    let steel = VoxelMaterial::new_metallic(182, 192, 206, 6, true);
-    let hazard = VoxelMaterial::new(228, 165, 38, 14);
-    let core_cyan = VoxelMaterial::new(65, 225, 245, 6);
-
-    // Base chassis (y = 0..6) with tread notches
-    for y in 0..6 {
-        for x in 2..22 {
-            for z in 2..22 {
-                let notch = y < 3 && (x < 5 || x > 18) && (z % 3 == 0);
-                if notch {
-                    continue;
-                }
-                let mat = if y == 5 && (x == 2 || x == 21 || z == 2 || z == 21) {
-                    hazard
-                } else if y < 3 && (x < 5 || x > 18) {
-                    armor_dark
-                } else {
-                    armor_blue
-                };
-                w.set_voxel(IVec3::new(x, y, z), mat);
-            }
-        }
-    }
-
-    // Turret torso (y = 6..18) with radiator vents on sides and sensor core in front
-    for y in 6..18 {
-        let inset = if y >= 15 { 5 } else { 4 };
-        for x in inset..(24 - inset) {
-            for z in inset..(24 - inset) {
-                let on_side = x == inset || x == 23 - inset;
-                let on_front = z == 23 - inset;
-                // Side vent slats
-                if on_side && y >= 8 && y <= 13 && y % 2 == 0 && z >= 8 && z <= 15 {
-                    continue;
-                }
-                let mat = if on_front && y >= 10 && y <= 13 && x >= 10 && x <= 13 {
-                    core_cyan
-                } else if (x + y) % 5 == 0 {
-                    steel
-                } else if on_side && y >= 8 && y <= 13 {
-                    armor_dark
-                } else {
-                    armor_blue
-                };
-                w.set_voxel(IVec3::new(x, y, z), mat);
-            }
-        }
-    }
-
-    // Dual ribbed cannons extending along +Z (facing camera)
-    for &bx in &[7_i32, 15_i32] {
-        for z in 14..24 {
-            let rib = z % 2 == 0;
-            for dx in 0..2 {
-                for dy in 0..2 {
-                    let mat = if z == 23 {
-                        hazard
-                    } else if rib {
-                        steel
-                    } else {
-                        armor_dark
-                    };
-                    w.set_voxel(IVec3::new(bx + dx, 11 + dy, z), mat);
-                }
-            }
-        }
-    }
-
-    // Radar antenna mast on top (y = 18..24)
-    for y in 18..24 {
-        w.set_voxel(IVec3::new(11, y, 10), steel);
-        if y == 22 || y == 23 {
-            for x in 9..14 {
-                w.set_voxel(IVec3::new(x, y, 10), hazard);
-            }
-        }
-    }
-
-    let bp = AssetBlueprint::from_world_region(
-        &w,
-        IVec3::ZERO,
-        IVec3::new(23, 23, 23),
-        "lod_mech_turret",
-        "Heavy Mech Turret",
-        vec!["mech".into(), "lod".into()],
-        Vec::new(),
-    )
-    .expect("lod mech turret blueprint");
-    VoxelVolumeAsset::from_blueprint(&bp)
-}
-
-/// Build a high-detail 24×36×24 (`max_depth = 6`) Layered Pine Tree with root
-/// flare, gnarled trunk, and 5 tiered conical foliage whorls with fine needle gaps.
-fn build_lod_pine_tree_asset() -> voxel_svo::VoxelVolumeAsset {
-    use voxel_svo::{
-        AssetBlueprint,
-        VoxelVolumeAsset,
-    };
-
-    let mut w = VoxelWorld::new(6);
-    let bark_dark = VoxelMaterial::new(78, 52, 34, 28);
-    let bark_mid = VoxelMaterial::new(104, 72, 46, 26);
-    let leaf_deep = VoxelMaterial::new(34, 96, 44, 24);
-    let leaf_mid = VoxelMaterial::new(52, 128, 56, 22);
-    let leaf_tip = VoxelMaterial::new(84, 158, 72, 20);
-
-    // Trunk & root flare (y = 0..16)
-    for y in 0..16_i32 {
-        let r: i32 = if y < 3 { 3 - y } else { 1 };
-        for x in (11 - r)..=(12 + r) {
-            for z in (11 - r)..=(12 + r) {
-                let d2 = (x - 11).pow(2) + (z - 11).pow(2);
-                if d2 <= r * r + 1 {
-                    let mat = if (x + y + z) % 2 == 0 {
-                        bark_dark
-                    } else {
-                        bark_mid
-                    };
-                    w.set_voxel(IVec3::new(x, y, z), mat);
-                }
-            }
-        }
-    }
-
-    // 5 tiered foliage whorls (y = 10..36) with fine needle gaps
-    let tiers: [(i32, i32, i32); 5] = [
-        (10, 17, 11),
-        (15, 22, 9),
-        (20, 27, 7),
-        (25, 32, 5),
-        (30, 36, 3),
-    ];
-    for &(y0, y1, max_r) in &tiers {
-        let span = (y1 - y0).max(1);
-        for y in y0..y1 {
-            let frac = (y - y0) as f32 / span as f32;
-            let radius = ((max_r as f32) * (1.0 - frac * 0.72)).max(1.0);
-            let ri = radius.ceil() as i32;
-            for x in (12 - ri)..=(12 + ri) {
-                for z in (12 - ri)..=(12 + ri) {
-                    if x < 0 || x >= 24 || z < 0 || z >= 24 {
-                        continue;
-                    }
-                    let dx = (x - 12) as f32;
-                    let dz = (z - 12) as f32;
-                    let dist = (dx * dx + dz * dz).sqrt();
-                    if dist > radius {
-                        continue;
-                    }
-                    // Create 1-voxel needle gaps near outer fringe for high-frequency detail
-                    let hash = ((x * 73 + y * 31 + z * 19) & 7) as i32;
-                    if dist > radius - 1.5 && hash < 2 {
-                        continue;
-                    }
-                    let mat = if dist > radius - 1.2 {
-                        leaf_tip
-                    } else if hash % 2 == 0 {
-                        leaf_deep
-                    } else {
-                        leaf_mid
-                    };
-                    w.set_voxel(IVec3::new(x, y, z), mat);
-                }
-            }
-        }
-    }
-
-    let bp = AssetBlueprint::from_world_region(
-        &w,
-        IVec3::ZERO,
-        IVec3::new(23, 35, 23),
-        "lod_pine_tree",
-        "Layered Pine Tree",
-        vec!["foliage".into(), "lod".into()],
-        Vec::new(),
-    )
-    .expect("lod pine tree blueprint");
-    VoxelVolumeAsset::from_blueprint(&bp)
-}
-
 /// Long 300-voxel depth corridor with a central metallic mirror lane and rows
 /// of high-detail multi-level `VoxelVolumeInstance` assets (`max_depth = 5..6`)
 /// at near, mid, and far distances to inspect primary LOD and secondary
@@ -958,9 +578,26 @@ pub fn paint_lod_showcase(world: &mut World) {
     }
 
     let (tower_h, mech_h, tree_h) = {
-        let tower = build_lod_watchtower_asset();
-        let mech = build_lod_mech_turret_asset();
-        let tree = build_lod_pine_tree_asset();
+        let (tower, mech, tree) = {
+            let store = world.resource::<ui_shell::AssetStore>();
+            (
+                crate::world::scene_io::load_volume_asset_from_store(
+                    store,
+                    "blueprints/gothic_watchtower.svob",
+                )
+                .expect("load blueprints/gothic_watchtower.svob"),
+                crate::world::scene_io::load_volume_asset_from_store(
+                    store,
+                    "blueprints/heavy_mech_turret.svob",
+                )
+                .expect("load blueprints/heavy_mech_turret.svob"),
+                crate::world::scene_io::load_volume_asset_from_store(
+                    store,
+                    "blueprints/layered_pine_tree.svob",
+                )
+                .expect("load blueprints/layered_pine_tree.svob"),
+            )
+        };
         let mut assets = world.resource_mut::<Assets<VoxelVolumeAsset>>();
         (assets.add(tower), assets.add(mech), assets.add(tree))
     };
@@ -1085,6 +722,9 @@ mod tests {
     fn lod_showcase_preset_spawns_high_detail_shared_assets_with_lod_colors() {
         let mut world = World::new();
         world.insert_resource(VoxelWorld::new(12));
+        world.insert_resource(
+            crate::world::scene_io::build_level_editor_asset_store(),
+        );
         world.init_resource::<Assets<VoxelVolumeAsset>>();
 
         paint_lod_showcase(&mut world);
