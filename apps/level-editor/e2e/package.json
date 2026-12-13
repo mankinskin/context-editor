@@ -3,7 +3,8 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "verify-visual-baseline": "node verify-visual-baseline.mjs"
+    "verify-visual-baseline": "node verify-visual-baseline.mjs",
+    "test:behavioral": "node verify-behavioral.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.62.1"

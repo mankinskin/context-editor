@@ -59,9 +59,10 @@ Level & Asset Editor           Context Graph Viewer           Strategy RPG Game
 1. ~~**Execute Phase 0 cleanup & `.workflow-tools` migration**~~ — **Completed (`e722e95`)** ([00-inventory-and-migration/README.md](./00-inventory-and-migration/README.md)).
 2. ~~**Execute Phase 1A (`1A.1`–`1A.4`) core kernel & initial `apps/level-editor` integration**~~ — **Completed (`4a30b5f`)** ([04-phase-1a-task-breakdown.md](./01-shared-kernel-and-platform/04-phase-1a-task-breakdown.md)).
 3. ~~**Execute Phase 1A.5**~~ — **Completed** ([06-phase-1a5-schema-introspection-and-keymaps.md](./01-shared-kernel-and-platform/06-phase-1a5-schema-introspection-and-keymaps.md)).
-4. **Execute Phase 2 Remaining Tasks (`2.7b` → `2.8`)** ([03-execution-tasks-and-blueprint-spec.md](./02-level-asset-editor-debugger/03-execution-tasks-and-blueprint-spec.md)):
+4. **Execute Phase 2 Remaining Tasks (`2.7b` → `2.7c` → `2.8`)** ([03-execution-tasks-and-blueprint-spec.md](./02-level-asset-editor-debugger/03-execution-tasks-and-blueprint-spec.md)):
    - Tasks `2.1`–`2.7` are complete (viewport resize, camera rig, workbench UI, unified selection, X-ray transform gizmo, mutable `16³` SVO Rapier physics, `.svo` blueprints).
-   - **Next Up:** Execute the 4-step [Task 2.7b](./02-level-asset-editor-debugger/task-2-7b/README.md) (`VoxelVolumeInstance` + CoW + GPU Instance TLAS + Detach/Bake), followed by Task `2.8` (Graphics Debugger HUD, projected-size LOD controls, and multi-scenario visual regression suite).
+   - **Next Up:** Execute the 4-step [Task 2.7b](./02-level-asset-editor-debugger/task-2-7b/README.md) (`VoxelVolumeInstance` + CoW + GPU Instance TLAS + Detach/Bake), then **Task `2.7c` (Multi-App Kernel Adoption)** upgrading `apps/graph-editor` (Phase 3A-lite) and `apps/strategy-rpg` (Phase 4 M0) onto the shared kernel + TLAS, followed by Task `2.8` (Graphics Debugger HUD, projected-size LOD controls, and multi-scenario regression suite).
+   - Every task updates `.workflow-tools/spec/` and `apps/level-editor/e2e/verify-behavioral.mjs` (or the target app's E2E suite) per `.github/copilot-instructions.md`.
 5. **Deepen Phase 1B + Phase 3 (3A/3B) and Phase 4 (M0/M1) just-in-time** once Phase 2 is signed off.
 
 ---

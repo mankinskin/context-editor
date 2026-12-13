@@ -3,3 +3,13 @@ entities.db
 entities.db-shm
 entities.db-wal
 search_index/
+
+# Excluded local artifacts created by workflow-tools.
+.*.lock
+*.flock
+.*-lock
+*.tmp
+.*.tmp-*
+.tmp-*
+move-locks/
+scan_fingerprints.json

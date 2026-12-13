@@ -99,6 +99,18 @@
         }
 
         var canvasDragActive = false;
+        var canvasDragClearTimer = null;
+
+        function clearCanvasDragNow() {
+          if (canvasDragClearTimer !== null) {
+            clearTimeout(canvasDragClearTimer);
+            canvasDragClearTimer = null;
+          }
+          canvasDragActive = false;
+          if (document.body) {
+            delete document.body.dataset.canvasDragging;
+          }
+        }
 
         function endCanvasDrag(evt) {
           var canvas = document.getElementById("bevy-canvas");
@@ -113,26 +125,21 @@
             } catch (_) {}
           }
           if (canvasDragActive) {
+            if (canvasDragClearTimer !== null) {
+              clearTimeout(canvasDragClearTimer);
+            }
             // Defer clearing until after the trailing contextmenu event fires.
-            setTimeout(function () {
-              canvasDragActive = false;
-              if (document.body) {
-                delete document.body.dataset.canvasDragging;
-              }
-            }, 0);
+            canvasDragClearTimer = setTimeout(clearCanvasDragNow, 0);
           }
         }
 
         window.addEventListener("load", function () {
           focusCanvas();
-          window.addEventListener("pointerup", endCanvasDrag);
-          window.addEventListener("pointercancel", endCanvasDrag);
-          window.addEventListener("blur", function () {
-            canvasDragActive = false;
-            if (document.body) {
-              delete document.body.dataset.canvasDragging;
-            }
-          });
+          window.addEventListener("pointerup", endCanvasDrag, true);
+          window.addEventListener("pointercancel", endCanvasDrag, true);
+          window.addEventListener("mouseup", endCanvasDrag, true);
+          window.addEventListener("lostpointercapture", endCanvasDrag, true);
+          window.addEventListener("blur", clearCanvasDragNow);
         });
         // Suppress browser context menu during viewport drags and everywhere
         // outside actual editable text fields (sliders, color pickers, selects
@@ -168,6 +175,10 @@
             return;
           }
           focusCanvas();
+          if (canvasDragClearTimer !== null) {
+            clearTimeout(canvasDragClearTimer);
+            canvasDragClearTimer = null;
+          }
           canvasDragActive = true;
           if (document.body) {
             document.body.dataset.canvasDragging = "true";

@@ -1,0 +1,8 @@
+id = "53c5ed58-39fa-4f9c-a6b3-ca3e70b5c46c"
+created_at = "2026-12-13T04:27:29.608223670+00:00"
+title = "crates/kernel-input — Layered Keymaps, Scroll Normalization & Focus Flush"
+state = "draft"
+component = "kernel-input"
+parent = "485b8943-101e-4a5d-a5ba-4e42252991c7"
+slug = "context-editor/kernel/input"
+type = "specification"

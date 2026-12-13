@@ -1,6 +1,6 @@
 id = "0e60344a-09bf-4c6f-b3da-c734429f7991"
 created_at = "2026-09-18T19:41:27.707156900+00:00"
-title = "context-editor/sandbox/svo"
+title = "crates/voxel-svo — SVO, Block-DAG, Blueprints & Rapier Physics"
 state = "draft"
 component = "context-editor"
 parent = "485b8943-101e-4a5d-a5ba-4e42252991c7"

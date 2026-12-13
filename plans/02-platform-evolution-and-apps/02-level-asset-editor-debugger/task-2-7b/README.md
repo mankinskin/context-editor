@@ -50,5 +50,6 @@ Task 2.7b introduces the **transform-invariant local-volume half** of our hybrid
 ## End-to-End Sign-Off Criteria (After 2.7b.4)
 
 - **L1:** All targeted unit tests pass (`cargo test -p voxel-svo --features rapier`, `cargo test -p voxel-render --features voxel-svo/rapier`, `cargo test -p editor-tools --features voxel-svo/rapier`, `cargo check --workspace --target wasm32-unknown-unknown`).
+- **L2 (Living Specs & Behavioral E2E):** Update `.workflow-tools/spec/` entries (`voxel-svo`, `voxel-render`, `editor-tools`, `level-editor`) with `VoxelVolumeInstance`/TLAS/Detach-Bake contracts, and add behavioral E2E tests in `apps/level-editor/e2e/verify-behavioral.mjs` covering Detach → Gizmo Transform → CoW Carve → Bake → Undo.
 - **L3 (Agent Browser Test):** Box-select static voxels → **Detach to Entity** → move, rotate, and scale smoothly with the Transform Gizmo → verify real-time ray-traced shadows, metallic reflections, and `DepthBridge` occlusion against static terrain → carve a hole into one of two shared-asset instances and verify CoW isolation → **Bake to World** and verify Undo reverts cleanly.
-- **L4 (Human Checkpoint):** Interactive verification in `apps/level-editor` on Web (and Native) before proceeding to Task 2.8.
+- **L4 (Human Checkpoint):** Interactive verification in `apps/level-editor` on Web (and Native) before proceeding to Task 2.7c (Multi-App Kernel Adoption) and Task 2.8.

@@ -103,8 +103,19 @@ This document turns [01-architecture-and-ux.md](./01-architecture-and-ux.md) and
   4. [**2.7b.4 — Detach/Bake Workflow, Blueprint Instance Spawning & Multi-Part Socket Rigs**](./task-2-7b/04-task-2-7b-4-detach-bake-and-blueprint-spawning.md) (`crates/editor-tools`, `apps/level-editor`)
 - **Verification:** L1 unit tests at every step + L3 browser verification (Detach → Gizmo Transform → Shadows/Reflections/DepthBridge → CoW Carve → Bake → Undo) + L4 human checkpoint.
 
+### Task 2.7c — Multi-App Kernel Adoption Checkpoint (`apps/graph-editor` & `apps/strategy-rpg` M0)
+- **Depends on:** Task 2.7b (`VoxelVolumeInstance` + GPU Instance TLAS)
+- **Why right after 2.7b:** Exercises `ui-shell`, `kernel-input`, `kernel-introspect`, `diagram-render`, `CameraRigPlugin`, and `voxel-render` (`VoxelVolumeInstance` TLAS + Rapier SVO physics) in **all three target apps** before Phase 2 closes—catching any `level-editor`-specific coupling early.
+- **Scope:**
+  - **`apps/graph-editor` (Phase 3A-lite):** Adopt `ui-shell::DockLayout` + `PropertyGrid` + `CommandPalette`, `kernel-input` layered keymaps, `CameraRigPlugin` (Orbit/Ortho), `kernel-introspect`, and `diagram-render` edges/containment bounds.
+  - **`apps/strategy-rpg` (Phase 4 M0):** Replace the legacy `Mesh3d` turn-based board with `voxel-render` SVO terrain + `VoxelVolumeInstance` units/props (from Task 2.7b) + `ui-shell::HudOverlayLayout` + `kernel-input` seamless camera switching (FPS / Top-Down / RTS Free-Cam).
+- **Verification:**
+  - **L1:** `cargo check --workspace --target wasm32-unknown-unknown` + unit tests.
+  - **L2/L3:** Behavioral E2E smoke tests + `.workflow-tools/spec/` entries for `apps/graph-editor` and `apps/strategy-rpg`.
+  - **L4 (Human):** Quick multi-app dogfooding check across `level-editor`, `graph-editor`, and `strategy-rpg`.
+
 ### Task 2.8 — Graphics Debugger HUD & Multi-Scenario Regression Suite
-- **Depends on:** Tasks 2.1–2.7b
+- **Depends on:** Tasks 2.1–2.7c
 - **Scope:**
   - Wire full debug visualization modes (`Lit`, `Normals`, `Depth`, `TraversalSteps`, `LodLevel`), SVO wireframe depth filter, and `FrameMetrics` + `TlasStats` telemetry panel (FPS, frame time, Block-DAG deduplication ratio, TLAS instance count, `InstanceNodePool` utilization, TLAS build µs).
   - Expose **Projected-Size LOD Threshold** (`lod_pixel_threshold`) and **Secondary-Ray LOD Bias** controls in the Graphics Debugger HUD to visually inspect and benchmark frustum LOD capping (laying the groundwork for Phase 1B's adaptive PID frustum budget dial).
