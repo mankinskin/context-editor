@@ -17,11 +17,12 @@ Follow the 4-layer verification pyramid in `plans/02-platform-evolution-and-apps
   - `cargo test -p ui-shell --features native-ui`
   - `cargo check --workspace --target wasm32-unknown-unknown`
 - **L2 (Automated Browser Behavioral E2E & Visual Baselines):**
-  - Behavioral E2E suite (fast mechanical regression check):
+  - Behavioral E2E suite (fast mechanical regression check, serves prebuilt `dist/` with `?e2e=1`):
     `cd apps/level-editor/e2e && npm run test:behavioral`
-    *(Pass `-- --url http://127.0.0.1:8090` to reuse an already-running `trunk serve`, or omit it to spawn an isolated `trunk serve` automatically.)*
+    *(Supports `-- --list`, `-- --only T5` / `-- --only T3,T5`, `-- --grep orbit`, `-- --build` to run `trunk build` first, or `-- --url http://127.0.0.1:8090` to reuse a running server. Prefer `-- --only <ID>` when iterating on a specific test to save CPU.)*
   - Visual pixel-diff baseline:
     `cd apps/level-editor/e2e && npm run verify-visual-baseline`
+    *(Supports `-- --build`, `-- --url <url>`, and `-- --update`.)*
 - **L3 (Live Agent Browser Verification):**
   - For every UI- or render-visible change, verify interactively in Chromium/Playwright: zero console errors, zero WASM panics, zero WebGPU validation errors, and visual screenshot confirmation.
 - **L4 (Human Checkpoint):**

@@ -1,0 +1,205 @@
+// Shared lightweight E2E harness for apps/level-editor.
+//
+// Avoids spawning `trunk serve` (Cargo + wasm-bindgen + file watcher) on every
+// test invocation by serving the prebuilt `dist/` directory from an in-process
+// Node HTTP server on an ephemeral port. Pass `--build` to run `trunk build`
+// first, or `--url <url>` to attach to an already-running server.
+
+import { spawnSync } from 'node:child_process';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
+
+/**
+ * On Linux, transparently re-exec under `xvfb-run -a` so Chromium's WebGPU
+ * adapter initializes reliably in an isolated virtual display without popping
+ * up windows or failing on stale/missing `$DISPLAY`.
+ *
+ * Call this AFTER handling `--help` / `--list` so non-browser commands return
+ * immediately without spawning Xvfb.
+ */
+export function ensureXvfb() {
+  if (
+    process.platform === 'linux' &&
+    !process.env.E2E_UNDER_XVFB &&
+    !process.env.E2E_HEADLESS &&
+    !process.env.E2E_USE_HOST_DISPLAY
+  ) {
+    const probe = spawnSync('which', ['xvfb-run'], { stdio: 'ignore' });
+    if (probe.status === 0) {
+      const res = spawnSync(
+        'xvfb-run',
+        ['-a', process.execPath, ...process.argv.slice(1)],
+        {
+          stdio: 'inherit',
+          env: { ...process.env, E2E_UNDER_XVFB: '1' },
+        },
+      );
+      process.exit(res.status ?? 1);
+    }
+  }
+}
+
+/**
+ * Append or override query parameters on a URL string.
+ */
+export function withQueryParams(rawUrl, params) {
+  const u = new URL(rawUrl);
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null) {
+      u.searchParams.set(k, String(v));
+    }
+  }
+  return u.toString();
+}
+
+/**
+ * Run `trunk build` in `appDir` if requested or if `dist/index.html` is absent.
+ */
+export function ensureBuiltDist(appDir, forceBuild = false) {
+  const distDir = path.join(appDir, 'dist');
+  const indexPath = path.join(distDir, 'index.html');
+  if (!forceBuild && existsSync(indexPath)) {
+    return distDir;
+  }
+
+  console.log(
+    forceBuild
+      ? `Building WASM bundle via "trunk build" in ${appDir} ...`
+      : `Prebuilt dist/ not found; running "trunk build" in ${appDir} ...`,
+  );
+  const res = spawnSync('trunk', ['build'], {
+    cwd: appDir,
+    stdio: 'inherit',
+  });
+  if (res.error) {
+    throw new Error(
+      `failed to run "trunk build" (is trunk installed and on PATH?): ${res.error.message}`,
+    );
+  }
+  if (res.status !== 0) {
+    throw new Error(`"trunk build" exited with status ${res.status}`);
+  }
+  if (!existsSync(indexPath)) {
+    throw new Error(`"trunk build" completed but ${indexPath} was not created`);
+  }
+  return distDir;
+}
+
+/**
+ * Start a lightweight static HTTP server for `dist/` (streaming files so large
+ * `.wasm` bundles don't spike RAM), or return the user-supplied `--url` as-is.
+ */
+export async function startServer({ appDir, url = null, build = false }) {
+  if (url) {
+    return { url, close: async () => {} };
+  }
+
+  const distDir = ensureBuiltDist(appDir, build);
+  const resolvedRoot = path.resolve(distDir);
+
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    let relPath = decodeURIComponent(reqUrl.pathname);
+    if (relPath === '/') relPath = '/index.html';
+
+    const filePath = path.resolve(resolvedRoot, '.' + relPath);
+    if (!filePath.startsWith(resolvedRoot + path.sep) && filePath !== resolvedRoot) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
+
+    let stat;
+    try {
+      stat = statSync(filePath);
+    } catch {
+      if (relPath === '/favicon.ico') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+
+    if (!stat.isFile()) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Cache-Control': 'no-cache',
+    });
+    createReadStream(filePath).pipe(res);
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+
+  const addr = server.address();
+  const servedUrl = `http://127.0.0.1:${addr.port}`;
+  return {
+    url: servedUrl,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve());
+      }),
+  };
+}
+
+/**
+ * Launch Playwright Chromium configured for WebGPU with reduced process fan-out.
+ */
+export async function launchBrowser() {
+  const { chromium } = await import('@playwright/test');
+  const useHeadless =
+    process.env.E2E_HEADLESS === '1' ||
+    (process.platform === 'linux' && !process.env.DISPLAY);
+  return chromium.launch({
+    headless: useHeadless,
+    channel: 'chromium',
+    args: [
+      '--enable-unsafe-webgpu',
+      '--ignore-gpu-blocklist',
+      '--renderer-process-limit=1',
+    ],
+  });
+}
+
+/**
+ * Wait for `count` browser animation frames.
+ */
+export async function waitFrames(page, count = 2) {
+  await page.evaluate(
+    (n) =>
+      new Promise((resolve) => {
+        let i = 0;
+        const step = () => {
+          if (++i >= n) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    count,
+  );
+}

@@ -36,4 +36,4 @@ editor-tools = { path = "../../crates/editor-tools", features = ["native-ui"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 dioxus = { version = "0.7", features = ["web"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }
-web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "Location"] }

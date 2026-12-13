@@ -26,12 +26,16 @@
 // never becomes ready, or a browser/canvas that never appears is reported as
 // a concrete non-zero-exit blocker, not treated as a pass.
 
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  ensureXvfb,
+  launchBrowser,
+  startServer,
+  waitFrames,
+} from './lib/harness.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SANDBOX_APP_DIR = path.resolve(__dirname, '..');
@@ -42,116 +46,71 @@ const BASELINE_JSON = path.join(BASELINE_DIR, `${BASELINE_NAME}.json`);
 const ACTUAL_PNG = path.join(BASELINE_DIR, `${BASELINE_NAME}.actual.png`);
 const DIFF_PNG = path.join(BASELINE_DIR, `${BASELINE_NAME}.diff.png`);
 
-const TRUNK_PORT = 8090; // must match apps/level-editor/Trunk.toml [serve].port
-const BASE_URL = `http://127.0.0.1:${TRUNK_PORT}`;
 const VIEWPORT = { width: 960, height: 640 };
-const SERVER_READY_TIMEOUT_MS = 60_000;
-const SETTLE_FRAME_COUNT = 30; // frames to await after canvas appears
+const SETTLE_FRAME_COUNT = 15; // frames to await after SVO nodes appear
 const CHANNEL_TOLERANCE = 6; // per-channel delta allowed for driver/AA variance
 const MAX_MISMATCH_RATIO = 0.01; // up to 1.0% differing pixels allowed
-const UPDATE_BASELINE = process.argv.includes('--update');
+
+function parseArgs(argv) {
+  let url = null;
+  let build = false;
+  let update = false;
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--update') {
+      update = true;
+    } else if (arg === '--build') {
+      build = true;
+    } else if (arg === '--url' && argv[i + 1]) {
+      url = argv[++i];
+    } else if (arg.startsWith('--url=')) {
+      url = arg.slice('--url='.length);
+    }
+  }
+  return { url, build, update };
+}
 
 function fail(message) {
   console.error(`BLOCKER: ${message}`);
   process.exitCode = 1;
 }
 
-function waitForServer(url, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  return new Promise((resolve, reject) => {
-    const attempt = () => {
-      const req = http.get(url, (res) => {
-        res.resume();
-        resolve();
-      });
-      req.on('error', () => {
-        if (Date.now() > deadline) {
-          reject(
-            new Error(
-              `trunk serve did not respond at ${url} within ${timeoutMs}ms`,
-            ),
-          );
-          return;
-        }
-        setTimeout(attempt, 500);
-      });
-    };
-    attempt();
-  });
-}
-
 async function main() {
+  const { url, build, update: UPDATE_BASELINE } = parseArgs(process.argv);
+  ensureXvfb();
   mkdirSync(BASELINE_DIR, { recursive: true });
 
-  let trunkProc;
+  let server;
   try {
-    trunkProc = spawn('trunk', ['serve', '--port', String(TRUNK_PORT)], {
-      cwd: SANDBOX_APP_DIR,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    server = await startServer({ appDir: SANDBOX_APP_DIR, url, build });
   } catch (err) {
-    fail(
-      `failed to spawn "trunk serve" (is trunk installed and on PATH?): ${err.message}`,
-    );
+    fail(err.message);
     return;
   }
 
-  let trunkStderr = '';
-  trunkProc.stderr?.on('data', (chunk) => {
-    trunkStderr += chunk.toString();
-  });
-
-  const trunkExitedEarly = new Promise((resolve) => {
-    trunkProc.once('exit', (code, signal) => resolve({ code, signal }));
-  });
-
+  let browser;
   try {
-    const readyOrExit = await Promise.race([
-      waitForServer(BASE_URL, SERVER_READY_TIMEOUT_MS).then(() => 'ready'),
-      trunkExitedEarly.then((r) => ({ exitedEarly: r })),
-    ]);
-
-    if (readyOrExit && readyOrExit.exitedEarly) {
-      const { code, signal } = readyOrExit.exitedEarly;
-      fail(
-        `trunk serve exited before the server became ready (code=${code}, signal=${signal}). stderr:\n${trunkStderr}`,
-      );
-      return;
-    }
-
-    let chromium;
     try {
-      ({ chromium } = await import('@playwright/test'));
+      browser = await launchBrowser();
     } catch (err) {
       fail(
-        `@playwright/test is not installed in ${path.join(
-          __dirname,
-        )} — run "npm install" in this directory first: ${err.message}`,
-      );
-      return;
-    }
-
-    let browser;
-    try {
-      browser = await chromium.launch({ headless: true });
-    } catch (err) {
-      fail(
-        `failed to launch headless Chromium (browser binaries may be missing — run "npx playwright install chromium"): ${err.message}`,
+        `failed to launch Chromium (run "npm ci && npx playwright install chromium" in ${__dirname}): ${err.message}`,
       );
       return;
     }
 
     try {
       const page = await browser.newPage({ viewport: VIEWPORT });
-      await page.goto(BASE_URL, { waitUntil: 'load', timeout: 30_000 });
+      await page.goto(server.url, { waitUntil: 'load', timeout: 30_000 });
 
       let canvas;
       try {
-        canvas = page.locator('canvas').first();
-        await canvas.waitFor({ state: 'attached', timeout: 30_000 });
+        canvas = page.locator('#bevy-canvas, canvas').first();
+        await canvas.waitFor({ state: 'visible', timeout: 30_000 });
+        await page.getByText(/SVO Nodes:\s*[1-9]\d*/).waitFor({ timeout: 45_000 });
       } catch (err) {
         fail(
-          `sandbox-app canvas never appeared within 30s at ${BASE_URL}: ${err.message}`,
+          `level-editor canvas never became ready at ${server.url}: ${err.message}`,
         );
         return;
       }
@@ -159,20 +118,7 @@ async function main() {
       // Wait for SETTLE_FRAME_COUNT animation frames so at least one full
       // svo_paged_upload_system → double_buffer_swap_system cycle has run
       // before capture (see module doc above).
-      await page.evaluate((frames) => {
-        return new Promise((resolve) => {
-          let remaining = frames;
-          function step() {
-            remaining -= 1;
-            if (remaining <= 0) {
-              resolve();
-            } else {
-              requestAnimationFrame(step);
-            }
-          }
-          requestAnimationFrame(step);
-        });
-      }, SETTLE_FRAME_COUNT);
+      await waitFrames(page, SETTLE_FRAME_COUNT);
 
       const capture = await canvas.screenshot();
       const hash = createHash('sha256').update(capture).digest('hex');
@@ -303,10 +249,10 @@ async function main() {
         );
       }
     } finally {
-      await browser.close();
+      await browser.close().catch(() => {});
     }
   } finally {
-    trunkProc.kill();
+    await server.close().catch(() => {});
   }
 }
 

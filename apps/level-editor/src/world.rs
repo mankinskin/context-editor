@@ -2123,6 +2123,8 @@ pub fn run() {
             EditorToolsPlugin,
             super::bootstrap::BootstrapPlugin,
         ));
+        #[cfg(target_arch = "wasm32")]
+        apply_url_render_overrides(app);
         // Start Level Editor in EDIT mode so the workbench DockLayout is immediately active.
         app.insert_resource(EditorState {
             enabled: true,
@@ -2315,3 +2317,69 @@ fn seed_starter_blueprints() -> editor_tools::BlueprintLibrary {
 
     lib
 }
+
+/// Apply lightweight startup overrides parsed from a URL query string (e.g.
+/// `?e2e=1`, `?render_scale=0.25&shadows=0&reflections=0`) so automated
+/// behavioral tests avoid full-resolution software-WebGPU ray-marching from
+/// frame 1.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn apply_query_render_overrides(
+    query: &str,
+    settings: &mut VoxelRenderSettings,
+) {
+    let trimmed = query.strip_prefix('?').unwrap_or(query);
+    for pair in trimmed.split('&') {
+        let Some((key, val)) = pair.split_once('=') else {
+            continue;
+        };
+        match key {
+            "e2e" if val == "1" || val.eq_ignore_ascii_case("true") => {
+                settings.render_scale = 0.25;
+                settings.shadow_rays = false;
+                settings.reflection_rays = false;
+                settings.neighbor_blend = false;
+            },
+            "render_scale" => {
+                if let Ok(scale) = val.parse::<f32>() {
+                    if scale.is_finite() {
+                        settings.render_scale = scale.clamp(0.25, 1.0);
+                    }
+                }
+            },
+            "shadows" => {
+                if val == "0" || val.eq_ignore_ascii_case("false") {
+                    settings.shadow_rays = false;
+                } else if val == "1" || val.eq_ignore_ascii_case("true") {
+                    settings.shadow_rays = true;
+                }
+            },
+            "reflections" => {
+                if val == "0" || val.eq_ignore_ascii_case("false") {
+                    settings.reflection_rays = false;
+                } else if val == "1" || val.eq_ignore_ascii_case("true") {
+                    settings.reflection_rays = true;
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn apply_url_render_overrides(app: &mut App) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(search) = window.location().search() else {
+        return;
+    };
+    if search.is_empty() {
+        return;
+    }
+    if let Some(mut settings) =
+        app.world_mut().get_resource_mut::<VoxelRenderSettings>()
+    {
+        apply_query_render_overrides(&search, &mut settings);
+    }
+}
+
