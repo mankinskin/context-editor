@@ -18,10 +18,10 @@ Follow the 4-layer verification pyramid in `plans/02-platform-evolution-and-apps
   - `cargo check --workspace --target wasm32-unknown-unknown`
 - **L2 (Automated Browser Behavioral E2E & Visual Baselines):**
   - Behavioral E2E suite (fast mechanical regression check):
-    `node apps/level-editor/e2e/verify-behavioral.mjs --url http://127.0.0.1:8090`
-    *(Omit `--url` to spawn an isolated `trunk serve` automatically. Requires `apps/level-editor/e2e/node_modules` with `@playwright/test`; on WSL, prefer Linux `node` directly since `npm` on PATH may resolve to Windows `npm.cmd`. When `node_modules` is not installed locally, agents with integrated browser tools can run the same T1–T7 checks via `runPlaywrightCode`.)*
+    `cd apps/level-editor/e2e && npm run test:behavioral`
+    *(Pass `-- --url http://127.0.0.1:8090` to reuse an already-running `trunk serve`, or omit it to spawn an isolated `trunk serve` automatically.)*
   - Visual pixel-diff baseline:
-    `node apps/level-editor/e2e/verify-visual-baseline.mjs`
+    `cd apps/level-editor/e2e && npm run verify-visual-baseline`
 - **L3 (Live Agent Browser Verification):**
   - For every UI- or render-visible change, verify interactively in Chromium/Playwright: zero console errors, zero WASM panics, zero WebGPU validation errors, and visual screenshot confirmation.
 - **L4 (Human Checkpoint):**
