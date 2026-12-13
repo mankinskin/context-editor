@@ -1,0 +1,545 @@
+use bevy::prelude::IVec3;
+use dioxus::prelude::*;
+use editor_tools::{
+    camera_rig::CameraModeKind,
+    core::EditorTool,
+    world_preset_names,
+    EditorToolAction,
+    GizmoMode,
+    LevelEditorAction,
+    MirrorAxis,
+};
+use kernel_input::{
+    AppAction,
+    GlobalAction,
+};
+use kernel_introspect::{
+    InspectorEdit,
+    InspectorValue,
+};
+use ui_shell::{
+    ActionButton,
+    CommandPalette,
+    DockLayout,
+    HudOverlayLayout,
+    LogConsole,
+    PropertyGrid,
+    ReadOnlyBadge,
+    TreeSection,
+};
+
+use super::commands::{
+    dispatch_palette_action,
+    palette_actions,
+};
+use super::state::{
+    active_static_profile,
+    editor_bridge,
+    LevelEditorCommand,
+};
+
+pub(super) fn sandbox_root_ui() -> Element {
+    let bridge = editor_bridge();
+    let mut snap = use_signal(|| bridge.state.snapshot());
+    let mut tel = use_signal(|| bridge.telemetry.snapshot());
+
+    use_future(move || async move {
+        let mut last_ver = bridge.state.version();
+        let mut last_tel_ver = bridge.telemetry.version();
+        loop {
+            futures_timer::Delay::new(std::time::Duration::from_millis(60))
+                .await;
+            let ver = bridge.state.version();
+            if ver != last_ver {
+                last_ver = ver;
+                snap.set(bridge.state.snapshot());
+            }
+            let tel_ver = bridge.telemetry.version();
+            if tel_ver != last_tel_ver {
+                last_tel_ver = tel_ver;
+                tel.set(bridge.telemetry.snapshot());
+            }
+        }
+    });
+
+    let s = snap();
+    let t = tel();
+    let send = |cmd: LevelEditorCommand| {
+        bridge.commands.send(cmd);
+    };
+
+    let profile = active_static_profile(
+        s.editor_enabled,
+        s.camera_mode,
+        s.palette_open,
+    );
+    let toggle_action = LevelEditorAction::Global(GlobalAction::ToggleMode);
+    let undo_action = LevelEditorAction::Global(GlobalAction::Undo);
+    let redo_action = LevelEditorAction::Global(GlobalAction::Redo);
+    let palette_action =
+        LevelEditorAction::Global(GlobalAction::OpenCommandPalette);
+    let select_action = LevelEditorAction::Editor(EditorToolAction::ToolSelect);
+    let box_select_action =
+        LevelEditorAction::Editor(EditorToolAction::ToolBoxSelect);
+    let paint_action = LevelEditorAction::Editor(EditorToolAction::ToolPaint);
+    let carve_action = LevelEditorAction::Editor(EditorToolAction::ToolCarve);
+    let gizmo_t_action =
+        LevelEditorAction::Editor(EditorToolAction::GizmoTranslate);
+    let gizmo_r_action =
+        LevelEditorAction::Editor(EditorToolAction::GizmoRotate);
+    let gizmo_s_action =
+        LevelEditorAction::Editor(EditorToolAction::GizmoScale);
+    let copy_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionCopy);
+    let cut_action = LevelEditorAction::Editor(EditorToolAction::SelectionCut);
+    let paste_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionPaste);
+    let fill_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionFill);
+    let rotate_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionRotateY);
+    let mirror_x_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionMirrorX);
+    let clear_sel_action =
+        LevelEditorAction::Editor(EditorToolAction::SelectionClear);
+
+    let preset_names = world_preset_names();
+
+    if !s.editor_enabled {
+        // PLAY MODE — First-class in-game UI scene (`HudOverlayLayout`)
+        return rsx! {
+            HudOverlayLayout {
+                top_left: Some(rsx! {
+                    div { class: "flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-950/75 border border-white/15 backdrop-blur-md text-xs font-mono",
+                        for field in t.play_hud_fields.clone() {
+                            if let InspectorValue::ReadOnly(val) = field.value {
+                                span { class: "text-emerald-300", "{field.label}: {val}" }
+                            }
+                        }
+                        if t.play_hud_fields.is_empty() {
+                            span { class: "text-emerald-300", "{t.fps:.0} FPS" }
+                        }
+                    }
+                }),
+                top_right: Some(rsx! {
+                    ActionButton {
+                        id: Some("btn-toggle-mode".to_string()),
+                        label: "Edit Mode",
+                        description: toggle_action.meta().description,
+                        shortcut: profile.shortcut_label(toggle_action),
+                        onclick: move |_| send(LevelEditorCommand::ToggleEditMode),
+                    }
+                }),
+                center: Some(rsx! {
+                    div { class: "w-4 h-4 flex items-center justify-center text-white/75 font-mono text-sm pointer-events-none",
+                        "+"
+                    }
+                }),
+                bottom_center: Some(rsx! {
+                    div { class: "px-3 py-1 rounded-full bg-slate-950/75 border border-white/15 backdrop-blur-md text-[11px] font-mono text-slate-300",
+                        "[LMB] Lock Look · [WASD] Move · [Space] Jump · [Esc] Unlock · [Tab] Edit Mode"
+                    }
+                }),
+                modal: if s.palette_open {
+                    Some(rsx! {
+                        CommandPalette {
+                            open: true,
+                            actions: palette_actions(profile),
+                            on_select: move |id: String| {
+                                dispatch_palette_action(&id, &bridge.commands);
+                                send(LevelEditorCommand::SetPaletteOpen(false));
+                            },
+                            on_close: move |_| send(LevelEditorCommand::SetPaletteOpen(false)),
+                        }
+                    })
+                } else {
+                    None
+                },
+                show_hint_bar: false,
+            }
+        };
+    }
+
+    // EDIT MODE — Compile-time-deduplicated Workbench (`DockLayout`)
+    rsx! {
+        DockLayout {
+            left_title: "Scene & World".to_string(),
+            right_title: "Inspector".to_string(),
+            bottom_title: "Console".to_string(),
+            default_left_open: true,
+            default_right_open: true,
+            default_bottom_open: false,
+            toolbar: Some(rsx! {
+                div { class: "flex items-center gap-1.5 text-xs",
+                    span { class: "font-bold font-mono text-slate-100 mr-1", "Level Editor" }
+                    ActionButton {
+                        id: Some("btn-toggle-mode".to_string()),
+                        label: "EDIT",
+                        description: toggle_action.meta().description,
+                        shortcut: profile.shortcut_label(toggle_action),
+                        active: true,
+                        onclick: move |_| send(LevelEditorCommand::ToggleEditMode),
+                    }
+                    span { class: "text-white/20 px-0.5", "|" }
+                    ActionButton {
+                        id: Some("btn-tool-select".to_string()),
+                        label: "Select",
+                        description: select_action.meta().description,
+                        shortcut: profile.shortcut_label(select_action),
+                        active: s.active_tool == EditorTool::Select,
+                        onclick: move |_| send(LevelEditorCommand::SetTool(EditorTool::Select)),
+                    }
+                    ActionButton {
+                        id: Some("btn-tool-box-select".to_string()),
+                        label: "Box",
+                        description: box_select_action.meta().description,
+                        shortcut: profile.shortcut_label(box_select_action),
+                        active: s.active_tool == EditorTool::BoxSelect,
+                        onclick: move |_| send(LevelEditorCommand::SetTool(EditorTool::BoxSelect)),
+                    }
+                    ActionButton {
+                        id: Some("btn-tool-paint".to_string()),
+                        label: "Paint",
+                        description: paint_action.meta().description,
+                        shortcut: profile.shortcut_label(paint_action),
+                        active: s.active_tool == EditorTool::Paint,
+                        onclick: move |_| send(LevelEditorCommand::SetTool(EditorTool::Paint)),
+                    }
+                    ActionButton {
+                        id: Some("btn-tool-carve".to_string()),
+                        label: "Carve",
+                        description: carve_action.meta().description,
+                        shortcut: profile.shortcut_label(carve_action),
+                        active: s.active_tool == EditorTool::Carve,
+                        onclick: move |_| send(LevelEditorCommand::SetTool(EditorTool::Carve)),
+                    }
+                    span { class: "text-white/20 px-0.5", "|" }
+                    ActionButton {
+                        label: "FreeFly",
+                        description: "Unconstrained 6-DoF fly camera (WASD + Q/E + RMB)",
+                        active: s.camera_mode == CameraModeKind::FreeFly,
+                        onclick: move |_| send(LevelEditorCommand::SetCameraMode(CameraModeKind::FreeFly)),
+                    }
+                    ActionButton {
+                        label: "Orbit",
+                        description: "Spherical orbit camera around focus target (RMB Orbit · MMB Pan · Scroll Zoom)",
+                        active: s.camera_mode == CameraModeKind::OrbitFocus,
+                        onclick: move |_| send(LevelEditorCommand::SetCameraMode(CameraModeKind::OrbitFocus)),
+                    }
+                    ActionButton {
+                        label: "Ortho",
+                        description: "Orthographic projection aligned to ortho_axis",
+                        active: s.camera_mode == CameraModeKind::Orthographic,
+                        onclick: move |_| send(LevelEditorCommand::SetCameraMode(CameraModeKind::Orthographic)),
+                    }
+                    ActionButton {
+                        label: format!("Undo ({})", s.undo_len),
+                        description: undo_action.meta().description,
+                        shortcut: profile.shortcut_label(undo_action),
+                        disabled: s.undo_len == 0,
+                        onclick: move |_| send(LevelEditorCommand::Undo),
+                    }
+                    ActionButton {
+                        label: format!("Redo ({})", s.redo_len),
+                        description: redo_action.meta().description,
+                        shortcut: profile.shortcut_label(redo_action),
+                        disabled: s.redo_len == 0,
+                        onclick: move |_| send(LevelEditorCommand::Redo),
+                    }
+                }
+                div { class: "flex items-center gap-1.5 text-xs",
+                    ActionButton {
+                        id: Some("btn-gizmo-translate".to_string()),
+                        label: "Move",
+                        description: gizmo_t_action.meta().description,
+                        shortcut: profile.shortcut_label(gizmo_t_action),
+                        active: s.gizmo_mode == GizmoMode::Translate,
+                        onclick: move |_| send(LevelEditorCommand::SetGizmoMode(GizmoMode::Translate)),
+                    }
+                    ActionButton {
+                        id: Some("btn-gizmo-rotate".to_string()),
+                        label: "Rot",
+                        description: gizmo_r_action.meta().description,
+                        shortcut: profile.shortcut_label(gizmo_r_action),
+                        active: s.gizmo_mode == GizmoMode::Rotate,
+                        onclick: move |_| send(LevelEditorCommand::SetGizmoMode(GizmoMode::Rotate)),
+                    }
+                    ActionButton {
+                        id: Some("btn-gizmo-scale".to_string()),
+                        label: "Scale",
+                        description: gizmo_s_action.meta().description,
+                        shortcut: profile.shortcut_label(gizmo_s_action),
+                        active: s.gizmo_mode == GizmoMode::Scale,
+                        onclick: move |_| send(LevelEditorCommand::SetGizmoMode(GizmoMode::Scale)),
+                    }
+                    span { class: "text-white/20 px-0.5", "|" }
+                    ActionButton {
+                        label: "Save .svo",
+                        description: "Serialize live SVO voxel world to binary .svo snapshot",
+                        onclick: move |_| send(LevelEditorCommand::SaveSvo),
+                    }
+                    ActionButton {
+                        label: "Load .svo",
+                        description: "Restore the last saved .svo voxel snapshot",
+                        onclick: move |_| send(LevelEditorCommand::LoadSvo),
+                    }
+                    ActionButton {
+                        id: Some("btn-open-palette".to_string()),
+                        label: palette_action.meta().label,
+                        description: palette_action.meta().description,
+                        shortcut: profile.shortcut_label(palette_action),
+                        onclick: move |_| send(LevelEditorCommand::SetPaletteOpen(true)),
+                    }
+                }
+            }),
+            left: Some(rsx! {
+                div { class: "space-y-3 text-xs",
+                    // Explicit duplicate_fields telemetry mirror
+                    div { class: "flex flex-wrap items-center gap-1.5 pb-2 border-b border-white/10",
+                        for badge in t.left_badges.clone() {
+                            if let InspectorValue::ReadOnly(val) = badge.value {
+                                ReadOnlyBadge { text: format!("{}: {val}", badge.label) }
+                            }
+                        }
+                        if t.left_badges.is_empty() {
+                            ReadOnlyBadge { text: format!("FPS: {:.1}", t.fps) }
+                            ReadOnlyBadge { text: format!("SVO Nodes: {}", t.svo_nodes) }
+                        }
+                    }
+
+                    // Scene Tree wired to SelectedEntities
+                    TreeSection {
+                        label: "Scene Entities".to_string(),
+                        default_open: true,
+                        for ent in s.scene_entities.clone() {
+                            {
+                                let is_sel = s.selected_entity_bits.contains(&ent.bits);
+                                let bits = ent.bits;
+                                rsx! {
+                                    button {
+                                        key: "{ent.bits}",
+                                        class: if is_sel {
+                                            "w-full text-left px-2 py-1 rounded bg-sky-500/30 border border-sky-400/50 text-sky-100 text-xs"
+                                        } else {
+                                            "w-full text-left px-2 py-1 rounded hover:bg-white/10 text-slate-300 text-xs"
+                                        },
+                                        onclick: move |_| {
+                                            if is_sel {
+                                                send(LevelEditorCommand::SelectEntity(None));
+                                            } else {
+                                                send(LevelEditorCommand::SelectEntity(Some(bits)));
+                                            }
+                                        },
+                                        "{ent.name}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Voxel Region Selection & Group Operations
+                    TreeSection {
+                        label: "Voxel Selection".to_string(),
+                        default_open: true,
+                        div { class: "space-y-2 pt-1",
+                            if let Some((min, max)) = s.voxel_region {
+                                {
+                                    let dims = (max - min) + IVec3::ONE;
+                                    rsx! {
+                                        p { class: "text-[11px] font-mono text-cyan-300",
+                                            "Region: {dims.x}×{dims.y}×{dims.z} ({min.x},{min.y},{min.z})"
+                                        }
+                                        if let Some(d) = s.voxel_move_delta {
+                                            p { class: "text-[11px] font-mono text-amber-300",
+                                                "Moving: ({d.x:+}, {d.y:+}, {d.z:+})"
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                p { class: "text-[11px] font-mono text-slate-400",
+                                    "No voxel region (use Select or Box tool)"
+                                }
+                            }
+                            div { class: "flex flex-wrap gap-1",
+                                ActionButton {
+                                    id: Some("btn-sel-copy".to_string()),
+                                    label: "Copy",
+                                    description: copy_action.meta().description,
+                                    shortcut: profile.shortcut_label(copy_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionCopy),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-cut".to_string()),
+                                    label: "Cut",
+                                    description: cut_action.meta().description,
+                                    shortcut: profile.shortcut_label(cut_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionCut),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-paste".to_string()),
+                                    label: format!("Paste ({})", s.clipboard_voxels),
+                                    description: paste_action.meta().description,
+                                    shortcut: profile.shortcut_label(paste_action),
+                                    disabled: s.clipboard_voxels == 0,
+                                    onclick: move |_| send(LevelEditorCommand::SelectionPaste),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-fill".to_string()),
+                                    label: "Fill",
+                                    description: fill_action.meta().description,
+                                    shortcut: profile.shortcut_label(fill_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionFill),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-rotate".to_string()),
+                                    label: "Rot 90°",
+                                    description: rotate_action.meta().description,
+                                    shortcut: profile.shortcut_label(rotate_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionRotateY),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-mirror-x".to_string()),
+                                    label: "Mirror X",
+                                    description: mirror_x_action.meta().description,
+                                    shortcut: profile.shortcut_label(mirror_x_action),
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionMirror(MirrorAxis::X)),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sel-clear".to_string()),
+                                    label: "Clear",
+                                    description: clear_sel_action.meta().description,
+                                    shortcut: profile.shortcut_label(clear_sel_action),
+                                    disabled: s.voxel_region.is_none() && s.selected_entity_bits.is_empty(),
+                                    onclick: move |_| send(LevelEditorCommand::SelectionClear),
+                                }
+                            }
+                        }
+                    }
+
+                    // Asset Browser (.svo Blueprints)
+                    TreeSection {
+                        label: "Asset Browser".to_string(),
+                        default_open: true,
+                        div { class: "space-y-2 pt-1",
+                            div { class: "flex flex-wrap gap-1",
+                                ActionButton {
+                                    id: Some("btn-bp-extract".to_string()),
+                                    label: "Extract Selection",
+                                    description: "Extract the active voxel region as a reusable .svo AssetBlueprint",
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::ExtractBlueprint),
+                                }
+                            }
+                            if s.blueprints.is_empty() {
+                                p { class: "text-[11px] font-mono text-slate-400",
+                                    "No blueprints saved yet"
+                                }
+                            } else {
+                                div { class: "space-y-1",
+                                    for bp in s.blueprints.iter() {
+                                        {
+                                            let bp_id = bp.id.clone();
+                                            let bp_id_sel = bp.id.clone();
+                                            let bp_id_del = bp.id.clone();
+                                            let is_sel = s.selected_blueprint_id.as_deref() == Some(bp.id.as_str());
+                                            let row_cls = if is_sel {
+                                                "flex items-center justify-between gap-1 px-1.5 py-1 rounded bg-sky-500/20 border border-sky-400/40"
+                                            } else {
+                                                "flex items-center justify-between gap-1 px-1.5 py-1 rounded bg-white/5 border border-white/10"
+                                            };
+                                            let dims = bp.dimensions;
+                                            let nodes = bp.dag_nodes;
+                                            let name = bp.name.clone();
+                                            rsx! {
+                                                div {
+                                                    key: "{bp.id}",
+                                                    class: "{row_cls}",
+                                                    button {
+                                                        class: "text-left flex-1 min-w-0",
+                                                        onclick: move |_| send(LevelEditorCommand::SelectBlueprint(bp_id_sel.clone())),
+                                                        div { class: "text-[11px] font-medium text-slate-100 truncate", "{name}" }
+                                                        div { class: "text-[10px] font-mono text-slate-400",
+                                                            "{dims[0]}×{dims[1]}×{dims[2]} · {nodes} DAG"
+                                                        }
+                                                    }
+                                                    button {
+                                                        id: "btn-bp-stamp-{bp.id}",
+                                                        class: "px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 border border-emerald-400/30",
+                                                        onclick: move |_| send(LevelEditorCommand::StampBlueprint(bp_id.clone())),
+                                                        "Stamp"
+                                                    }
+                                                    button {
+                                                        class: "px-1 py-0.5 rounded text-[10px] text-slate-400 hover:text-rose-300",
+                                                        title: "Remove blueprint",
+                                                        onclick: move |_| send(LevelEditorCommand::DeleteBlueprint(bp_id_del.clone())),
+                                                        "×"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // World Presets
+                    TreeSection {
+                        label: "World Presets".to_string(),
+                        default_open: true,
+                        div { class: "flex flex-wrap gap-1.5 pt-1",
+                            for (idx, preset_name) in preset_names.iter().enumerate() {
+                                ActionButton {
+                                    key: "{preset_name}",
+                                    label: preset_name.clone(),
+                                    description: format!("Replace voxel world with the {preset_name} preset"),
+                                    onclick: move |_| send(LevelEditorCommand::ApplyPreset(idx)),
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            right: Some(rsx! {
+                div { class: "space-y-3",
+                    PropertyGrid {
+                        sections: s.inspector_sections.clone(),
+                        on_change: move |edit: InspectorEdit| {
+                            send(LevelEditorCommand::ApplyInspectorEdit(edit));
+                        },
+                    }
+                    p { class: "text-[11px] font-mono text-slate-400 border-t border-white/10 pt-2",
+                        "{s.status}"
+                    }
+                }
+            }),
+            bottom: Some(rsx! {
+                LogConsole {
+                    entries: s.logs.clone(),
+                    on_clear: move |_| send(LevelEditorCommand::ClearLogs),
+                }
+            }),
+            center_overlay: Some(rsx! {
+                div {
+                    id: "bevy-loading-spinner",
+                    class: "w-4 h-4 rounded-full border-2 border-white/50 transition-all duration-300"
+                }
+            }),
+        }
+        CommandPalette {
+            open: s.palette_open,
+            actions: palette_actions(profile),
+            on_select: move |id: String| {
+                dispatch_palette_action(&id, &bridge.commands);
+                send(LevelEditorCommand::SetPaletteOpen(false));
+            },
+            on_close: move |_| send(LevelEditorCommand::SetPaletteOpen(false)),
+        }
+    }
+}

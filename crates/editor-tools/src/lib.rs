@@ -23,10 +23,13 @@ pub use blueprint::{
 };
 pub use camera_rig::{
     CameraBookmark,
+    CameraFocusHint,
     CameraModeKind,
+    CameraPose,
     CameraRigPlugin,
     CameraRigSettings,
     OrthoAxis,
+    VoxelCameraFocusPlugin,
 };
 pub use input_actions::{
     EditorToolAction,
@@ -181,6 +184,7 @@ impl Plugin for EditorToolsPlugin {
             kernel_input::KernelInputCorePlugin,
             WireframeOverlayRenderPlugin,
             camera_rig::CameraRigPlugin,
+            camera_rig::VoxelCameraFocusPlugin,
             core::EditorPlugin,
             selection::SelectionPlugin,
             gizmo::TransformGizmoPlugin,

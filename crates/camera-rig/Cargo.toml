@@ -1,0 +1,14 @@
+[package]
+name = "camera-rig"
+version = "0.1.0"
+edition = "2021"
+description = "Shared multi-mode 3D camera rig (FreeFly, FpsCharacter, OrbitFocus, Orthographic) with zero voxel/physics dependencies"
+
+[dependencies]
+kernel-input = { path = "../kernel-input" }
+kernel-introspect = { path = "../kernel-introspect" }
+bevy = { version = "0.18", default-features = false, features = [
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_window",
+] }

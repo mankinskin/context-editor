@@ -34,8 +34,12 @@ To avoid over-engineering before [Phase 2](../02-level-asset-editor-debugger/REA
    - Socket-driven skeletal animation with overlapping rounded SDF joint caps and swaying-tree analytical ray bending.
    - `16³` macro-cell connectivity splitting into dynamic debris, per-frame edit budgets with coarse blast-sphere octant collapse, and a `200–500` active rigid-body debris cap (tiny splinters → GPU particles).
    - Coarse 1/4-res beam pre-pass for M6 deep-world primary ray acceleration.
-7. **Headless `wgpu` Compute Readback Tests** (automated GPU pixel/depth assertions without a browser).
-8. **N-Dimensional / SVDAG Bridge (`SvdagBuilder` / `ContainmentVolume`)** (long-term convergence once `context-stack`'s dD Hasse/SVDAG research matures).
+7. **Audio & Lightweight VFX/Particle Kernel Contract** (needed for M1 personal roguelike shooter combat feel):
+   - Spatialized/2D sound-effect playback and lightweight ballistic muzzle/impact/splinter particle + decal emitters behind a Web + Native compatible kernel facade (no blocking audio stalls on WASM autoplay unlock).
+8. **Scene / Project Persistence & Cross-Platform File I/O Adapter** (shared by `apps/level-editor` Task 2.8 and `apps/strategy-rpg` M1+):
+   - Versioned `SceneManifest` container (world SVO + `VoxelVolumeInstance` transforms/asset refs/socket links + lights + camera bookmarks + app-specific metadata) backed by a unified `StorageBackend` trait (`std::fs` on Native; OPFS / IndexedDB / browser download-upload on `wasm32`).
+9. **Headless `wgpu` Compute Readback Tests** (automated GPU pixel/depth assertions without a browser).
+10. **N-Dimensional / SVDAG Bridge (`SvdagBuilder` / `ContainmentVolume`)** (long-term convergence once `context-stack`'s dD Hasse/SVDAG research matures).
 
 ---
 

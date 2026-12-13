@@ -1,0 +1,1064 @@
+use bevy::prelude::*;
+use editor_tools::{
+    apply_registered_preset,
+    camera_rig::{
+        CameraModeKind,
+        CameraRigSettings,
+    },
+    core::{
+        EditorState,
+        EditorTool,
+        VoxelHit,
+    },
+    cut_voxel_region,
+    fill_voxel_region,
+    mirror_voxel_region,
+    rotate_voxel_region_y90,
+    world_preset_names,
+    EditorToolAction,
+    GizmoMode,
+    GizmoSettings,
+    LevelEditorAction,
+    MirrorAxis,
+    TransformUndoStack,
+    VoxelClipboard,
+    VoxelUndoStack,
+};
+use kernel_input::{
+    AppAction,
+    GlobalAction,
+    KeymapProfile,
+};
+use kernel_introspect::{
+    CapturedLogLevel,
+    FrameMetrics,
+    Inspectable,
+    InspectableRegistry,
+    InspectorField,
+    LogRingBuffer,
+    SelectedEntities,
+};
+use ui_shell::{
+    LogEntry,
+    LogLevel,
+    PaletteAction,
+    UiCommandSender,
+    UiCommands,
+    UiState,
+};
+use voxel_render::VoxelRenderSettings;
+use voxel_svo::VoxelWorld;
+
+use super::state::{
+    editor_bridge,
+    BlueprintEntry,
+    LevelEditorCommand,
+    LevelEditorSnapshot,
+    SavedSvoSlot,
+    SceneEntityEntry,
+    TelemetrySnapshot,
+    TelemetryThrottle,
+};
+use super::{
+    LEVEL_EDITOR_EDIT_SCENE,
+    LEVEL_EDITOR_PLAY_SCENE,
+};
+
+pub(super) fn process_editor_hud_commands(world: &mut World) {
+    let drained = match world.get_resource::<UiCommands<LevelEditorCommand>>() {
+        Some(cmds) => cmds.drain(),
+        None => return,
+    };
+    if drained.is_empty() {
+        return;
+    }
+
+    for cmd in drained {
+        match cmd {
+            LevelEditorCommand::ToggleEditMode => {
+                let enabled = {
+                    let mut editor = world.resource_mut::<EditorState>();
+                    editor.enabled = !editor.enabled;
+                    editor.enabled
+                };
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "editor",
+                    if enabled {
+                        "Switched to EDIT mode"
+                    } else {
+                        "Switched to PLAY mode"
+                    },
+                );
+            },
+            LevelEditorCommand::SetTool(tool) => {
+                world.resource_mut::<EditorState>().active_tool = tool;
+                let label = match tool {
+                    EditorTool::Select => "Select",
+                    EditorTool::BoxSelect => "Box Select",
+                    EditorTool::Paint => "Paint",
+                    EditorTool::Carve => "Carve",
+                };
+                world.resource_mut::<SavedSvoSlot>().status =
+                    format!("Tool: {label}");
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "editor",
+                    format!("Tool: {label}"),
+                );
+            },
+            LevelEditorCommand::SetGizmoMode(mode) => {
+                world.resource_mut::<GizmoSettings>().mode = mode;
+                let msg = format!("Gizmo: {}", mode.label());
+                world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "gizmo",
+                    msg,
+                );
+            },
+            LevelEditorCommand::Undo => {
+                let prefer_transform = world
+                    .resource::<SelectedEntities>()
+                    .primary()
+                    .is_some()
+                    || world.resource::<VoxelUndoStack>().undo_len() == 0;
+                let t_undone = if prefer_transform {
+                    world.resource_scope(
+                        |world, mut t_undo: Mut<TransformUndoStack>| {
+                            t_undo.undo_world(world)
+                        },
+                    )
+                } else {
+                    false
+                };
+                if t_undone {
+                    world.resource_mut::<SavedSvoSlot>().status =
+                        "Undid transform".to_string();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "undo",
+                        "Undid transform",
+                    );
+                } else {
+                    let undone = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut voxel_world =
+                                world.resource_mut::<VoxelWorld>();
+                            undo.undo(&mut voxel_world)
+                        },
+                    );
+                    if undone {
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            "Undid last stroke".to_string();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "undo",
+                            "Undid last stroke",
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::Redo => {
+                let prefer_transform = world
+                    .resource::<SelectedEntities>()
+                    .primary()
+                    .is_some()
+                    || world.resource::<VoxelUndoStack>().redo_len() == 0;
+                let t_redone = if prefer_transform {
+                    world.resource_scope(
+                        |world, mut t_undo: Mut<TransformUndoStack>| {
+                            t_undo.redo_world(world)
+                        },
+                    )
+                } else {
+                    false
+                };
+                if t_redone {
+                    world.resource_mut::<SavedSvoSlot>().status =
+                        "Redid transform".to_string();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "undo",
+                        "Redid transform",
+                    );
+                } else {
+                    let redone = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut voxel_world =
+                                world.resource_mut::<VoxelWorld>();
+                            undo.redo(&mut voxel_world)
+                        },
+                    );
+                    if redone {
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            "Redid stroke".to_string();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "undo",
+                            "Redid stroke",
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::SaveSvo => {
+                let bytes = world.resource::<VoxelWorld>().to_bytes();
+                let kb = bytes.len() as f32 / 1024.0;
+                #[cfg(not(target_arch = "wasm32"))]
+                let file_note = match std::fs::write("scene.svo", &bytes) {
+                    Ok(()) => " + scene.svo",
+                    Err(_) => "",
+                };
+                #[cfg(target_arch = "wasm32")]
+                let file_note = "";
+                let msg = format!("Saved {:.1} KB{file_note}", kb);
+                {
+                    let mut slot = world.resource_mut::<SavedSvoSlot>();
+                    slot.status = msg.clone();
+                    slot.bytes = Some(bytes);
+                }
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "svo_io",
+                    msg,
+                );
+            },
+            LevelEditorCommand::LoadSvo => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let needs_disk =
+                        world.resource::<SavedSvoSlot>().bytes.is_none();
+                    if needs_disk {
+                        if let Ok(disk) = std::fs::read("scene.svo") {
+                            world.resource_mut::<SavedSvoSlot>().bytes =
+                                Some(disk);
+                        }
+                    }
+                }
+                let maybe_bytes =
+                    world.resource::<SavedSvoSlot>().bytes.clone();
+                if let Some(bytes) = maybe_bytes {
+                    match VoxelWorld::from_bytes(&bytes) {
+                        Ok(loaded) => {
+                            let node_count = loaded.nodes.len();
+                            if let Some(mut chunk_map) = world.get_resource_mut::<voxel_svo::physics::ChunkColliderMap>() {
+                                chunk_map.request_reset();
+                            }
+                            *world.resource_mut::<VoxelWorld>() = loaded;
+                            world.resource_mut::<VoxelUndoStack>().clear();
+                            let msg = format!("Loaded {node_count} nodes");
+                            world.resource_mut::<SavedSvoSlot>().status =
+                                msg.clone();
+                            world.resource::<LogRingBuffer>().push(
+                                CapturedLogLevel::Info,
+                                "svo_io",
+                                msg,
+                            );
+                        },
+                        Err(e) => {
+                            let msg = format!("Load error: {e}");
+                            world.resource_mut::<SavedSvoSlot>().status =
+                                msg.clone();
+                            world.resource::<LogRingBuffer>().push(
+                                CapturedLogLevel::Error,
+                                "svo_io",
+                                msg,
+                            );
+                        },
+                    }
+                } else {
+                    world.resource_mut::<SavedSvoSlot>().status =
+                        "No saved .svo snapshot yet".to_string();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Warn,
+                        "svo_io",
+                        "No saved .svo snapshot yet",
+                    );
+                }
+            },
+            LevelEditorCommand::ToggleTestGizmo => {
+                let show = {
+                    let mut slot = world.resource_mut::<SavedSvoSlot>();
+                    slot.show_test_gizmo = !slot.show_test_gizmo;
+                    slot.show_test_gizmo
+                };
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "diagram",
+                    if show {
+                        "Enabled depth-tested AABB + X-ray 3-axis gizmo"
+                    } else {
+                        "Disabled test gizmo"
+                    },
+                );
+            },
+            LevelEditorCommand::SetCameraMode(mode) => {
+                world.resource_mut::<CameraRigSettings>().mode = mode;
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "camera",
+                    format!("Camera mode -> {}", mode.label()),
+                );
+            },
+            LevelEditorCommand::SetRenderScale(scale) => {
+                let clamped = scale.clamp(0.25, 1.0);
+                world.resource_mut::<VoxelRenderSettings>().render_scale =
+                    clamped;
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "render",
+                    format!("Render scale -> {clamped:.2}x"),
+                );
+            },
+            LevelEditorCommand::ApplyInspectorEdit(edit) => {
+                let applied = world.resource_scope(
+                    |world, registry: Mut<InspectableRegistry>| {
+                        registry.apply_edit(world, &edit)
+                    },
+                );
+                if applied {
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "inspector",
+                        format!(
+                            "Updated {}.{}",
+                            edit.section_id, edit.field_id
+                        ),
+                    );
+                }
+            },
+            LevelEditorCommand::SelectEntity(maybe_bits) => {
+                let valid_entity = maybe_bits
+                    .map(Entity::from_bits)
+                    .filter(|&e| world.get_entity(e).is_ok());
+                let mut selected = world.resource_mut::<SelectedEntities>();
+                selected.clear_entities();
+                if let Some(entity) = valid_entity {
+                    selected.select_single(entity);
+                }
+            },
+            LevelEditorCommand::SelectionCopy => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    let clip = VoxelClipboard::copy_from_world(
+                        world.resource::<VoxelWorld>(),
+                        min,
+                        max,
+                    );
+                    let count = clip.voxel_count();
+                    *world.resource_mut::<VoxelClipboard>() = clip;
+                    let msg = format!("Copied {count} voxels");
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "selection",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SelectionCut => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    let clip = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            cut_voxel_region(&mut svo, &mut undo, min, max)
+                        },
+                    );
+                    let count = clip.voxel_count();
+                    *world.resource_mut::<VoxelClipboard>() = clip;
+                    let msg = format!("Cut {count} voxels");
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "selection",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SelectionPaste => {
+                let clip = world.resource::<VoxelClipboard>().clone();
+                if !clip.is_empty() {
+                    let origin = world
+                        .resource::<VoxelHit>()
+                        .hit
+                        .as_ref()
+                        .map(|h| h.cell + h.normal.round().as_ivec3())
+                        .or_else(|| {
+                            world
+                                .resource::<SelectedEntities>()
+                                .voxel_region
+                                .map(|(min, _)| min)
+                        });
+                    if let Some(origin) = origin {
+                        let count = world.resource_scope(
+                            |world, mut undo: Mut<VoxelUndoStack>| {
+                                let mut svo =
+                                    world.resource_mut::<VoxelWorld>();
+                                clip.paste_into_world(
+                                    &mut svo,
+                                    &mut undo,
+                                    origin,
+                                    "Paste Region",
+                                )
+                            },
+                        );
+                        world
+                            .resource_mut::<SelectedEntities>()
+                            .set_voxel_region(
+                                origin,
+                                origin + clip.size - IVec3::ONE,
+                            );
+                        let msg = format!("Pasted {count} voxels at {origin}");
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "selection",
+                            msg,
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::SelectionFill => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                let mat = world.resource::<EditorState>().current_material;
+                if let Some((min, max)) = region {
+                    let count = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            fill_voxel_region(
+                                &mut svo, &mut undo, min, max, mat,
+                            )
+                        },
+                    );
+                    if count > 0 {
+                        let msg = format!("Filled {count} voxels");
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "selection",
+                            msg,
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::SelectionRotateY => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    let (new_min, new_max) = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            rotate_voxel_region_y90(
+                                &mut svo, &mut undo, min, max,
+                            )
+                        },
+                    );
+                    world
+                        .resource_mut::<SelectedEntities>()
+                        .set_voxel_region(new_min, new_max);
+                    let msg = "Rotated voxel region 90° Y".to_string();
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "selection",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SelectionMirror(axis) => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            mirror_voxel_region(
+                                &mut svo, &mut undo, min, max, axis,
+                            );
+                        },
+                    );
+                    let msg = match axis {
+                        MirrorAxis::X => "Mirrored voxel region X".to_string(),
+                        MirrorAxis::Z => "Mirrored voxel region Z".to_string(),
+                    };
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "selection",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SelectionClear => {
+                world.resource_mut::<SelectedEntities>().clear_all();
+                let msg = "Cleared selection".to_string();
+                world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "selection",
+                    msg,
+                );
+            },
+            LevelEditorCommand::ExtractBlueprint => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    let (id, name) = world
+                        .resource_mut::<editor_tools::BlueprintLibrary>()
+                        .next_generated_identity();
+                    let bp = {
+                        let svo = world.resource::<VoxelWorld>();
+                        editor_tools::extract_blueprint_from_region(
+                            &svo,
+                            min,
+                            max,
+                            id,
+                            name,
+                            vec!["extracted".to_string()],
+                            Vec::new(),
+                        )
+                    };
+                    if let Some(bp) = bp {
+                        let msg = format!(
+                            "Extracted {} ({}×{}×{}, {} DAG nodes)",
+                            bp.name,
+                            bp.dimensions[0],
+                            bp.dimensions[1],
+                            bp.dimensions[2],
+                            bp.svo.nodes.len()
+                        );
+                        world
+                            .resource_mut::<editor_tools::BlueprintLibrary>()
+                            .insert(bp);
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "blueprint",
+                            msg,
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::SelectBlueprint(id) => {
+                world
+                    .resource_mut::<editor_tools::BlueprintLibrary>()
+                    .selected_id = Some(id);
+            },
+            LevelEditorCommand::StampBlueprint(id) => {
+                let bp = world
+                    .resource::<editor_tools::BlueprintLibrary>()
+                    .get(&id)
+                    .cloned();
+                if let Some(bp) = bp {
+                    let origin = world
+                        .resource::<SelectedEntities>()
+                        .voxel_region
+                        .map(|(min, max)| {
+                            let lo = min.min(max);
+                            let hi = min.max(max);
+                            IVec3::new(hi.x + 2, lo.y, lo.z)
+                        })
+                        .or_else(|| {
+                            world
+                                .resource::<VoxelHit>()
+                                .hit
+                                .as_ref()
+                                .map(|h| h.cell + h.normal.round().as_ivec3())
+                        })
+                        .unwrap_or_else(|| {
+                            IVec3::new(
+                                crate::bootstrap::SCENE_X as i32,
+                                crate::bootstrap::FLOOR_Y as i32,
+                                crate::bootstrap::SCENE_Z as i32 + 12,
+                            )
+                        });
+                    let stamped = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            editor_tools::stamp_blueprint_into_world(
+                                &mut svo, &mut undo, &bp, origin,
+                            )
+                        },
+                    );
+                    let dims = IVec3::new(
+                        bp.dimensions[0] as i32,
+                        bp.dimensions[1] as i32,
+                        bp.dimensions[2] as i32,
+                    );
+                    world
+                        .resource_mut::<SelectedEntities>()
+                        .set_voxel_region(origin, origin + dims - IVec3::ONE);
+                    let msg = format!(
+                        "Stamped {} ({stamped} voxels) at {origin}",
+                        bp.name
+                    );
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "blueprint",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::DeleteBlueprint(id) => {
+                if world
+                    .resource_mut::<editor_tools::BlueprintLibrary>()
+                    .remove(&id)
+                {
+                    let msg = format!("Removed blueprint {id}");
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "blueprint",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::ApplyPreset(index) => {
+                if let Some(name) = world_preset_names().get(index).cloned() {
+                    apply_registered_preset(index as u32, world);
+                    world.resource_mut::<VoxelUndoStack>().clear();
+                    let msg = format!("Loaded preset: {name}");
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "preset",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::SetPaletteOpen(open) => {
+                world.resource_mut::<SavedSvoSlot>().palette_open = open;
+            },
+            LevelEditorCommand::ClearLogs => {
+                world.resource::<LogRingBuffer>().clear();
+            },
+        }
+    }
+}
+
+pub(super) fn sync_editor_hud_state(world: &mut World) {
+    // Keep FrameMetrics::svo_node_count synced with VoxelWorld.
+    let node_count = world
+        .get_resource::<VoxelWorld>()
+        .map_or(0, |v| v.nodes.len());
+    if let Some(mut metrics) = world.get_resource_mut::<FrameMetrics>() {
+        metrics.svo_node_count = node_count;
+    }
+
+    // Throttle high-frequency telemetry (FPS / frame_ms / FrameMetrics) to ~5 Hz
+    // so Dioxus never re-renders PropertyGrid dropdowns/sliders at 60 FPS.
+    let dt = world
+        .get_resource::<Time>()
+        .map(|t| t.delta())
+        .unwrap_or_default();
+    let telemetry_tick = world
+        .resource_mut::<TelemetryThrottle>()
+        .timer
+        .tick(dt)
+        .just_finished();
+
+    if telemetry_tick {
+        let metrics = *world.resource::<FrameMetrics>();
+        let registry = world.resource::<InspectableRegistry>();
+        let left_badges: Vec<InspectorField> = registry
+            .snapshot_for_slot(world, &LEVEL_EDITOR_EDIT_SCENE, "left_badges")
+            .into_iter()
+            .flat_map(|s| s.fields)
+            .collect();
+        let play_hud_fields: Vec<InspectorField> = registry
+            .snapshot_for_slot(world, &LEVEL_EDITOR_PLAY_SCENE, "hud_top_left")
+            .into_iter()
+            .flat_map(|s| s.fields)
+            .collect();
+
+        let next_tel = TelemetrySnapshot {
+            fps: (metrics.fps * 10.0).round() / 10.0,
+            frame_ms: (metrics.frame_ms * 100.0).round() / 100.0,
+            svo_nodes: node_count,
+            left_badges,
+            play_hud_fields,
+        };
+        if editor_bridge().telemetry.snapshot() != next_tel {
+            world
+                .resource::<UiState<TelemetrySnapshot>>()
+                .set(next_tel);
+        }
+    }
+
+    // Collect named scene entities for the Left Scene Tree.
+    let mut scene_entities = {
+        let mut q = world.query::<(Entity, &Name)>();
+        q.iter(world)
+            .map(|(e, name)| SceneEntityEntry {
+                bits: e.to_bits(),
+                name: name.as_str().to_string(),
+            })
+            .collect::<Vec<_>>()
+    };
+    scene_entities.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let editor = world.resource::<EditorState>();
+    let gizmo = world.resource::<GizmoSettings>();
+    let rig = world.resource::<CameraRigSettings>();
+    let undo = world.resource::<VoxelUndoStack>();
+    let t_undo = world.resource::<TransformUndoStack>();
+    let slot = world.resource::<SavedSvoSlot>();
+    let selected = world.resource::<SelectedEntities>();
+    let registry = world.resource::<InspectableRegistry>();
+    let log_ring = world.resource::<LogRingBuffer>();
+
+    let mut inspector_sections = registry.snapshot_for_slot(
+        world,
+        &LEVEL_EDITOR_EDIT_SCENE,
+        "right_inspector",
+    );
+
+    // Avoid 60 FPS PropertyGrid churn from FrameMetrics: keep previous
+    // FrameMetrics values between 200ms telemetry ticks.
+    if !telemetry_tick {
+        let prev_snap = editor_bridge().state.snapshot();
+        if let Some(prev_fm) = prev_snap
+            .inspector_sections
+            .iter()
+            .find(|s| s.id == FrameMetrics::SCHEMA.id)
+        {
+            if let Some(cur_fm) = inspector_sections
+                .iter_mut()
+                .find(|s| s.id == FrameMetrics::SCHEMA.id)
+            {
+                cur_fm.fields = prev_fm.fields.clone();
+            }
+        }
+    }
+
+    // Append selected entity foreign component sections (Transform / DirectionalLight).
+    for extra_id in ["selected_transform", "selected_directional_light"] {
+        if let Some(sec) = registry
+            .snapshot(world)
+            .into_iter()
+            .find(|s| s.id == extra_id)
+        {
+            inspector_sections.push(sec);
+        }
+    }
+
+    let logs = log_ring
+        .snapshot()
+        .into_iter()
+        .map(|r| LogEntry {
+            level: match r.level {
+                CapturedLogLevel::Info => LogLevel::Info,
+                CapturedLogLevel::Warn => LogLevel::Warn,
+                CapturedLogLevel::Error => LogLevel::Error,
+            },
+            target: r.target,
+            message: r.message,
+            timestamp: r.timestamp,
+        })
+        .collect();
+
+    let next = LevelEditorSnapshot {
+        editor_enabled: editor.enabled,
+        active_tool: editor.active_tool,
+        gizmo_mode: gizmo.mode,
+        camera_mode: rig.mode,
+        undo_len: undo.undo_len() + t_undo.undo_len(),
+        redo_len: undo.redo_len() + t_undo.redo_len(),
+        show_test_gizmo: slot.show_test_gizmo,
+        palette_open: slot.palette_open,
+        status: if slot.status.is_empty() {
+            "EDIT mode (Tab: Play · RMB: Look · Ctrl+K: Commands)".to_string()
+        } else {
+            slot.status.clone()
+        },
+        scene_entities,
+        selected_entity_bits: selected
+            .entities
+            .iter()
+            .copied()
+            .map(Entity::to_bits)
+            .collect(),
+        voxel_region: selected.voxel_region,
+        voxel_move_delta: world
+            .get_resource::<editor_tools::GizmoDragState>()
+            .and_then(editor_tools::GizmoDragState::voxel_move_delta),
+        clipboard_voxels: world
+            .get_resource::<VoxelClipboard>()
+            .map_or(0, VoxelClipboard::voxel_count),
+        blueprints: world
+            .get_resource::<editor_tools::BlueprintLibrary>()
+            .map(|lib| {
+                lib.items
+                    .iter()
+                    .map(|bp| BlueprintEntry {
+                        id: bp.id.clone(),
+                        name: bp.name.clone(),
+                        dimensions: bp.dimensions,
+                        dag_nodes: bp.svo.nodes.len(),
+                        sockets: bp.sockets.len(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        selected_blueprint_id: world
+            .get_resource::<editor_tools::BlueprintLibrary>()
+            .and_then(|lib| lib.selected_id.clone()),
+        inspector_sections,
+        logs,
+    };
+
+    if editor_bridge().state.snapshot() != next {
+        world.resource::<UiState<LevelEditorSnapshot>>().set(next);
+    }
+}
+
+pub(super) fn palette_actions(
+    profile: &KeymapProfile<LevelEditorAction>
+) -> Vec<PaletteAction> {
+    let from_action = |id: &str, category: &str, action: LevelEditorAction| {
+        let meta = action.meta();
+        PaletteAction {
+            id: id.into(),
+            label: meta.label.into(),
+            description: Some(meta.description.into()),
+            category: category.into(),
+            shortcut: profile.shortcut_label(action),
+        }
+    };
+    vec![
+        from_action(
+            "toggle-edit",
+            "Editor",
+            LevelEditorAction::Global(GlobalAction::ToggleMode),
+        ),
+        from_action(
+            "tool-select",
+            "Editor",
+            LevelEditorAction::Editor(EditorToolAction::ToolSelect),
+        ),
+        from_action(
+            "tool-box-select",
+            "Editor",
+            LevelEditorAction::Editor(EditorToolAction::ToolBoxSelect),
+        ),
+        from_action(
+            "tool-paint",
+            "Editor",
+            LevelEditorAction::Editor(EditorToolAction::ToolPaint),
+        ),
+        from_action(
+            "tool-carve",
+            "Editor",
+            LevelEditorAction::Editor(EditorToolAction::ToolCarve),
+        ),
+        from_action(
+            "gizmo-translate",
+            "Gizmo",
+            LevelEditorAction::Editor(EditorToolAction::GizmoTranslate),
+        ),
+        from_action(
+            "gizmo-rotate",
+            "Gizmo",
+            LevelEditorAction::Editor(EditorToolAction::GizmoRotate),
+        ),
+        from_action(
+            "gizmo-scale",
+            "Gizmo",
+            LevelEditorAction::Editor(EditorToolAction::GizmoScale),
+        ),
+        from_action(
+            "selection-copy",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionCopy),
+        ),
+        from_action(
+            "selection-cut",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionCut),
+        ),
+        from_action(
+            "selection-paste",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionPaste),
+        ),
+        from_action(
+            "selection-fill",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionFill),
+        ),
+        from_action(
+            "selection-rotate-y",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionRotateY),
+        ),
+        from_action(
+            "selection-mirror-x",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionMirrorX),
+        ),
+        PaletteAction {
+            id: "selection-mirror-z".into(),
+            label: "Mirror Region Z".into(),
+            description: Some(
+                "Mirror the active voxel selection region along the Z axis (undoable)".into(),
+            ),
+            category: "Selection".into(),
+            shortcut: None,
+        },
+        from_action(
+            "selection-clear",
+            "Selection",
+            LevelEditorAction::Editor(EditorToolAction::SelectionClear),
+        ),
+        from_action(
+            "undo",
+            "Edit",
+            LevelEditorAction::Global(GlobalAction::Undo),
+        ),
+        from_action(
+            "redo",
+            "Edit",
+            LevelEditorAction::Global(GlobalAction::Redo),
+        ),
+        PaletteAction {
+            id: "cam-freefly".into(),
+            label: "Camera: Free-Fly".into(),
+            description: Some("Unconstrained 6-DoF fly camera (WASD + Q/E + RMB)".into()),
+            category: "Camera".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "cam-fps".into(),
+            label: "Camera: FPS Character".into(),
+            description: Some("Physics-grounded first-person character controller".into()),
+            category: "Camera".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "cam-orbit".into(),
+            label: "Camera: Orbit Focus".into(),
+            description: Some("Spherical orbit camera around focus target".into()),
+            category: "Camera".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "cam-ortho".into(),
+            label: "Camera: Orthographic Isometric".into(),
+            description: Some("Orthographic projection aligned to ortho_axis".into()),
+            category: "Camera".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "scale-050".into(),
+            label: "Render Scale: 0.50x".into(),
+            description: Some("Half-resolution internal ray-march for high FPS".into()),
+            category: "Render".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "scale-100".into(),
+            label: "Render Scale: 1.00x".into(),
+            description: Some("Native full-resolution internal ray-march".into()),
+            category: "Render".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "toggle-gizmo".into(),
+            label: "Toggle Test AABB + X-Ray Gizmo".into(),
+            description: Some("Draw depth-tested AABB and X-ray 3-axis gizmo".into()),
+            category: "Debug".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "extract-blueprint".into(),
+            label: "Extract Blueprint from Selection".into(),
+            description: Some("Save the active voxel region as a reusable .svo AssetBlueprint".into()),
+            category: "Assets".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "save-svo".into(),
+            label: "Save Scene (.svo)".into(),
+            description: Some("Serialize the live SVO voxel world to .svo bytes".into()),
+            category: "File".into(),
+            shortcut: None,
+        },
+        PaletteAction {
+            id: "load-svo".into(),
+            label: "Load Scene (.svo)".into(),
+            description: Some("Restore the last saved .svo voxel snapshot".into()),
+            category: "File".into(),
+            shortcut: None,
+        },
+    ]
+}
+
+pub(super) fn dispatch_palette_action(
+    id: &str,
+    sender: &UiCommandSender<LevelEditorCommand>,
+) {
+    match id {
+        "toggle-edit" => sender.send(LevelEditorCommand::ToggleEditMode),
+        "tool-select" => {
+            sender.send(LevelEditorCommand::SetTool(EditorTool::Select))
+        },
+        "tool-box-select" => {
+            sender.send(LevelEditorCommand::SetTool(EditorTool::BoxSelect))
+        },
+        "tool-paint" => {
+            sender.send(LevelEditorCommand::SetTool(EditorTool::Paint))
+        },
+        "tool-carve" => {
+            sender.send(LevelEditorCommand::SetTool(EditorTool::Carve))
+        },
+        "gizmo-translate" => {
+            sender.send(LevelEditorCommand::SetGizmoMode(GizmoMode::Translate))
+        },
+        "gizmo-rotate" => {
+            sender.send(LevelEditorCommand::SetGizmoMode(GizmoMode::Rotate))
+        },
+        "gizmo-scale" => {
+            sender.send(LevelEditorCommand::SetGizmoMode(GizmoMode::Scale))
+        },
+        "selection-copy" => sender.send(LevelEditorCommand::SelectionCopy),
+        "selection-cut" => sender.send(LevelEditorCommand::SelectionCut),
+        "selection-paste" => sender.send(LevelEditorCommand::SelectionPaste),
+        "selection-fill" => sender.send(LevelEditorCommand::SelectionFill),
+        "selection-rotate-y" => {
+            sender.send(LevelEditorCommand::SelectionRotateY)
+        },
+        "selection-mirror-x" => {
+            sender.send(LevelEditorCommand::SelectionMirror(MirrorAxis::X))
+        },
+        "selection-mirror-z" => {
+            sender.send(LevelEditorCommand::SelectionMirror(MirrorAxis::Z))
+        },
+        "selection-clear" => sender.send(LevelEditorCommand::SelectionClear),
+        "undo" => sender.send(LevelEditorCommand::Undo),
+        "redo" => sender.send(LevelEditorCommand::Redo),
+        "cam-freefly" => {
+            sender.send(LevelEditorCommand::SetCameraMode(CameraModeKind::FreeFly))
+        },
+        "cam-fps" => sender.send(LevelEditorCommand::SetCameraMode(
+            CameraModeKind::FpsCharacter,
+        )),
+        "cam-orbit" => sender.send(LevelEditorCommand::SetCameraMode(
+            CameraModeKind::OrbitFocus,
+        )),
+        "cam-ortho" => sender.send(LevelEditorCommand::SetCameraMode(
+            CameraModeKind::Orthographic,
+        )),
+        "scale-050" => sender.send(LevelEditorCommand::SetRenderScale(0.5)),
+        "scale-100" => sender.send(LevelEditorCommand::SetRenderScale(1.0)),
+        "toggle-gizmo" => sender.send(LevelEditorCommand::ToggleTestGizmo),
+        "extract-blueprint" => {
+            sender.send(LevelEditorCommand::ExtractBlueprint)
+        },
+        "save-svo" => sender.send(LevelEditorCommand::SaveSvo),
+        "load-svo" => sender.send(LevelEditorCommand::LoadSvo),
+        _ => {},
+    }
+}
+

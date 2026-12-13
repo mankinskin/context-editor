@@ -5,10 +5,18 @@
 
 extern crate self as kernel_introspect;
 
+pub mod bevy_inspectors;
 pub mod inspector;
 pub mod logs;
 pub mod metrics;
 pub mod selection;
+
+#[cfg(feature = "bevy_light")]
+pub use bevy_inspectors::register_selected_directional_light_inspector;
+pub use bevy_inspectors::{
+    register_selected_transform_inspector,
+    register_standard_bevy_inspectors,
+};
 
 pub use inspector::{
     AppIntrospectExt,

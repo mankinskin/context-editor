@@ -8,6 +8,7 @@ members = [
   "crates/kernel-introspect-derive",
   "crates/kernel-introspect",
   "crates/kernel-input",
+  "crates/camera-rig",
   "crates/editor-tools",
   "crates/experimental",
   "apps/svo-demo",

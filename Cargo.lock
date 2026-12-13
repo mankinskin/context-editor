@@ -1921,6 +1921,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-rig"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "kernel-input",
+ "kernel-introspect",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3310,6 +3319,7 @@ dependencies = [
  "bevy",
  "bevy_rapier3d",
  "bytemuck",
+ "camera-rig",
  "diagram-render",
  "dioxus",
  "futures-timer",

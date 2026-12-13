@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "Shared entity/parameter introspection registry, selection state, frame metrics, and tracing log ring buffer"
 
+[features]
+bevy_light = ["bevy/bevy_pbr"]
+
 [dependencies]
 bevy = { version = "0.18", default-features = false }
 kernel-introspect-derive = { path = "../kernel-introspect-derive" }

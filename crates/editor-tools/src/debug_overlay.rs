@@ -23,7 +23,7 @@ mod wireframe;
 pub use panel::DebugPanel;
 pub use plugin::DebugOverlayPlugin;
 
-use crate::character::CharacterController;
+use crate::camera_rig::CameraPose;
 use ui_shell::{
     ui_command_channel,
     ui_state_channel,
@@ -329,17 +329,17 @@ fn init_platform_info(mut state: ResMut<DebugOverlayState>) {
 
 /// Write camera world position and orientation into [`DebugOverlayState`].
 fn track_camera_state(
-    camera_q: Query<(&Transform, Option<&CharacterController>), With<Camera3d>>,
+    camera_q: Query<(&Transform, Option<&CameraPose>), With<Camera3d>>,
     mut state: ResMut<DebugOverlayState>,
 ) {
-    let Ok((tf, ctrl)) = camera_q.single() else {
+    let Ok((tf, pose)) = camera_q.single() else {
         return;
     };
     let pos = tf.translation;
     state.cam_pos = [pos.x, pos.y, pos.z];
-    if let Some(controller) = ctrl {
-        state.yaw_deg = controller.yaw.to_degrees();
-        state.pitch_deg = controller.pitch.to_degrees();
+    if let Some(pose) = pose {
+        state.yaw_deg = pose.yaw.to_degrees();
+        state.pitch_deg = pose.pitch.to_degrees();
     }
 }
 

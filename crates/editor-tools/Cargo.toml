@@ -8,6 +8,7 @@ description = "Opt-in voxel authoring tools, SDF cutting, wireframe overlay, fre
 native-ui = ["ui-shell/native-ui"]
 
 [dependencies]
+camera-rig = { path = "../camera-rig" }
 diagram-render = { path = "../diagram-render" }
 kernel-input = { path = "../kernel-input" }
 kernel-introspect = { path = "../kernel-introspect" }

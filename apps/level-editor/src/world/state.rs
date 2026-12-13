@@ -1,0 +1,202 @@
+use std::sync::OnceLock;
+
+use bevy::prelude::*;
+use editor_tools::{
+    camera_rig::CameraModeKind,
+    core::EditorTool,
+    GizmoMode,
+    LevelEditorAction,
+    MirrorAxis,
+    PROFILE_EDIT_FREEFLY,
+    PROFILE_EDIT_ORBIT,
+    PROFILE_EDIT_ORTHO,
+    PROFILE_MODAL_UI,
+    PROFILE_PLAY_FPS,
+};
+use kernel_input::KeymapProfile;
+use kernel_introspect::{
+    InspectorEdit,
+    InspectorField,
+    InspectorSection,
+};
+use ui_shell::{
+    LogEntry,
+    UiCommandSender,
+    UiStateHandle,
+};
+
+// ---------------------------------------------------------------------------
+// Bridge State & Commands
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SceneEntityEntry {
+    pub(super) bits: u64,
+    pub(super) name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct TelemetrySnapshot {
+    pub(super) fps: f32,
+    pub(super) frame_ms: f32,
+    pub(super) svo_nodes: usize,
+    pub(super) left_badges: Vec<InspectorField>,
+    pub(super) play_hud_fields: Vec<InspectorField>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct BlueprintEntry {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) dimensions: [u32; 3],
+    pub(super) dag_nodes: usize,
+    pub(super) sockets: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LevelEditorSnapshot {
+    pub(super) editor_enabled: bool,
+    pub(super) active_tool: EditorTool,
+    pub(super) gizmo_mode: GizmoMode,
+    pub(super) camera_mode: CameraModeKind,
+    pub(super) undo_len: usize,
+    pub(super) redo_len: usize,
+    pub(super) show_test_gizmo: bool,
+    pub(super) palette_open: bool,
+    pub(super) status: String,
+    pub(super) scene_entities: Vec<SceneEntityEntry>,
+    pub(super) selected_entity_bits: Vec<u64>,
+    pub(super) voxel_region: Option<(IVec3, IVec3)>,
+    pub(super) voxel_move_delta: Option<IVec3>,
+    pub(super) clipboard_voxels: usize,
+    pub(super) blueprints: Vec<BlueprintEntry>,
+    pub(super) selected_blueprint_id: Option<String>,
+    pub(super) inspector_sections: Vec<InspectorSection>,
+    pub(super) logs: Vec<LogEntry>,
+}
+
+impl Default for LevelEditorSnapshot {
+    fn default() -> Self {
+        Self {
+            editor_enabled: true,
+            active_tool: EditorTool::Paint,
+            gizmo_mode: GizmoMode::Translate,
+            camera_mode: CameraModeKind::FreeFly,
+            undo_len: 0,
+            redo_len: 0,
+            show_test_gizmo: false,
+            palette_open: false,
+            status: "EDIT mode (Tab: Play · RMB: Look · Ctrl+K: Commands)"
+                .to_string(),
+            scene_entities: Vec::new(),
+            selected_entity_bits: Vec::new(),
+            voxel_region: None,
+            voxel_move_delta: None,
+            clipboard_voxels: 0,
+            blueprints: Vec::new(),
+            selected_blueprint_id: None,
+            inspector_sections: Vec::new(),
+            logs: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum LevelEditorCommand {
+    ToggleEditMode,
+    SetTool(EditorTool),
+    SetGizmoMode(GizmoMode),
+    Undo,
+    Redo,
+    SaveSvo,
+    LoadSvo,
+    ToggleTestGizmo,
+    SetCameraMode(CameraModeKind),
+    SetRenderScale(f32),
+    ApplyInspectorEdit(InspectorEdit),
+    SelectEntity(Option<u64>),
+    SelectionCopy,
+    SelectionCut,
+    SelectionPaste,
+    SelectionFill,
+    SelectionRotateY,
+    SelectionMirror(MirrorAxis),
+    SelectionClear,
+    ExtractBlueprint,
+    SelectBlueprint(String),
+    StampBlueprint(String),
+    DeleteBlueprint(String),
+    ApplyPreset(usize),
+    SetPaletteOpen(bool),
+    ClearLogs,
+}
+
+#[derive(Resource, Default)]
+pub(super) struct SavedSvoSlot {
+    pub(super) bytes: Option<Vec<u8>>,
+    pub(super) status: String,
+    pub(super) show_test_gizmo: bool,
+    pub(super) palette_open: bool,
+}
+
+#[derive(Resource)]
+pub(super) struct EditModeCameraMemory {
+    pub(super) last_edit_mode: CameraModeKind,
+    pub(super) was_editor_enabled: bool,
+}
+
+impl Default for EditModeCameraMemory {
+    fn default() -> Self {
+        Self {
+            last_edit_mode: CameraModeKind::FreeFly,
+            was_editor_enabled: true,
+        }
+    }
+}
+
+#[derive(Resource)]
+pub(super) struct TelemetryThrottle {
+    pub(super) timer: Timer,
+}
+
+impl Default for TelemetryThrottle {
+    fn default() -> Self {
+        Self {
+            timer: Timer::from_seconds(0.2, TimerMode::Repeating),
+        }
+    }
+}
+
+pub(super) struct LevelEditorBridge {
+    pub(super) state: UiStateHandle<LevelEditorSnapshot>,
+    pub(super) telemetry: UiStateHandle<TelemetrySnapshot>,
+    pub(super) commands: UiCommandSender<LevelEditorCommand>,
+}
+
+pub(super) static EDITOR_BRIDGE: OnceLock<LevelEditorBridge> = OnceLock::new();
+
+pub(super) fn editor_bridge() -> &'static LevelEditorBridge {
+    EDITOR_BRIDGE
+        .get()
+        .expect("LevelEditorBridge initialized before launch_app")
+}
+
+pub(super) fn active_static_profile(
+    editor_enabled: bool,
+    camera_mode: CameraModeKind,
+    palette_open: bool,
+) -> &'static KeymapProfile<LevelEditorAction> {
+    if palette_open {
+        &PROFILE_MODAL_UI
+    } else if !editor_enabled {
+        &PROFILE_PLAY_FPS
+    } else {
+        match camera_mode {
+            CameraModeKind::OrbitFocus => &PROFILE_EDIT_ORBIT,
+            CameraModeKind::Orthographic => &PROFILE_EDIT_ORTHO,
+            CameraModeKind::FreeFly | CameraModeKind::FpsCharacter => {
+                &PROFILE_EDIT_FREEFLY
+            },
+        }
+    }
+}

@@ -107,18 +107,20 @@ This document turns [01-architecture-and-ux.md](./01-architecture-and-ux.md) and
 - **Depends on:** Task 2.7b (`VoxelVolumeInstance` + GPU Instance TLAS)
 - **Why right after 2.7b:** Exercises `ui-shell`, `kernel-input`, `kernel-introspect`, `diagram-render`, `CameraRigPlugin`, and `voxel-render` (`VoxelVolumeInstance` TLAS + Rapier SVO physics) in **all three target apps** before Phase 2 closes—catching any `level-editor`-specific coupling early.
 - **Scope:**
-  - **`apps/graph-editor` (Phase 3A-lite):** Adopt `ui-shell::DockLayout` + `PropertyGrid` + `CommandPalette`, `kernel-input` layered keymaps, `CameraRigPlugin` (Orbit/Ortho), `kernel-introspect`, and `diagram-render` edges/containment bounds.
-  - **`apps/strategy-rpg` (Phase 4 M0):** Replace the legacy `Mesh3d` turn-based board with `voxel-render` SVO terrain + `VoxelVolumeInstance` units/props (from Task 2.7b) + `ui-shell::HudOverlayLayout` + `kernel-input` seamless camera switching (FPS / Top-Down / RTS Free-Cam).
+  - **`apps/graph-editor` (Phase 3A-lite):** Adopt `ui-shell::DockLayout` + `PropertyGrid` + `CommandPalette`, `kernel-input` layered keymaps, standalone `crates/camera-rig` (`CameraRigPlugin` Orbit/Ortho, zero voxel/physics deps), `kernel-introspect` (including shared standard Bevy component inspectors), and `diagram-render` edges/containment bounds.
+  - **`apps/strategy-rpg` (Phase 4 M0):** Replace the legacy `Mesh3d` turn-based board with `voxel-render` SVO terrain + `VoxelVolumeInstance` units/props (from Task 2.7b) + `ui-shell::HudOverlayLayout` + `crates/camera-rig` + `kernel-input` seamless camera switching (FPS / Top-Down / RTS Free-Cam).
+  - **Shared Workbench Glue Review:** Once two apps (`level-editor` and `graph-editor`) wire `DockLayout` + `PropertyGrid` + `CommandPalette` + `LogConsole`, promote any duplicated bridge boilerplate into `crates/ui-shell`.
 - **Verification:**
   - **L1:** `cargo check --workspace --target wasm32-unknown-unknown` + unit tests.
   - **L2/L3:** Behavioral E2E smoke tests + `.workflow-tools/spec/` entries for `apps/graph-editor` and `apps/strategy-rpg`.
   - **L4 (Human):** Quick multi-app dogfooding check across `level-editor`, `graph-editor`, and `strategy-rpg`.
 
-### Task 2.8 — Graphics Debugger HUD & Multi-Scenario Regression Suite
+### Task 2.8 — Graphics Debugger HUD, Scene Persistence Contract & Multi-Scenario Regression Suite
 - **Depends on:** Tasks 2.1–2.7c
 - **Scope:**
   - Wire full debug visualization modes (`Lit`, `Normals`, `Depth`, `TraversalSteps`, `LodLevel`), SVO wireframe depth filter, and `FrameMetrics` + `TlasStats` telemetry panel (FPS, frame time, Block-DAG deduplication ratio, TLAS instance count, `InstanceNodePool` utilization, TLAS build µs).
   - Expose **Projected-Size LOD Threshold** (`lod_pixel_threshold`) and **Secondary-Ray LOD Bias** controls in the Graphics Debugger HUD to visually inspect and benchmark frustum LOD capping (laying the groundwork for Phase 1B's adaptive PID frustum budget dial).
+  - Define and implement the versioned **Scene / Project Persistence (`SceneManifest`) & Cross-Platform File I/O** contract (world SVO + `VoxelVolumeInstance` transforms/asset refs/socket links + lights + camera bookmarks + app metadata; `std::fs` on Native, browser download/upload/OPFS on `wasm32`) so levels authored in `apps/level-editor` load directly in `apps/strategy-rpg`.
   - Expand `apps/level-editor/e2e/verify-visual-baseline.mjs` to capture & verify multiple scenario presets (including Calibration Grid, Dynamic Entities, and Physics Drop) and debug modes.
 - **Verification:**
   - **L1/L2:** All unit tests + multi-scenario visual baseline suite passes.

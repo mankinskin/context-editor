@@ -20,6 +20,7 @@ use kernel_input::{
 
 use crate::camera_rig::{
     CameraModeKind,
+    CameraPose,
     CameraRigSettings,
 };
 
@@ -77,12 +78,13 @@ fn physics_displacement(
 // Components
 // ---------------------------------------------------------------------------
 
-/// Stores the active camera's unified `(yaw, pitch)` orientation across
-/// `FreeFly`, `FpsCharacter`, `OrbitFocus`, and `Orthographic` modes.
-#[derive(Component)]
+/// Marker & vertical-velocity telemetry attached to the editor `Camera3d`.
+///
+/// Unified `(yaw, pitch)` orientation lives on [`CameraPose`] (required
+/// automatically via `#[require(CameraPose)]`).
+#[derive(Component, Clone, Copy, Debug, Default)]
+#[require(CameraPose)]
 pub struct CharacterController {
-    pub yaw: f32,
-    pub pitch: f32,
     pub vertical_velocity: f32,
 }
 
@@ -148,7 +150,7 @@ impl Plugin for CharacterPlugin {
 fn character_look(
     axes: Res<AxisState>,
     rig: Option<Res<CameraRigSettings>>,
-    mut query: Query<(&mut Transform, &mut CharacterController)>,
+    mut query: Query<(&mut Transform, &mut CameraPose), With<CharacterController>>,
 ) {
     if rig.as_deref().is_some_and(|r| {
         matches!(
@@ -163,12 +165,12 @@ fn character_look(
         return;
     }
 
-    for (mut transform, mut ctrl) in &mut query {
-        ctrl.yaw -= delta.x * MOUSE_SENSITIVITY;
-        ctrl.pitch =
-            (ctrl.pitch - delta.y * MOUSE_SENSITIVITY).clamp(-1.54, 1.54);
+    for (mut transform, mut pose) in &mut query {
+        pose.yaw -= delta.x * MOUSE_SENSITIVITY;
+        pose.pitch =
+            (pose.pitch - delta.y * MOUSE_SENSITIVITY).clamp(-1.54, 1.54);
         transform.rotation =
-            Quat::from_euler(EulerRot::YXZ, ctrl.yaw, ctrl.pitch, 0.0);
+            Quat::from_euler(EulerRot::YXZ, pose.yaw, pose.pitch, 0.0);
     }
 }
 

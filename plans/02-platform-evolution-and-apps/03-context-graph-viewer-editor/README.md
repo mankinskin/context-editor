@@ -17,9 +17,11 @@ The **Context Graph Viewer & Editor** visualizes, inspects, replays, and interac
 
 ## Just-in-Time Deepening Note
 
-Before starting Phase 3 implementation, split [02-commands-and-log-replay.md](./02-commands-and-log-replay.md) into two concrete task files:
-- **Phase 3A:** 3D Containment Layout + in-process `context-stack` strict command execution (`read`, `search`, `insert`, `split`).
-- **Phase 3B:** `graph-replay/v1` upstream tracing bridge (aligned with `context-engine` tickets `61f78a57` and `1dffcf23`), `TimelineScrubber` playback, and visual workspace diffing (`19990e37`).
+Before starting Phase 3 implementation:
+1. **Pre-3A Integration Decision Gate (`context-stack` transport):** Verify whether `../context-stack` core crates (`context-trace`, `context-search`, `context-read`, `context-insert`) compile cleanly for `wasm32-unknown-unknown` (allowing direct in-process path dependencies on both Native and Web) or whether Web must talk to a native daemon/WebSocket/MCP server behind an app-facing `GraphBackend` trait.
+2. Split [02-commands-and-log-replay.md](./02-commands-and-log-replay.md) into two concrete task files:
+   - **Phase 3A:** 3D Containment Layout + `GraphBackend` strict command execution (`read`, `search`, `insert`, `split`).
+   - **Phase 3B:** `graph-replay/v1` upstream tracing bridge (aligned with `context-engine` tickets `61f78a57` and `1dffcf23`), `TimelineScrubber` playback, and visual workspace diffing (`19990e37`).
 
 See also: [Phase 1A.5 Kernel Input & UI Scenes](../01-shared-kernel-and-platform/phase-1a5/README.md) (`GraphEditorAction` + `CaptureChain` `[UI_WIDGET, GRAPH_NODE_DRAG, GRAPH_LASSO, CAMERA_RIG]`) · [Phase 1B Deferred Scope](../01-shared-kernel-and-platform/05-phase-1b-deferred-scope.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).
 

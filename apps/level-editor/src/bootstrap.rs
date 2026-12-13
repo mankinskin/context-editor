@@ -7,6 +7,7 @@ use editor_tools::{
         CharacterPlugin,
         PlayerPawn,
     },
+    CameraPose,
     NonPickable,
     PickBounds,
 };
@@ -105,11 +106,11 @@ fn setup_baseline_scene(mut commands: Commands) {
         bevy::core_pipeline::tonemapping::Tonemapping::None,
         Transform::from_xyz(SCENE_X, FLOOR_Y + 20.0, SCENE_Z + 60.0)
             .looking_at(Vec3::new(SCENE_X, FLOOR_Y + 4.0, SCENE_Z), Vec3::Y),
-        CharacterController {
+        CameraPose {
             yaw: 0.0,
             pitch: -0.3,
-            vertical_velocity: 0.0,
         },
+        CharacterController::default(),
     ));
 
     // Physical PLAY-mode pawn owning the Rapier capsule collider & KCC.
