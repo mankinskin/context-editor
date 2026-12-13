@@ -18,6 +18,7 @@ use std::{
 use bevy::{
     input::mouse::{
         AccumulatedMouseMotion,
+        MouseScrollUnit,
         MouseWheel,
     },
     prelude::*,
@@ -256,6 +257,14 @@ fn resolve_pointer_capture(
     capture.resolve(&chain.0, &mouse_buttons, &ui_gate);
 }
 
+fn normalized_wheel_y(event: &MouseWheel) -> f32 {
+    match event.unit {
+        MouseScrollUnit::Line => event.y,
+        // Browsers and smooth trackpads emit pixel deltas (~100–120 px per notch).
+        MouseScrollUnit::Pixel => event.y / 100.0,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_keymap_profile<A: AppAction>(
     active_profile: Res<ActiveProfile<A>>,
@@ -276,7 +285,7 @@ fn evaluate_keymap_profile<A: AppAction>(
     let scroll_allowed = !ui_gate.pointer_over_ui
         && !capture.is_owned_by(CaptureTargetId::UI_WIDGET);
     let scroll_y: f32 = if scroll_allowed {
-        wheel_events.read().map(|e| e.y).sum()
+        wheel_events.read().map(normalized_wheel_y).sum()
     } else {
         wheel_events.clear();
         0.0

@@ -381,7 +381,7 @@ fn camera_rig_orbit_and_ortho_system(
                     changed = true;
                 }
                 if scroll_y.abs() > f32::EPSILON {
-                    distance = (distance * (1.0 - scroll_y * 0.1)).clamp(1.0, 512.0);
+                    distance = apply_zoom_scroll(distance, scroll_y, 1.0, 512.0);
                     changed = true;
                 }
                 let (pos, rot) = orbit_pose(target, distance, ctrl.yaw, ctrl.pitch);
@@ -440,7 +440,7 @@ fn camera_rig_orbit_and_ortho_system(
                     changed = true;
                 }
                 if scroll_y.abs() > f32::EPSILON {
-                    scale = (scale * (1.0 - scroll_y * 0.1)).clamp(1.0, 256.0);
+                    scale = apply_zoom_scroll(scale, scroll_y, 1.0, 256.0);
                     changed = true;
                 }
                 let (pos, rot) =
@@ -459,9 +459,24 @@ fn camera_rig_orbit_and_ortho_system(
     }
 }
 
+/// Exponential zoom factor per normalized scroll notch (`e^∓0.08` ≈ 8%).
+const ZOOM_SCROLL_SENSITIVITY: f32 = 0.08;
+
+fn apply_zoom_scroll(value: f32, scroll_y: f32, min: f32, max: f32) -> f32 {
+    (value * (-scroll_y * ZOOM_SCROLL_SENSITIVITY).exp()).clamp(min, max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_scroll_is_gentle_and_symmetric() {
+        let zoomed_in = apply_zoom_scroll(32.0, 1.0, 1.0, 256.0);
+        assert!(zoomed_in < 32.0 && zoomed_in > 28.0);
+        let round_trip = apply_zoom_scroll(zoomed_in, -1.0, 1.0, 256.0);
+        assert!((round_trip - 32.0).abs() < 1e-4);
+    }
 
     #[test]
     fn orbit_pose_preserves_distance_and_looks_at_target() {

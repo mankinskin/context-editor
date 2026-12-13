@@ -580,18 +580,24 @@ fn intersect_sdf_leaf(
     neighbor_blend: bool,
 ) -> SdfHit {
     if sdf_type == 1u && !neighbor_blend {
-        let rd_len = length(rd_svo);
-        let rd_u   = rd_svo / rd_len;
-        let oc     = ro_svo - center;
-        let b      = dot(oc, rd_u);
-        let c      = dot(oc, oc) - half * half;
-        let disc   = b * b - c;
+        // Shift ray origin to the voxel AABB entry so |oc| <= sqrt(3) * half.
+        // Without this shift, distant ray origins (e.g. orthographic near=-1000
+        // where |ro - center| >> half) suffer catastrophic f32 cancellation in
+        // b*b - c because b^2 dwarfs half^2 by ~1e6.
+        let rd_len  = length(rd_svo);
+        let rd_u    = rd_svo / rd_len;
+        let p_enter = ro_svo + rd_svo * t_enter;
+        let oc      = p_enter - center;
+        let b       = dot(oc, rd_u);
+        let perp    = oc - rd_u * b;
+        let disc    = half * half - dot(perp, perp);
         if disc >= 0.0 {
-            let sqrt_d = sqrt(disc);
-            let t_near = (-b - sqrt_d) / rd_len;
-            let t_far  = (-b + sqrt_d) / rd_len;
-            if t_far > t_enter && t_near < t_exit {
-                return SdfHit(true, max(t_near, t_enter));
+            let sqrt_d  = sqrt(disc);
+            let dt_near = (-b - sqrt_d) / rd_len;
+            let dt_far  = (-b + sqrt_d) / rd_len;
+            let t_near  = t_enter + dt_near;
+            if dt_far > 0.0 && t_near < t_exit {
+                return SdfHit(true, t_enter + max(dt_near, 0.0));
             }
         }
         return SdfHit(false, t_exit);
