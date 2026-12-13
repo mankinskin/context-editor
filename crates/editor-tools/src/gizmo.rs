@@ -36,7 +36,7 @@ use crate::{
         LevelEditorAction,
         CAPTURE_GIZMO_HANDLE,
     },
-    selection::move_voxel_region,
+    selection::LiveVoxelMove,
     undo::VoxelUndoStack,
 };
 
@@ -521,9 +521,7 @@ enum ActiveDragTarget {
         initial_transforms: Vec<(Entity, Transform)>,
     },
     VoxelRegion {
-        min: IVec3,
-        max: IVec3,
-        delta_voxels: IVec3,
+        session: LiveVoxelMove,
     },
 }
 
@@ -554,8 +552,8 @@ impl GizmoDragState {
     /// Live integer voxel offset while dragging a selected voxel region.
     pub fn voxel_move_delta(&self) -> Option<IVec3> {
         match self.active.as_ref().map(|a| &a.target) {
-            Some(ActiveDragTarget::VoxelRegion { delta_voxels, .. }) => {
-                Some(*delta_voxels)
+            Some(ActiveDragTarget::VoxelRegion { session }) => {
+                Some(session.delta())
             },
             _ => None,
         }
@@ -774,24 +772,13 @@ fn gizmo_drag_system(
                         });
                     }
                 },
-                ActiveDragTarget::VoxelRegion {
-                    min,
-                    max,
-                    delta_voxels,
-                } => {
-                    if delta_voxels != IVec3::ZERO {
-                        if let (Some(mut svo), Some(mut v_undo)) =
-                            (voxel_world, voxel_undo)
-                        {
-                            let (new_min, new_max, _) = move_voxel_region(
-                                &mut svo,
-                                &mut v_undo,
-                                min,
-                                max,
-                                delta_voxels,
-                            );
-                            selected.set_voxel_region(new_min, new_max);
-                        }
+                ActiveDragTarget::VoxelRegion { session } => {
+                    if let (Some(svo), Some(mut v_undo)) =
+                        (voxel_world, voxel_undo)
+                    {
+                        let (new_min, new_max, _) =
+                            session.commit(&svo, &mut v_undo);
+                        selected.set_voxel_region(new_min, new_max);
                     }
                 },
             }
@@ -845,10 +832,11 @@ fn gizmo_drag_system(
                 ActiveDragTarget::Entities { initial_transforms }
             },
             GizmoTarget::VoxelRegion { min, max, .. } => {
+                let Some(ref svo) = voxel_world else {
+                    return;
+                };
                 ActiveDragTarget::VoxelRegion {
-                    min,
-                    max,
-                    delta_voxels: IVec3::ZERO,
+                    session: LiveVoxelMove::begin(svo, min, max),
                 }
             },
         };
@@ -911,9 +899,15 @@ fn gizmo_drag_system(
                         }
                     }
                 },
-                ActiveDragTarget::VoxelRegion { delta_voxels, .. } => {
-                    *delta_voxels =
+                ActiveDragTarget::VoxelRegion { session } => {
+                    let new_delta =
                         snap_voxel_delta(raw_offset, settings.grid_snap);
+                    if let Some(mut svo) = voxel_world {
+                        if session.update(&mut svo, new_delta) {
+                            let (cur_min, cur_max) = session.current_bounds();
+                            selected.set_voxel_region(cur_min, cur_max);
+                        }
+                    }
                 },
             }
         },
@@ -1007,26 +1001,22 @@ fn draw_transform_gizmo(
     let mode = target.effective_mode(settings.mode);
     let mut pivot = base_pivot;
 
-    // Draw live ghost AABB when dragging a voxel region.
+    // Draw origin-to-current offset guide while live-dragging a voxel region.
     if let Some(ActiveGizmoDrag {
-        target:
-            ActiveDragTarget::VoxelRegion {
-                min,
-                max,
-                delta_voxels,
-            },
+        pivot: drag_origin_pivot,
+        target: ActiveDragTarget::VoxelRegion { session },
         ..
     }) = &drag_state.active
     {
-        let offset = delta_voxels.as_vec3();
-        pivot = base_pivot + offset;
-        let ghost_color = LinearRgba::new(1.0, 0.85, 0.2, 1.0);
-        let ghost_min = (*min + *delta_voxels).as_vec3() - Vec3::splat(0.03);
-        let ghost_max =
-            (*max + *delta_voxels + IVec3::ONE).as_vec3() + Vec3::splat(0.03);
-        diagram.aabb(ghost_min, ghost_max, ghost_color, true);
-        if *delta_voxels != IVec3::ZERO {
-            diagram.line(base_pivot, pivot, ghost_color, true);
+        let delta = session.delta();
+        pivot = *drag_origin_pivot + delta.as_vec3();
+        let guide_color = LinearRgba::new(1.0, 0.85, 0.2, 1.0);
+        let (cur_min, cur_max) = session.current_bounds();
+        let box_min = cur_min.as_vec3() - Vec3::splat(0.03);
+        let box_max = (cur_max + IVec3::ONE).as_vec3() + Vec3::splat(0.03);
+        diagram.aabb(box_min, box_max, guide_color, true);
+        if delta != IVec3::ZERO {
+            diagram.line(*drag_origin_pivot, pivot, guide_color, true);
         }
     }
 

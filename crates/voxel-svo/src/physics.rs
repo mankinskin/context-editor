@@ -130,9 +130,35 @@ impl Plugin for PhysicsPlugin {
             .init_resource::<ChunkRebuildBudget>()
             .add_systems(
                 PostUpdate,
-                (dirty_chunks_propagation_system, rapier_rebuild_system)
-                    .chain(),
+                (
+                    configure_broad_phase_system,
+                    dirty_chunks_propagation_system,
+                    rapier_rebuild_system,
+                )
+                    .chain()
+                    .before(PhysicsSet::SyncBackend),
             );
+    }
+}
+
+/// Work around a `parry3d 0.25.3` incremental BVH optimization bug where
+/// `Bvh::optimize_incremental` can corrupt tree topology after bulk collider
+/// removals/insertions (e.g. switching world presets), causing infinite
+/// recursion in `Bvh::refit_recurse`.
+fn configure_broad_phase_system(
+    mut contexts: Query<
+        &mut RapierContextSimulation,
+        Added<RapierContextSimulation>,
+    >,
+) {
+    use bevy_rapier3d::rapier::geometry::{
+        BroadPhaseBvh,
+        BvhOptimizationStrategy,
+    };
+    for mut sim in contexts.iter_mut() {
+        sim.broad_phase = BroadPhaseBvh::with_optimization_strategy(
+            BvhOptimizationStrategy::None,
+        );
     }
 }
 
@@ -616,5 +642,76 @@ mod tests {
             fallen_y < 2.0,
             "dynamic body should fall through carved floor (< 2.0), got {fallen_y}"
         );
+    }
+
+    #[test]
+    fn rapid_preset_switching_does_not_overflow_bvh() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            PhysicsPlugin,
+        ));
+        app.insert_resource(TimestepMode::Fixed {
+            dt: 1.0 / 60.0,
+            substeps: 1,
+        });
+        app.insert_resource(VoxelWorld::new(12));
+
+        // Spawn Player Pawn collider like level-editor does.
+        app.world_mut().spawn((
+            Transform::from_xyz(2048.0, 1025.0, 2060.0),
+            RigidBody::KinematicPositionBased,
+            Collider::capsule_y(0.8, 0.3),
+        ));
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Transform::from_xyz(2048.0, 1030.0, 2060.0),
+        ));
+
+        let paint_grid = |app: &mut App, half_chunks: i32, y_layers: i32| {
+            app.world_mut()
+                .resource_mut::<ChunkColliderMap>()
+                .request_reset();
+            let mut vw = VoxelWorld::new(12);
+            for cx in -half_chunks..half_chunks {
+                for cz in -half_chunks..half_chunks {
+                    for ly in 0..y_layers {
+                        let pos = IVec3::new(
+                            2048 + cx * 16 + 1,
+                            1024 - ly * 16 + 1,
+                            2048 + cz * 16 + 1,
+                        );
+                        vw.set_voxel(pos, red());
+                    }
+                }
+            }
+            *app.world_mut().resource_mut::<VoxelWorld>() = vw;
+        };
+
+        // Simulate rapid preset switches: Terrain -> Flat -> Caves -> Empty -> Caves.
+        for cycle in 0..4 {
+            paint_grid(&mut app, 7, 2); // ~392 chunks
+            for _ in 0..3 {
+                app.update();
+            }
+            paint_grid(&mut app, 6, 2); // ~288 chunks
+            for _ in 0..2 {
+                app.update();
+            }
+            // Empty preset
+            app.world_mut()
+                .resource_mut::<ChunkColliderMap>()
+                .request_reset();
+            *app.world_mut().resource_mut::<VoxelWorld>() = VoxelWorld::new(12);
+            for _ in 0..(1 + cycle % 2) {
+                app.update();
+            }
+            // Caves preset immediately after Empty
+            paint_grid(&mut app, 6, 2);
+            for _ in 0..6 {
+                app.update();
+            }
+        }
     }
 }

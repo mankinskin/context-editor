@@ -60,6 +60,7 @@ pub use selection::{
     move_voxel_region,
     rotate_voxel_region_y90,
     BoxSelectState,
+    LiveVoxelMove,
     MirrorAxis,
     NonPickable,
     PickBounds,

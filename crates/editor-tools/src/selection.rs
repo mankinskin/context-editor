@@ -458,6 +458,161 @@ pub fn move_voxel_region(
     (new_lo, new_hi, clip.voxels.len())
 }
 
+/// Non-destructive live voxel-region move session used while dragging the
+/// transform gizmo.
+///
+/// Snapshots the source voxels on drag start and tracks the exact voxels
+/// displaced at the current preview offset so intermediate positions traversed
+/// during a drag never permanently clobber background voxels. On release,
+/// [`Self::commit`] pushes a single atomic [`VoxelStroke`] onto
+/// [`VoxelUndoStack`].
+#[derive(Clone, Debug)]
+pub struct LiveVoxelMove {
+    orig_min: IVec3,
+    orig_max: IVec3,
+    source_voxels: Vec<(IVec3, VoxelMaterial)>,
+    displaced: Vec<(IVec3, Option<VoxelMaterial>)>,
+    cleared_source: bool,
+    delta: IVec3,
+}
+
+impl LiveVoxelMove {
+    /// Snapshot all occupied voxels in the inclusive `[min, max]` region.
+    pub fn begin(
+        world: &VoxelWorld,
+        min: IVec3,
+        max: IVec3,
+    ) -> Self {
+        let orig_min = min.min(max);
+        let orig_max = min.max(max);
+        let mut source_voxels = Vec::new();
+        for z in orig_min.z..=orig_max.z {
+            for y in orig_min.y..=orig_max.y {
+                for x in orig_min.x..=orig_max.x {
+                    let pos = IVec3::new(x, y, z);
+                    if let Some(mat) = world.get_voxel(pos) {
+                        source_voxels.push((pos, mat));
+                    }
+                }
+            }
+        }
+        Self {
+            orig_min,
+            orig_max,
+            source_voxels,
+            displaced: Vec::new(),
+            cleared_source: false,
+            delta: IVec3::ZERO,
+        }
+    }
+
+    pub fn delta(&self) -> IVec3 {
+        self.delta
+    }
+
+    pub fn orig_bounds(&self) -> (IVec3, IVec3) {
+        (self.orig_min, self.orig_max)
+    }
+
+    pub fn current_bounds(&self) -> (IVec3, IVec3) {
+        (self.orig_min + self.delta, self.orig_max + self.delta)
+    }
+
+    /// Move the live preview to `new_delta` (relative to the drag start).
+    ///
+    /// Restores any background voxels displaced at the previous preview offset
+    /// before stamping the moved voxels at `new_delta`. Returns `true` if the
+    /// offset changed.
+    pub fn update(
+        &mut self,
+        world: &mut VoxelWorld,
+        new_delta: IVec3,
+    ) -> bool {
+        if new_delta == self.delta {
+            return false;
+        }
+
+        // 1. Restore voxels displaced at the previous preview offset.
+        for (pos, prev) in self.displaced.drain(..) {
+            match prev {
+                Some(mat) => world.set_voxel(pos, mat),
+                None => world.remove_voxel(pos),
+            }
+        }
+
+        // 2. Returning to origin restores the source voxels cleanly.
+        if new_delta == IVec3::ZERO {
+            if self.cleared_source {
+                for &(pos, mat) in &self.source_voxels {
+                    world.set_voxel(pos, mat);
+                }
+                self.cleared_source = false;
+            }
+            self.delta = IVec3::ZERO;
+            return true;
+        }
+
+        // 3. Clear source cells once before stamping at the new offset.
+        if !self.cleared_source {
+            for &(pos, _) in &self.source_voxels {
+                world.remove_voxel(pos);
+            }
+            self.cleared_source = true;
+        }
+
+        // 4. Record displaced cells and write moved voxels at `orig + new_delta`.
+        self.displaced.reserve(self.source_voxels.len());
+        for &(orig_pos, mat) in &self.source_voxels {
+            let dst = orig_pos + new_delta;
+            let prev = world.get_voxel(dst);
+            self.displaced.push((dst, prev));
+            world.set_voxel(dst, mat);
+        }
+
+        self.delta = new_delta;
+        true
+    }
+
+    /// Finalize the live move and push a single atomic [`VoxelStroke`] onto
+    /// `undo` (no-op if `delta == IVec3::ZERO` or the selection was empty).
+    pub fn commit(
+        self,
+        world: &VoxelWorld,
+        undo: &mut VoxelUndoStack,
+    ) -> (IVec3, IVec3, usize) {
+        let bounds = self.current_bounds();
+        if self.delta == IVec3::ZERO || self.source_voxels.is_empty() {
+            return (bounds.0, bounds.1, 0);
+        }
+
+        let mut before_map: std::collections::HashMap<
+            IVec3,
+            Option<VoxelMaterial>,
+        > = std::collections::HashMap::with_capacity(
+            self.source_voxels.len() + self.displaced.len(),
+        );
+        for &(pos, mat) in &self.source_voxels {
+            before_map.insert(pos, Some(mat));
+        }
+        for &(dst, prev) in &self.displaced {
+            before_map.entry(dst).or_insert(prev);
+        }
+
+        let mut edits = Vec::with_capacity(before_map.len());
+        for (pos, before) in before_map {
+            let after = world.get_voxel(pos);
+            if before != after {
+                edits.push(crate::undo::VoxelEdit { pos, before, after });
+            }
+        }
+        undo.push_stroke(crate::undo::VoxelStroke {
+            label: "Move Voxel Region".into(),
+            edits,
+        });
+        (bounds.0, bounds.1, self.source_voxels.len())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Box-Select Drag State & Plugin
 // ---------------------------------------------------------------------------
@@ -1089,6 +1244,69 @@ mod tests {
         assert_eq!(moved_y, 4);
         assert_eq!(svo.get_voxel(IVec3::new(12, 10, 10)), None);
         assert_eq!(svo.get_voxel(IVec3::new(12, 15, 10)), Some(red));
+    }
+
+    #[test]
+    fn live_voxel_move_updates_in_place_restores_obstacles_and_commits_single_undo(
+    ) {
+        let mut svo = VoxelWorld::new(6);
+        let mut undo = VoxelUndoStack::default();
+        let red = VoxelMaterial::new(220, 40, 40, 16);
+        let blue = VoxelMaterial::new(40, 80, 220, 16);
+        let wall = VoxelMaterial::new(140, 140, 140, 24);
+
+        // Source strip at X = 10..=11, obstacle wall at X = 12.
+        svo.set_voxel(IVec3::new(10, 10, 10), red);
+        svo.set_voxel(IVec3::new(11, 10, 10), blue);
+        svo.set_voxel(IVec3::new(12, 10, 10), wall);
+
+        let mut session = LiveVoxelMove::begin(
+            &svo,
+            IVec3::new(10, 10, 10),
+            IVec3::new(11, 10, 10),
+        );
+
+        // Step 1: drag +1 (overlapping self AND wall at X = 12).
+        assert!(session.update(&mut svo, IVec3::new(1, 0, 0)));
+        assert_eq!(svo.get_voxel(IVec3::new(10, 10, 10)), None);
+        assert_eq!(svo.get_voxel(IVec3::new(11, 10, 10)), Some(red));
+        assert_eq!(svo.get_voxel(IVec3::new(12, 10, 10)), Some(blue));
+
+        // Step 2: drag past the wall to +3 — wall at X = 12 must be restored!
+        assert!(session.update(&mut svo, IVec3::new(3, 0, 0)));
+        assert_eq!(svo.get_voxel(IVec3::new(12, 10, 10)), Some(wall));
+        assert_eq!(svo.get_voxel(IVec3::new(13, 10, 10)), Some(red));
+        assert_eq!(svo.get_voxel(IVec3::new(14, 10, 10)), Some(blue));
+
+        // Step 3: drag back to +1 (overlapping release) and commit.
+        assert!(session.update(&mut svo, IVec3::new(1, 0, 0)));
+        let (nmin, nmax, count) = session.commit(&svo, &mut undo);
+        assert_eq!(nmin, IVec3::new(11, 10, 10));
+        assert_eq!(nmax, IVec3::new(12, 10, 10));
+        assert_eq!(count, 2);
+        assert_eq!(undo.undo_len(), 1);
+
+        // Single undo restores source AND wall at X = 12.
+        assert!(undo.undo(&mut svo));
+        assert_eq!(svo.get_voxel(IVec3::new(10, 10, 10)), Some(red));
+        assert_eq!(svo.get_voxel(IVec3::new(11, 10, 10)), Some(blue));
+        assert_eq!(svo.get_voxel(IVec3::new(12, 10, 10)), Some(wall));
+        assert_eq!(svo.get_voxel(IVec3::new(13, 10, 10)), None);
+
+        // Dragging out and back to zero produces 0 undo strokes.
+        let mut cancel_session = LiveVoxelMove::begin(
+            &svo,
+            IVec3::new(10, 10, 10),
+            IVec3::new(11, 10, 10),
+        );
+        assert!(cancel_session.update(&mut svo, IVec3::new(2, 0, 0)));
+        assert!(cancel_session.update(&mut svo, IVec3::ZERO));
+        assert_eq!(svo.get_voxel(IVec3::new(10, 10, 10)), Some(red));
+        assert_eq!(svo.get_voxel(IVec3::new(11, 10, 10)), Some(blue));
+        assert_eq!(svo.get_voxel(IVec3::new(12, 10, 10)), Some(wall));
+        let undo_before = undo.undo_len();
+        cancel_session.commit(&svo, &mut undo);
+        assert_eq!(undo.undo_len(), undo_before);
     }
 
     #[test]

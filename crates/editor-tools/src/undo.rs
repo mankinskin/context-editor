@@ -101,6 +101,22 @@ impl VoxelUndoStack {
         }
     }
 
+    /// Push a pre-built stroke onto the undo stack if non-empty.
+    pub fn push_stroke(
+        &mut self,
+        stroke: VoxelStroke,
+    ) {
+        self.commit_stroke();
+        if stroke.edits.is_empty() {
+            return;
+        }
+        self.redo.clear();
+        self.undo.push(stroke);
+        if self.undo.len() > self.max_history {
+            self.undo.remove(0);
+        }
+    }
+
     pub fn has_active_stroke(&self) -> bool {
         self.active.is_some()
     }
