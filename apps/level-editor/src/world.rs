@@ -164,6 +164,15 @@ struct TelemetrySnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+struct BlueprintEntry {
+    id: String,
+    name: String,
+    dimensions: [u32; 3],
+    dag_nodes: usize,
+    sockets: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct LevelEditorSnapshot {
     editor_enabled: bool,
     active_tool: EditorTool,
@@ -179,6 +188,8 @@ struct LevelEditorSnapshot {
     voxel_region: Option<(IVec3, IVec3)>,
     voxel_move_delta: Option<IVec3>,
     clipboard_voxels: usize,
+    blueprints: Vec<BlueprintEntry>,
+    selected_blueprint_id: Option<String>,
     inspector_sections: Vec<InspectorSection>,
     logs: Vec<LogEntry>,
 }
@@ -201,6 +212,8 @@ impl Default for LevelEditorSnapshot {
             voxel_region: None,
             voxel_move_delta: None,
             clipboard_voxels: 0,
+            blueprints: Vec::new(),
+            selected_blueprint_id: None,
             inspector_sections: Vec::new(),
             logs: Vec::new(),
         }
@@ -228,6 +241,10 @@ enum LevelEditorCommand {
     SelectionRotateY,
     SelectionMirror(MirrorAxis),
     SelectionClear,
+    ExtractBlueprint,
+    SelectBlueprint(String),
+    StampBlueprint(String),
+    DeleteBlueprint(String),
     ApplyPreset(usize),
     SetPaletteOpen(bool),
     ClearLogs,
@@ -939,6 +956,121 @@ fn process_editor_hud_commands(world: &mut World) {
                     msg,
                 );
             },
+            LevelEditorCommand::ExtractBlueprint => {
+                let region = world.resource::<SelectedEntities>().voxel_region;
+                if let Some((min, max)) = region {
+                    let (id, name) = world
+                        .resource_mut::<editor_tools::BlueprintLibrary>()
+                        .next_generated_identity();
+                    let bp = {
+                        let svo = world.resource::<VoxelWorld>();
+                        editor_tools::extract_blueprint_from_region(
+                            &svo,
+                            min,
+                            max,
+                            id,
+                            name,
+                            vec!["extracted".to_string()],
+                            Vec::new(),
+                        )
+                    };
+                    if let Some(bp) = bp {
+                        let msg = format!(
+                            "Extracted {} ({}×{}×{}, {} DAG nodes)",
+                            bp.name,
+                            bp.dimensions[0],
+                            bp.dimensions[1],
+                            bp.dimensions[2],
+                            bp.svo.nodes.len()
+                        );
+                        world
+                            .resource_mut::<editor_tools::BlueprintLibrary>()
+                            .insert(bp);
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "blueprint",
+                            msg,
+                        );
+                    }
+                }
+            },
+            LevelEditorCommand::SelectBlueprint(id) => {
+                world
+                    .resource_mut::<editor_tools::BlueprintLibrary>()
+                    .selected_id = Some(id);
+            },
+            LevelEditorCommand::StampBlueprint(id) => {
+                let bp = world
+                    .resource::<editor_tools::BlueprintLibrary>()
+                    .get(&id)
+                    .cloned();
+                if let Some(bp) = bp {
+                    let origin = world
+                        .resource::<SelectedEntities>()
+                        .voxel_region
+                        .map(|(min, max)| {
+                            let lo = min.min(max);
+                            let hi = min.max(max);
+                            IVec3::new(hi.x + 2, lo.y, lo.z)
+                        })
+                        .or_else(|| {
+                            world
+                                .resource::<VoxelHit>()
+                                .hit
+                                .as_ref()
+                                .map(|h| h.cell + h.normal.round().as_ivec3())
+                        })
+                        .unwrap_or_else(|| {
+                            IVec3::new(
+                                super::bootstrap::SCENE_X as i32,
+                                super::bootstrap::FLOOR_Y as i32,
+                                super::bootstrap::SCENE_Z as i32 + 12,
+                            )
+                        });
+                    let stamped = world.resource_scope(
+                        |world, mut undo: Mut<VoxelUndoStack>| {
+                            let mut svo = world.resource_mut::<VoxelWorld>();
+                            editor_tools::stamp_blueprint_into_world(
+                                &mut svo, &mut undo, &bp, origin,
+                            )
+                        },
+                    );
+                    let dims = IVec3::new(
+                        bp.dimensions[0] as i32,
+                        bp.dimensions[1] as i32,
+                        bp.dimensions[2] as i32,
+                    );
+                    world
+                        .resource_mut::<SelectedEntities>()
+                        .set_voxel_region(origin, origin + dims - IVec3::ONE);
+                    let msg = format!(
+                        "Stamped {} ({stamped} voxels) at {origin}",
+                        bp.name
+                    );
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "blueprint",
+                        msg,
+                    );
+                }
+            },
+            LevelEditorCommand::DeleteBlueprint(id) => {
+                if world
+                    .resource_mut::<editor_tools::BlueprintLibrary>()
+                    .remove(&id)
+                {
+                    let msg = format!("Removed blueprint {id}");
+                    world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                    world.resource::<LogRingBuffer>().push(
+                        CapturedLogLevel::Info,
+                        "blueprint",
+                        msg,
+                    );
+                }
+            },
             LevelEditorCommand::ApplyPreset(index) => {
                 if let Some(name) = world_preset_names().get(index).cloned() {
                     apply_registered_preset(index as u32, world);
@@ -1138,6 +1270,24 @@ fn sync_editor_hud_state(world: &mut World) {
         clipboard_voxels: world
             .get_resource::<VoxelClipboard>()
             .map_or(0, VoxelClipboard::voxel_count),
+        blueprints: world
+            .get_resource::<editor_tools::BlueprintLibrary>()
+            .map(|lib| {
+                lib.items
+                    .iter()
+                    .map(|bp| BlueprintEntry {
+                        id: bp.id.clone(),
+                        name: bp.name.clone(),
+                        dimensions: bp.dimensions,
+                        dag_nodes: bp.svo.nodes.len(),
+                        sockets: bp.sockets.len(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        selected_blueprint_id: world
+            .get_resource::<editor_tools::BlueprintLibrary>()
+            .and_then(|lib| lib.selected_id.clone()),
         inspector_sections,
         logs,
     };
@@ -1305,6 +1455,13 @@ fn palette_actions(
             shortcut: None,
         },
         PaletteAction {
+            id: "extract-blueprint".into(),
+            label: "Extract Blueprint from Selection".into(),
+            description: Some("Save the active voxel region as a reusable .svo AssetBlueprint".into()),
+            category: "Assets".into(),
+            shortcut: None,
+        },
+        PaletteAction {
             id: "save-svo".into(),
             label: "Save Scene (.svo)".into(),
             description: Some("Serialize the live SVO voxel world to .svo bytes".into()),
@@ -1379,6 +1536,9 @@ fn dispatch_palette_action(
         "scale-050" => sender.send(LevelEditorCommand::SetRenderScale(0.5)),
         "scale-100" => sender.send(LevelEditorCommand::SetRenderScale(1.0)),
         "toggle-gizmo" => sender.send(LevelEditorCommand::ToggleTestGizmo),
+        "extract-blueprint" => {
+            sender.send(LevelEditorCommand::ExtractBlueprint)
+        },
         "save-svo" => sender.send(LevelEditorCommand::SaveSvo),
         "load-svo" => sender.send(LevelEditorCommand::LoadSvo),
         _ => {},
@@ -1770,6 +1930,73 @@ fn sandbox_root_ui() -> Element {
                         }
                     }
 
+                    // Asset Browser (.svo Blueprints)
+                    TreeSection {
+                        label: "Asset Browser".to_string(),
+                        default_open: true,
+                        div { class: "space-y-2 pt-1",
+                            div { class: "flex flex-wrap gap-1",
+                                ActionButton {
+                                    id: Some("btn-bp-extract".to_string()),
+                                    label: "Extract Selection",
+                                    description: "Extract the active voxel region as a reusable .svo AssetBlueprint",
+                                    disabled: s.voxel_region.is_none(),
+                                    onclick: move |_| send(LevelEditorCommand::ExtractBlueprint),
+                                }
+                            }
+                            if s.blueprints.is_empty() {
+                                p { class: "text-[11px] font-mono text-slate-400",
+                                    "No blueprints saved yet"
+                                }
+                            } else {
+                                div { class: "space-y-1",
+                                    for bp in s.blueprints.iter() {
+                                        {
+                                            let bp_id = bp.id.clone();
+                                            let bp_id_sel = bp.id.clone();
+                                            let bp_id_del = bp.id.clone();
+                                            let is_sel = s.selected_blueprint_id.as_deref() == Some(bp.id.as_str());
+                                            let row_cls = if is_sel {
+                                                "flex items-center justify-between gap-1 px-1.5 py-1 rounded bg-sky-500/20 border border-sky-400/40"
+                                            } else {
+                                                "flex items-center justify-between gap-1 px-1.5 py-1 rounded bg-white/5 border border-white/10"
+                                            };
+                                            let dims = bp.dimensions;
+                                            let nodes = bp.dag_nodes;
+                                            let name = bp.name.clone();
+                                            rsx! {
+                                                div {
+                                                    key: "{bp.id}",
+                                                    class: "{row_cls}",
+                                                    button {
+                                                        class: "text-left flex-1 min-w-0",
+                                                        onclick: move |_| send(LevelEditorCommand::SelectBlueprint(bp_id_sel.clone())),
+                                                        div { class: "text-[11px] font-medium text-slate-100 truncate", "{name}" }
+                                                        div { class: "text-[10px] font-mono text-slate-400",
+                                                            "{dims[0]}×{dims[1]}×{dims[2]} · {nodes} DAG"
+                                                        }
+                                                    }
+                                                    button {
+                                                        id: "btn-bp-stamp-{bp.id}",
+                                                        class: "px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 border border-emerald-400/30",
+                                                        onclick: move |_| send(LevelEditorCommand::StampBlueprint(bp_id.clone())),
+                                                        "Stamp"
+                                                    }
+                                                    button {
+                                                        class: "px-1 py-0.5 rounded text-[10px] text-slate-400 hover:text-rose-300",
+                                                        title: "Remove blueprint",
+                                                        onclick: move |_| send(LevelEditorCommand::DeleteBlueprint(bp_id_del.clone())),
+                                                        "×"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // World Presets
                     TreeSection {
                         label: "World Presets".to_string(),
@@ -1878,6 +2105,7 @@ pub fn run() {
         app.init_resource::<SavedSvoSlot>();
         app.init_resource::<EditModeCameraMemory>();
         app.init_resource::<TelemetryThrottle>();
+        app.insert_resource(seed_starter_blueprints());
         app.add_plugins((
             KernelInputPlugin::new(
                 &PROFILE_EDIT_FREEFLY,
@@ -1960,4 +2188,79 @@ fn draw_physics_drop_bodies(
         diagram.line(c - Vec3::Y * 0.4, c + Vec3::Y * 0.4, body.color, true);
         diagram.line(c - Vec3::Z * 0.4, c + Vec3::Z * 0.4, body.color, true);
     }
+}
+
+/// Seed two starter `.svo` blueprints (`Stone Pillar` and `Wood Crate`) so the
+/// Asset Browser is immediately populated for stamping and testing.
+fn seed_starter_blueprints() -> editor_tools::BlueprintLibrary {
+    use voxel_svo::{
+        AssetBlueprint,
+        BlueprintSocket,
+        VoxelMaterial,
+    };
+
+    let mut lib = editor_tools::BlueprintLibrary::default();
+
+    // 1. Stone Pillar (3×6×3 with a top turret/torch mount socket)
+    let mut pillar_world = VoxelWorld::new(4);
+    let stone = VoxelMaterial::new(135, 138, 145, 24);
+    let trim = VoxelMaterial::new(175, 165, 140, 20);
+    for x in 0..3 {
+        for z in 0..3 {
+            pillar_world.set_voxel(IVec3::new(x, 0, z), trim);
+            pillar_world.set_voxel(IVec3::new(x, 5, z), trim);
+        }
+    }
+    for y in 1..5 {
+        pillar_world.set_voxel(IVec3::new(1, y, 1), stone);
+        pillar_world.set_voxel(IVec3::new(0, y, 1), stone);
+        pillar_world.set_voxel(IVec3::new(2, y, 1), stone);
+        pillar_world.set_voxel(IVec3::new(1, y, 0), stone);
+        pillar_world.set_voxel(IVec3::new(1, y, 2), stone);
+    }
+    if let Some(bp) = AssetBlueprint::from_world_region(
+        &pillar_world,
+        IVec3::ZERO,
+        IVec3::new(2, 5, 2),
+        "starter-stone-pillar",
+        "Stone Pillar",
+        vec!["structure".into(), "starter".into()],
+        vec![BlueprintSocket {
+            name: "top_mount".into(),
+            kind: "turret".into(),
+            local_pos: [1.5, 6.0, 1.5],
+            local_forward: [0.0, 0.0, -1.0],
+        }],
+    ) {
+        lib.insert(bp);
+    }
+
+    // 2. Wood Crate (3×3×3 reinforced cube)
+    let mut crate_world = VoxelWorld::new(3);
+    let wood = VoxelMaterial::new(170, 125, 75, 20);
+    let iron = VoxelMaterial::new_metallic(95, 100, 110, 10, true);
+    for x in 0..3 {
+        for y in 0..3 {
+            for z in 0..3 {
+                let edges = (x == 0 || x == 2) as u8
+                    + (y == 0 || y == 2) as u8
+                    + (z == 0 || z == 2) as u8;
+                let mat = if edges >= 2 { iron } else { wood };
+                crate_world.set_voxel(IVec3::new(x, y, z), mat);
+            }
+        }
+    }
+    if let Some(bp) = AssetBlueprint::from_world_region(
+        &crate_world,
+        IVec3::ZERO,
+        IVec3::new(2, 2, 2),
+        "starter-wood-crate",
+        "Wood Crate",
+        vec!["prop".into(), "starter".into()],
+        Vec::new(),
+    ) {
+        lib.insert(bp);
+    }
+
+    lib
 }

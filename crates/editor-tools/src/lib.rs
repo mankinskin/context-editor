@@ -2,6 +2,7 @@
 //! overlay, free-fly/FPS camera controller, and graphics debugger panel.
 
 pub mod advanced_tools;
+pub mod blueprint;
 pub mod camera_rig;
 pub mod character;
 pub mod core;
@@ -15,6 +16,11 @@ pub mod undo;
 pub mod ux;
 pub mod wireframe_overlay;
 
+pub use blueprint::{
+    extract_blueprint_from_region,
+    stamp_blueprint_into_world,
+    BlueprintLibrary,
+};
 pub use camera_rig::{
     CameraBookmark,
     CameraModeKind,

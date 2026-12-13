@@ -12,6 +12,9 @@ pub mod world;
 pub const CHUNK_SIZE: u32 = 16;
 
 pub use svo::{
+    AssetBlueprint,
+    BlueprintIoError,
+    BlueprintSocket,
     OctreeNode,
     VoxelMaterial,
     VoxelWorld,

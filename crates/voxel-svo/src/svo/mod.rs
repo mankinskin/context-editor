@@ -14,6 +14,7 @@
 
 use bevy::prelude::*;
 
+mod blueprint;
 mod dag;
 mod interior;
 mod io;
@@ -24,6 +25,12 @@ mod types;
 
 pub mod paging;
 
+pub use blueprint::{
+    AssetBlueprint,
+    BlueprintIoError,
+    BlueprintSocket,
+    BLUEPRINT_FORMAT_VERSION,
+};
 pub use dag::{
     CompressedSvo,
     CompressionStats,
