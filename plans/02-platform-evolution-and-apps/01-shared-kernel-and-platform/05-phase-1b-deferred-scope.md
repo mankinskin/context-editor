@@ -36,8 +36,9 @@ To avoid over-engineering before [Phase 2](../02-level-asset-editor-debugger/REA
    - Coarse 1/4-res beam pre-pass for M6 deep-world primary ray acceleration.
 7. **Audio & Lightweight VFX/Particle Kernel Contract** (needed for M1 personal roguelike shooter combat feel):
    - Spatialized/2D sound-effect playback and lightweight ballistic muzzle/impact/splinter particle + decal emitters behind a Web + Native compatible kernel facade (no blocking audio stalls on WASM autoplay unlock).
-8. **Scene / Project Persistence & Cross-Platform File I/O Adapter** (shared by `apps/level-editor` Task 2.8 and `apps/strategy-rpg` M1+):
-   - Versioned `SceneManifest` container (world SVO + `VoxelVolumeInstance` transforms/asset refs/socket links + lights + camera bookmarks + app-specific metadata) backed by a unified `StorageBackend` trait (`std::fs` on Native; OPFS / IndexedDB / browser download-upload on `wasm32`).
+8. **Task `1B.8` — Shared Asset Store, `.svob` `AssetLoader` & Reference-Based `.ctxscene` v2** ([07-task-1b8-asset-store-and-ctxscene-v2.md](./07-task-1b8-asset-store-and-ctxscene-v2.md), shared by `apps/level-editor` and `apps/strategy-rpg` M1+):
+   - Upgrade `SceneManifest` (`.ctxscene`) to v2 referencing external `.svob` URIs (`SceneAssetRef`) instead of embedding duplicate blueprint blobs, with strict missing-asset load validation and CoW-dirty asset save handling.
+   - Add a Bevy `.svob` `AssetLoader`, unified `StorageBackend` (`std::fs` on Native; Trunk-served `assets/` + OPFS/IndexedDB + download/upload on `wasm32`), standalone `.svob` Asset Browser save/load, retirement of user-facing `.svo`, and migration of hardcoded procedural assets/presets into a shared workspace `assets/` directory.
 9. **Headless `wgpu` Compute Readback Tests** (automated GPU pixel/depth assertions without a browser).
 10. **N-Dimensional / SVDAG Bridge (`SvdagBuilder` / `ContainmentVolume`)** (long-term convergence once `context-stack`'s dD Hasse/SVDAG research matures).
 

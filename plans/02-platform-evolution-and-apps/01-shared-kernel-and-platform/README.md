@@ -21,6 +21,7 @@ All three target applications — **Level & Asset Editor and Debugger**, **Conte
 | [04-phase-1a-task-breakdown.md](./04-phase-1a-task-breakdown.md) | **Completed (`4a30b5f`):** Core `1A.1` (`ui-shell` widgets), `1A.2` (camera rig + resize), `1A.3` (`diagram-render`), and `1A.4` (`kernel-introspect`) |
 | [06-phase-1a5-schema-introspection-and-keymaps.md](./06-phase-1a5-schema-introspection-and-keymaps.md) | **Completed (`8e511f0`):** Exhaustive `#[derive(Inspectable)]` with compile-time `UiSceneSpec::validate()` ownership, dedicated standalone `crates/kernel-input/` layered keymaps with `const fn` collision checking, in-game `HudOverlayLayout` + tooltips, and deduplicated `level-editor` panels |
 | [05-phase-1b-deferred-scope.md](./05-phase-1b-deferred-scope.md) | **Deferred Just-in-Time (for Phases 3 & 4):** `TimelineScrubber`, `ProjectedOverlayLayer`, `kernel-replay`, instanced 3D diagram hulls, dense leaf bricks / `BrickPool`, and SVDAG bridge |
+| [07-task-1b8-asset-store-and-ctxscene-v2.md](./07-task-1b8-asset-store-and-ctxscene-v2.md) | **Planned (Pre-Phase 4 M1):** Shared workspace `assets/` store, Bevy `.svob` `AssetLoader`, cross-platform `StorageBackend`, reference-based `.ctxscene` v2, and migration of hardcoded procedural assets to persistent `.svob`/`.ctxscene` files |
 
 See also: [Verification Strategy](../VERIFICATION-STRATEGY.md).
 
