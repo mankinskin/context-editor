@@ -1,78 +1,61 @@
-# Repository Agent Workflow Instructions — `context-editor`
+# Repository Instructions — `context-editor`
 
-> Living playbook of high-confidence build, test, architecture, and verification rules for `mankinskin/context-editor` (Bevy 0.18 + Dioxus 0.7 + SVO/Block-DAG shared-kernel platform).
-
----
-
-## 1. Build, Test & Verification Commands (L1–L4)
-
-Follow the 4-layer verification pyramid in `plans/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md`:
-
-- **L1 (Targeted Rust & WASM Gates — run on every code change):**
-  - `cargo test -p voxel-svo --features rapier`
-  - `cargo test -p voxel-render --features voxel-svo/rapier` *(note: `--features voxel-svo/rapier` is required)*
-  - `cargo test -p editor-tools --features voxel-svo/rapier` *(note: `--features voxel-svo/rapier` is required)*
-  - `cargo test -p kernel-input`
-  - `cargo test -p kernel-introspect`
-  - `cargo test -p ui-shell --features native-ui`
-  - `cargo check --workspace --target wasm32-unknown-unknown`
-- **L2 (Automated Browser Behavioral E2E & Visual Baselines):**
-  - Behavioral E2E suite (fast mechanical regression check, serves prebuilt `dist/` with `?e2e=1`):
-    `cd apps/level-editor/e2e && npm run test:behavioral`
-    *(Supports `-- --list`, `-- --only T5` / `-- --only T3,T5`, `-- --grep orbit`, `-- --build` to run `trunk build` first, or `-- --url http://127.0.0.1:8090` to reuse a running server. Prefer `-- --only <ID>` when iterating on a specific test to save CPU.)*
-  - Visual pixel-diff baseline:
-    `cd apps/level-editor/e2e && npm run verify-visual-baseline`
-    *(Supports `-- --build`, `-- --url <url>`, and `-- --update`.)*
-- **L3 (Live Agent Browser Verification):**
-  - For every UI- or render-visible change, verify interactively in Chromium/Playwright: zero console errors, zero WASM panics, zero WebGPU validation errors, and visual screenshot confirmation.
-- **L4 (Human Checkpoint):**
-  - Pause at milestone boundaries for hands-on testing on Web (`wasm32`) and Native (`native-ui`).
+> Durable architectural principles, project map, and workflow guidelines for `mankinskin/context-editor`.
+> For exact subsystem contracts and code anchors, consult `.workflow-tools/spec/`. For roadmap and task specifications, consult `plans/` and `research/`.
 
 ---
 
-## 2. `trunk serve` & WASM Rebuild Quirks
+## 1. Project Overview & Ecosystem
 
-- `trunk serve` in `apps/level-editor/` watches files under `apps/level-editor/` (including `index.html`).
-- **Important:** Edits under `crates/` do **not** always trigger an automatic rebuild in a running `trunk serve`. After editing files under `crates/`, trigger an `IN_CLOSE_WRITE` event on `apps/level-editor/src/main.rs` (e.g., read & rewrite `main.rs` unchanged) or restart `trunk serve`, and confirm the new WASM bundle finished compiling before testing in the browser.
-- When launching `trunk serve` for a live check, prefer keeping it attached unless the user needs it across turns; never kill processes by name (`pkill`/`killall`) — always use specific PIDs.
+`context-editor` is a shared-kernel, real-time 3D voxel + UI platform built with **Bevy** and **Dioxus**, targeting both **Web (`wasm32` / WebGPU)** and **Native desktop**.
 
----
-
-## 3. Hard Architectural & Kernel Invariants
-
-1. **WebGPU Storage Buffer Budget (`≤ 8` per shader stage):**
-   - `crates/voxel-render/src/svo_ray_march.wgsl` `group(0)` must stay within WebGPU's guaranteed `maxStorageBuffersPerShaderStage = 8` minimum (currently 3; Task 2.7b adds 3 for TLAS = 6 total).
-2. **Ray-Marching `f32` Precision (Orthographic & Distant Origins):**
-   - Never evaluate analytical ray–sphere intersections from an unshifted origin (orthographic `near = -1000` causes catastrophic cancellation of `b² - c`). Always shift to `p_enter = ro + rd * t_enter` and use the perpendicular-distance discriminant `disc = r² - dot(perp, perp)`.
-3. **Scroll Normalization & Camera Controls:**
-   - Normalize `MouseScrollUnit::Pixel` by `/ 100.0` in `crates/kernel-input/src/lib.rs` (browsers emit `±100–120 px` per notch). Use symmetric exponential zoom (`(-scroll_y * k).exp()`).
-   - Keep `camera_rig` systems taking `time: Option<Res<Time>>` where practical so minimal ECS unit-test apps without `TimePlugin` continue passing.
-4. **Web Viewport Pointer Capture & Stuck-Key Prevention:**
-   - `apps/level-editor/index.html` must maintain `setPointerCapture` on `#bevy-canvas`, `body[data-canvas-dragging="true"] .ui-interactive { pointer-events: none !important; }` (cleared on `setTimeout(..., 0)` after `pointerup`/`pointercancel` and `blur`), and window-level `contextmenu` suppression outside true text inputs.
-   - `flush_core_on_focus_loss` in `crates/kernel-input/src/lib.rs` must reset raw `ButtonInput<KeyCode>` and `ButtonInput<MouseButton>` on `WindowFocused(false)`.
-5. **Single-Owner Introspection & Compile-Time Keymaps:**
-   - Every `#[derive(Inspectable)]` field requires a doc-comment tooltip and must pass `UiSceneSpec::validate()` (zero duplicated controls across panels).
-   - Every keymap profile in `crates/editor-tools/src/input_actions.rs` must pass `const fn` collision checking.
-6. **Hybrid Voxel Architecture (No Per-Frame Revoxelization):**
-   - Static aligned terrain stays in `VoxelWorld` (evolving to World HashDAG); dynamic, rotated, sub-meter, and segmented-bone entities live as rest-pose `VoxelVolumeInstance` local volumes in the GPU TLAS with Copy-on-Write (CoW) edits, 4-frame deferred slab reclamation, and coarse greedy-merged Rapier colliders.
-7. **Rust & Git Conventions:**
-   - Workspace uses Rust `edition = "2021"`.
-   - Prefer `rtk`-prefixed CLI commands when available.
-   - Include `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>` on commits unless asked otherwise.
+- **`crates/`** — Reusable, app-agnostic kernel crates covering voxel data structures & physics, GPU ray-marching, vector/diagram overlays, profile-based input handling, runtime introspection/telemetry, UI shell primitives, and editor tools.
+- **`apps/`** — Distinct target applications exercising and validating the shared kernel:
+  1. **Level & Asset Editor / Graphics Debugger** — scene/asset authoring, parameter inspection, and rendering diagnostics.
+  2. **Context Graph Viewer & Editor** — 3D visualization, trace playback, and interactive editing of hierarchical DAG structures.
+  3. **Strategy RPG Game** — strategic-zoom RTS/colony/RPG simulation with physical projectiles and local-stock economies.
+- **`plans/` & `research/`** — Active phased roadmap, verification strategy, and architecture research.
+- **`.workflow-tools/spec/`** — Living behavioral specifications per subsystem (source of truth for exact contracts, invariants, and code anchors).
+- **Related repositories:** This repository lives inside the `context-engine` workspace alongside `context-stack` (the hierarchical hypergraph/DAG algorithm and research that the Context Graph Viewer visualizes and that may inform future 3D SVDAG induction).
 
 ---
 
-## 4. Living Specification & Behavioral E2E Definition of Done
+## 2. Architectural & Quality Principles
 
-Every feature or bug-fix task that changes observable behavior **must**:
-1. **Update `.workflow-tools/spec/`** via the `spec` CLI (`spec list`, `spec get <slug>`, `spec update <id> ...`, `spec create ...`) so the behavioral contract, code anchors, and verification commands stay accurate for future agents.
-2. **Add or update a behavioral E2E test** in `apps/level-editor/e2e/` (or the relevant app's `e2e/` folder) for mechanical UI, input, camera, editing, or physics features — and run it to green before marking the task complete.
-3. **Keep `plans/` status in sync** when completing a milestone or changing a task breakdown.
+- **Strict Kernel vs. App Separation:** Reusable mechanics, rendering, input, introspection, and UI components belong in `crates/`. App-specific layouts, presets, and workflows stay in `apps/`. Never leak single-app assumptions into kernel crates.
+- **Cross-Platform Parity (Web + Native):** Keep both `wasm32` (WebGPU) and native desktop targets building and working cleanly. Respect guaranteed WebGPU hardware minimums (such as storage-buffer and alignment limits) and keep instructions and code environment-agnostic.
+- **Compile-Time & Structural Safety:** Prefer compile-time guarantees (keymap collision checks, single-owner UI schema validation, strongly typed boundaries) over silent runtime fallbacks or duplicated state.
+- **Real-Time Performance & Memory Discipline:** Avoid per-frame CPU revoxelization, unbounded allocations, or synchronous stalls. Keep terrain/volume updates, physics collider sync, and GPU uploads within real-time frame budgets.
+- **Surgical Changes & Clear Code:** Keep changes focused on the requested scope without unrelated churn. Comment non-obvious *why* invariants rather than restating *what* the code does.
 
 ---
 
-## 5. Human-Reviewed Rule Promotion Protocol
+## 3. Verification & Execution Workflow
 
-When you discover a new recurring pitfall, non-obvious build/runtime quirk, or high-confidence workflow practice during a task:
-- **Do not** silently rewrite this file with speculative rules.
-- Instead, at the next human checkpoint or task summary, **propose** the specific concise rule to add to `.github/copilot-instructions.md` and apply it once the user approves.
+Follow the 4-layer verification pyramid documented in `plans/`:
+
+1. **L1 — Targeted Rust & WASM Checks:** Run the smallest unit-test commands covering the modified crates plus a workspace `wasm32` check. Escalate to broader suites only when results warrant it.
+2. **L2 — Automated Browser E2E:** Run targeted behavioral E2E tests for mechanical UI/input/editor changes. Conserve CPU and RAM by filtering to relevant test cases and serving prebuilt bundles rather than triggering unnecessary full rebuilds; run visual baselines when rendering output changes.
+3. **L3 — Live Browser Sanity Check:** For UI- or render-visible changes, verify interactively in a browser: zero console errors, zero WASM panics, zero WebGPU validation errors, and visual confirmation.
+4. **L4 — Human Checkpoint:** Pause at milestone boundaries for hands-on testing on both Web and Native.
+
+**Operational habits:**
+- **Verify fresh WASM builds:** Dev-server watchers may not always trigger automatically on edits to shared `crates/`; confirm the updated bundle actually compiled before testing in the browser.
+- **Resource & process hygiene:** Keep helper processes bounded and stop them before finishing. Never terminate processes by name; always target specific PIDs.
+
+---
+
+## 4. Living Documentation & Definition of Done
+
+- **Read before editing:** Check the relevant subsystem spec in `.workflow-tools/spec/` before changing behavior so existing contracts are preserved.
+- **Keep knowledge verifiable:** Any change that introduces or alters observable behavior is not complete until:
+  1. The corresponding living spec in `.workflow-tools/spec/` is updated and healthy.
+  2. Focused unit tests and — for mechanical UI, input, or editor workflows — a behavioral E2E test cover the change.
+  3. High-level progress in `plans/` is updated at milestone or task-breakdown boundaries.
+
+---
+
+## 5. Conventions & Rule Promotion
+
+- Keep commits focused and descriptive; include the `Co-authored-by` trailer unless asked otherwise.
+- **Human-Reviewed Rule Promotion:** Do not bloat this file with one-off bug recipes or brittle code-level specifics (those belong in tests, comments, or `.workflow-tools/spec/`). When a truly durable, repository-wide principle or workflow improvement emerges, propose a concise update for human review before adding it here.
