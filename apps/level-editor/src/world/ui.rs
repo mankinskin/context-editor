@@ -152,7 +152,7 @@ pub(super) fn sandbox_root_ui() -> Element {
             default_right_open: true,
             default_bottom_open: false,
             toolbar: Some(rsx! {
-                div { class: "flex items-center gap-1.5 text-xs",
+                div { class: "flex flex-wrap items-center gap-1 text-xs",
                     span { class: "font-bold font-mono text-slate-100 mr-1", "Level Editor" }
                     ActionButton {
                         id: Some("btn-toggle-mode".to_string()),
@@ -256,13 +256,15 @@ pub(super) fn sandbox_root_ui() -> Element {
                     }
                     span { class: "text-white/20 px-0.5", "|" }
                     ActionButton {
-                        label: "Save .svo",
-                        description: "Serialize live SVO voxel world to binary .svo snapshot",
+                        id: Some("btn-save-scene".to_string()),
+                        label: "Save",
+                        description: "Save full SceneManifest (.ctxscene: terrain, instances, lights, bookmarks, player spawn)",
                         onclick: move |_| send(LevelEditorCommand::SaveSvo),
                     }
                     ActionButton {
-                        label: "Load .svo",
-                        description: "Restore the last saved .svo voxel snapshot",
+                        id: Some("btn-load-scene".to_string()),
+                        label: "Load",
+                        description: "Restore the last saved .ctxscene snapshot",
                         onclick: move |_| send(LevelEditorCommand::LoadSvo),
                     }
                     ActionButton {
@@ -286,6 +288,42 @@ pub(super) fn sandbox_root_ui() -> Element {
                         if t.left_badges.is_empty() {
                             ReadOnlyBadge { text: format!("FPS: {:.1}", t.fps) }
                             ReadOnlyBadge { text: format!("SVO Nodes: {}", t.svo_nodes) }
+                        }
+                    }
+
+                    // Scene Persistence (.ctxscene)
+                    TreeSection {
+                        label: "Scene File (.ctxscene)".to_string(),
+                        default_open: false,
+                        div { class: "flex flex-wrap gap-1 pt-1",
+                            ActionButton {
+                                label: "Export .ctxscene",
+                                description: "Download/write scene.ctxscene file for cross-app loading (e.g. strategy-rpg)",
+                                onclick: move |_| send(LevelEditorCommand::ExportSceneFile),
+                            }
+                            ActionButton {
+                                label: "Import .ctxscene",
+                                description: "Open a .ctxscene or .svo file from disk",
+                                onclick: move |_| {
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        let cmds = editor_bridge().commands.clone();
+                                        ui_shell::file_io::pick_file_bytes(
+                                            ".ctxscene,.svo",
+                                            move |name, bytes| {
+                                                cmds.send(LevelEditorCommand::ImportSceneBytes {
+                                                    name,
+                                                    bytes,
+                                                });
+                                            },
+                                        );
+                                    }
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    {
+                                        send(LevelEditorCommand::LoadSvo);
+                                    }
+                                },
+                            }
                         }
                     }
 

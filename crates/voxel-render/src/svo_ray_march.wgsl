@@ -42,10 +42,10 @@ struct RayMarchUniforms {
     feature_flags:   u32,      //  4 bytes — bit0=neighbor_blend bit1=shadow bit2=reflect bit3=lod
     lod_threshold:   f32,      //  4 bytes — Phase 4b: pixel screen-size threshold for LOD stop
     lod_softness:    f32,      //  4 bytes — Phase 4b: soft-band half-width around threshold
-    debug_view_mode: u32,      //  4 bytes — 0=Lit, 1=Normals, 2=Depth, 3=Steps, 4=LOD
-    instance_count:  u32,      // 4 bytes — active dynamic VoxelVolumeInstance count
-    _pad3b:          u32,      //  4 bytes
-    _pad3c:          u32,      //  4 bytes (explicit alignment to 16-byte boundary)
+    debug_view_mode:    u32,      //  4 bytes — 0=Lit, 1=Normals, 2=Depth, 3=Steps, 4=LOD
+    instance_count:     u32,      //  4 bytes — active dynamic VoxelVolumeInstance count
+    secondary_lod_bias: f32,      //  4 bytes — cone-widening multiplier for secondary rays
+    _pad3c:             u32,      //  4 bytes (explicit alignment to 16-byte boundary)
 }                              // Total: 224 bytes
 
 // SVO coordinate transform (matches Rust `SvoTransformData`, Phase 4a: page_depth added)
@@ -556,8 +556,8 @@ fn lod_blend_factor(node_size_world: f32, t_world: f32, fw_coeff: f32) -> f32 {
     let pixels = node_size_world / max(fw, 1e-6);
     // lod_threshold: stop when the node is smaller than this many pixels.
     // lod_softness:  blending band half-width in pixels.
-    let lo     = uniforms.lod_threshold - uniforms.lod_softness;
-    let hi     = uniforms.lod_threshold + uniforms.lod_softness;
+    let lo     = max(uniforms.lod_threshold - uniforms.lod_softness, 0.0);
+    let hi     = max(uniforms.lod_threshold + uniforms.lod_softness, lo + 1e-4);
     return 1.0 - smoothstep(lo, hi, pixels);
 }
 
@@ -569,17 +569,18 @@ fn lod_blend_factor(node_size_world: f32, t_world: f32, fw_coeff: f32) -> f32 {
 // ---------------------------------------------------------------------------
 
 struct TraversalResult {
-    hit:         bool,
-    color:       vec3f,
-    alpha:       f32,
-    t_hit:       f32,
-    normal:      vec3f,
-    roughness:   f32,   // perceptual roughness [0,1]
-    metallic:    f32,   // metallic flag [0,1] from bit 29
-    transparent: bool,  // Phase 2b: refraction flag (always false until atom system adds transparent materials)
-    ior:         f32,   // index of refraction (e.g. 1.5 for glass; unused when !transparent)
-    steps:       u32,   // DDA traversal iterations executed
-    hit_depth:   u32,   // octree depth where the primary hit terminated
+    hit:           bool,
+    color:         vec3f,
+    alpha:         f32,
+    t_hit:         f32,
+    normal:        vec3f,
+    roughness:     f32,   // perceptual roughness [0,1]
+    metallic:      f32,   // metallic flag [0,1] from bit 29
+    transparent:   bool,  // Phase 2b: refraction flag (always false until atom system adds transparent materials)
+    ior:           f32,   // index of refraction (e.g. 1.5 for glass; unused when !transparent)
+    steps:         u32,   // DDA traversal iterations executed
+    hit_depth:     u32,   // octree depth where the primary hit terminated
+    hit_max_depth: u32,   // max_depth of the hit volume (world SVO or TLAS instance)
 }
 
 fn heatmap_color(t_raw: f32) -> vec3f {
@@ -669,7 +670,7 @@ fn traverse_svo(
     let root_enter = max(max(root.t0.x, root.t0.y), root.t0.z);
     let root_exit  = min(min(root.t1.x, root.t1.y), root.t1.z);
     if root_enter >= root_exit || root_exit <= 0.0 {
-        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u);
+        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u, 1u);
     }
 
     // 1 stack slot per octree level (depth 0..15) — never overflows.
@@ -811,24 +812,25 @@ fn traverse_svo(
         }
 
         // Phase 4b: stochastic LOD cutoff (only check once on first visit to internal node).
+        // `t_enter` is already in world-space units because `rd_svo = rd_world * inv_world_size`.
         let tm = (t0 + t1) * 0.5;
         if lod_en && cd != 0u && !svo_is_interior(cp) && entry.next_oct == dda_first_octant(t0, tm) {
-            let t_world_lod = t_enter * t_scale;
             let size_world  = n_size * svo_tf.world_size;
-            let blend       = lod_blend_factor(size_world, t_world_lod, fw_coeff);
+            let blend       = lod_blend_factor(size_world, t_enter, fw_coeff);
             let pixel_seed  = pixel_xy.y * uniforms.screen_width + pixel_xy.x;
             let noise_raw   = pcg_hash(pcg_hash(pixel_seed + node_depth * 1000u) ^ uniforms.frame_index);
             let noise_f     = f32(noise_raw) / 4294967295.0;
             if noise_f < blend {
                 sp -= 1u;
+                let t_svo_norm   = t_enter * t_scale;
                 let contribution = 1.0 * (1.0 - accum_alpha);
                 accum_color += unpack_base_color(cd) * contribution;
                 accum_alpha += contribution;
-                if t_world_lod < best_t {
-                    best_t         = t_world_lod;
-                    best_normal    = vec3f(0.0, 1.0, 0.0);
-                    best_roughness = 1.0;
-                    best_metallic  = 0.0;
+                if t_svo_norm < best_t {
+                    best_t         = t_svo_norm;
+                    best_normal    = box_entry_normal(ro_svo, inv_rd, n_min, n_max);
+                    best_roughness = unpack_roughness(cd);
+                    best_metallic  = unpack_metallic(cd);
                     hit_depth      = node_depth;
                 }
                 continue;
@@ -889,9 +891,9 @@ fn traverse_svo(
     }
 
     if accum_alpha < 0.001 {
-        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, steps, 0u);
+        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, steps, 0u, max(svo_tf.max_depth, 1u));
     }
-    return TraversalResult(true, accum_color, accum_alpha, best_t, best_normal, best_roughness, best_metallic, false, 1.0, steps, hit_depth);
+    return TraversalResult(true, accum_color, accum_alpha, best_t, best_normal, best_roughness, best_metallic, false, 1.0, steps, hit_depth, max(svo_tf.max_depth, 1u));
 }
 
 // ---------------------------------------------------------------------------
@@ -972,7 +974,8 @@ fn svo_trace_occlusion(
 
         // Cone-widened shadow LOD: distant internal nodes smaller than the
         // shadow cone footprint occlude immediately without descending to leaves.
-        if shadow_lod_en && cd != 0u && entry.aabb_size * svo_tf.world_size < t_enter * 0.025 {
+        let shadow_cone = 0.015 * max(uniforms.secondary_lod_bias, 1.0);
+        if shadow_lod_en && cd != 0u && entry.aabb_size * svo_tf.world_size < t_enter * shadow_cone {
             return true;
         }
 
@@ -1073,7 +1076,7 @@ fn traverse_svo_local(
     let root_enter = max(max(root.t0.x, root.t0.y), root.t0.z);
     let root_exit  = min(min(root.t1.x, root.t1.y), root.t1.z);
     if root_enter >= root_exit || root_exit <= 0.0 || root_enter >= max_t_svo {
-        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u);
+        return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u, 1u);
     }
 
     var inv_rd = 1.0 / rd_svo_u;
@@ -1096,7 +1099,6 @@ fn traverse_svo_local(
     var steps: u32     = 0u;
     let mirror_mask    = root.mirror_mask;
     let base           = inst.node_base;
-    let side_world     = inst.voxel_world_size * f32(1u << inst.max_depth);
 
     while sp > 0u {
         steps += 1u;
@@ -1163,15 +1165,26 @@ fn traverse_svo_local(
                     1.0,
                     steps,
                     entry.depth,
+                    max(inst.max_depth, 1u),
                 );
             }
             continue;
         }
 
-        // Optional secondary-ray LOD cutoff for coarse reflection/bounce rays.
-        if lod_pixel_threshold > 0.0 && cd != 0u {
-            let t_world_est = t_enter * inv_rd_len;
-            let node_px     = (entry.aabb_size * side_world) / max(fw_coeff * t_world_est, 1e-6);
+        let tm = (t0 + t1) * 0.5;
+
+        // Hierarchical LOD cutoff for primary and secondary rays on TLAS instances.
+        // Only check on first visit to an internal node at depth >= 2 so non-cubic
+        // assets (e.g. 24×48×24 inside a 64³ octree) never collapse empty outer
+        // octants into a solid cube.
+        // Note: `side_world == inv_rd_len`, so `(entry.aabb_size * side_world) / (fw_coeff * t_enter * inv_rd_len)`
+        // simplifies directly to `entry.aabb_size / (fw_coeff * t_enter)`.
+        if lod_pixel_threshold > 0.0
+            && cd != 0u
+            && entry.depth >= 2u
+            && entry.next_oct == dda_first_octant(t0, tm)
+        {
+            let node_px = entry.aabb_size / max(fw_coeff * t_enter, 1e-6);
             if node_px < lod_pixel_threshold {
                 sp -= 1u;
                 let nrm_mat = mat3x3f(inst.nrm_col0.xyz, inst.nrm_col1.xyz, inst.nrm_col2.xyz);
@@ -1190,11 +1203,11 @@ fn traverse_svo_local(
                     1.0,
                     steps,
                     entry.depth,
+                    max(inst.max_depth, 1u),
                 );
             }
         }
 
-        let tm         = (t0 + t1) * 0.5;
         let child_size = entry.aabb_size * 0.5;
         let fc         = svo_first_child(cp);
         var oct        = entry.next_oct;
@@ -1248,7 +1261,7 @@ fn traverse_svo_local(
         }
     }
 
-    return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, steps, 0u);
+    return TraversalResult(false, vec3f(0.0), 0.0, 1e30, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, steps, 0u, 1u);
 }
 
 // Traverse flat binary BVH TLAS in world space, returning closest instance hit
@@ -1260,7 +1273,7 @@ fn traverse_tlas(
     lod_pixel_threshold: f32,
     fw_coeff:            f32,
 ) -> TraversalResult {
-    var best = TraversalResult(false, vec3f(0.0), 0.0, t_max_world, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u);
+    var best = TraversalResult(false, vec3f(0.0), 0.0, t_max_world, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u, 1u);
     if uniforms.instance_count == 0u {
         return best;
     }
@@ -1379,7 +1392,13 @@ fn tlas_trace_occlusion(
                 let inv_len = 1.0 / rd_len;
                 let rd_u    = rd_raw * inv_len;
                 let max_t_l = max_t_world * rd_len;
-                let res     = traverse_svo_local(inst, ro_svo, rd_u, max_t_l, inv_len, 2.5, 0.002);
+                let shadow_lod_en = (uniforms.feature_flags & FEAT_LOD) != 0u;
+                let sec_lod = select(
+                    0.0,
+                    max(uniforms.lod_threshold, 1.0) * max(uniforms.secondary_lod_bias, 1.0),
+                    shadow_lod_en,
+                );
+                let res     = traverse_svo_local(inst, ro_svo, rd_u, max_t_l, inv_len, sec_lod, 0.002);
                 if res.hit {
                     return true;
                 }
@@ -1465,9 +1484,10 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
 
     var result = traverse_svo(ro_svo, rd_svo, inv_rd, t_scale, fw_coeff, gid.xy);
     if uniforms.instance_count > 0u {
-        let world_t_max = select(1e30, result.t_hit * svo_tf.world_size, result.hit);
-        let tlas_res    = traverse_tlas(ro_world, rd_world, world_t_max, 0.0, fw_coeff);
-        let total_steps = result.steps + tlas_res.steps;
+        let world_t_max      = select(1e30, result.t_hit * svo_tf.world_size, result.hit);
+        let primary_tlas_lod = select(0.0, uniforms.lod_threshold, (uniforms.feature_flags & FEAT_LOD) != 0u);
+        let tlas_res         = traverse_tlas(ro_world, rd_world, world_t_max, primary_tlas_lod, fw_coeff);
+        let total_steps      = result.steps + tlas_res.steps;
         if tlas_res.hit {
             result       = tlas_res;
             result.t_hit = tlas_res.t_hit * svo_tf.inv_world_size;
@@ -1514,7 +1534,7 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             let d = 1.0 - clamp(world_dist / 256.0, 0.0, 1.0);
             dbg = vec3f(d);
         } else if active_debug_mode == 4u {
-            let ratio = f32(result.hit_depth) / f32(max(svo_tf.max_depth, 1u));
+            let ratio = f32(result.hit_depth) / f32(max(result.hit_max_depth, 1u));
             dbg = heatmap_color(ratio);
         }
         let world_hit_p = ro_world + rd_world * (result.t_hit * svo_tf.world_size);
@@ -1636,11 +1656,13 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             if abs(refl_inv.y) > 1e15 { refl_inv.y = 1e15 * sign(refl_inv.y + 1e-30); }
             if abs(refl_inv.z) > 1e15 { refl_inv.z = 1e15 * sign(refl_inv.z + 1e-30); }
 
-            // Cone-widened secondary reflection ray (2.5x coarser LOD footprint).
-            var next = traverse_svo(refl_orig, refl_rd, refl_inv, t_scale, fw_coeff * 2.5, gid.xy);
+            // Cone-widened secondary reflection ray (configurable secondary_lod_bias).
+            let sec_bias = max(uniforms.secondary_lod_bias, 1.0);
+            var next = traverse_svo(refl_orig, refl_rd, refl_inv, t_scale, fw_coeff * sec_bias, gid.xy);
             if uniforms.instance_count > 0u {
-                let next_t_max = select(1e30, next.t_hit * svo_tf.world_size, next.hit);
-                let tlas_next  = traverse_tlas(refl_orig_world, refl_rd_world, next_t_max, 2.0, fw_coeff * 2.5);
+                let next_t_max    = select(1e30, next.t_hit * svo_tf.world_size, next.hit);
+                let refl_tlas_lod = select(0.0, uniforms.lod_threshold * sec_bias, (uniforms.feature_flags & FEAT_LOD) != 0u);
+                let tlas_next     = traverse_tlas(refl_orig_world, refl_rd_world, next_t_max, refl_tlas_lod, fw_coeff);
                 if tlas_next.hit {
                     next       = tlas_next;
                     next.t_hit = tlas_next.t_hit * svo_tf.inv_world_size;

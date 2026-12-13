@@ -1,5 +1,6 @@
 mod commands;
 mod overlays;
+mod scene_io;
 mod state;
 mod ui;
 
@@ -42,6 +43,7 @@ use ui_shell::{
     AppShellConfig,
 };
 use voxel_render::{
+    TlasStats,
     VoxelRenderPlugin,
     VoxelRenderSettings,
 };
@@ -58,6 +60,7 @@ use overlays::{
     draw_calibration_markers,
     draw_physics_drop_bodies,
     draw_player_character_marker,
+    draw_svo_wireframe_overlay,
     draw_test_diagram_gizmo,
 };
 use state::{
@@ -104,6 +107,7 @@ pub(super) const LEVEL_EDITOR_EDIT_SCENE: UiSceneSpec = UiSceneSpec {
         UiSlotSpec::section("right_inspector", VoxelRenderSettings::SCHEMA),
         UiSlotSpec::section("right_inspector", CameraRigSettings::SCHEMA),
         UiSlotSpec::section("right_inspector", FrameMetrics::SCHEMA),
+        UiSlotSpec::section("right_inspector", TlasStats::SCHEMA),
         // Explicit read-only telemetry mirror in Left panel header:
         UiSlotSpec::duplicate_fields(
             "left_badges",
@@ -511,6 +515,11 @@ pub fn run() {
             crate::presets::paint_dynamic_entities
                 as fn(&mut bevy::prelude::World),
         ),
+        (
+            "LOD Showcase",
+            crate::presets::paint_lod_showcase
+                as fn(&mut bevy::prelude::World),
+        ),
     ]);
 
     let (ui_state, state_handle) =
@@ -562,7 +571,8 @@ pub fn run() {
             .register_inspectable_resource::<VoxelRenderSettings>()
             .register_inspectable_resource::<EditorState>()
             .register_inspectable_resource::<GizmoSettings>()
-            .register_inspectable_resource::<FrameMetrics>();
+            .register_inspectable_resource::<FrameMetrics>()
+            .register_inspectable_resource::<TlasStats>();
         app.add_systems(Startup, register_foreign_component_inspectors);
         app.add_systems(
             Update,
@@ -573,6 +583,7 @@ pub fn run() {
                 draw_physics_drop_bodies,
                 draw_calibration_markers,
                 draw_player_character_marker,
+                draw_svo_wireframe_overlay,
                 sync_editor_hud_state,
             )
                 .chain(),

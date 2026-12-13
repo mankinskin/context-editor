@@ -1,0 +1,13 @@
+{
+  "scenario": "calibration-grid",
+  "sha256": "62f3d57ec1b49277ad45cbea758776826bd0593b9693aa318b3b2818909e299e",
+  "viewport": {
+    "width": 960,
+    "height": 640
+  },
+  "settleFrames": 15,
+  "capturedAt": "2026-12-13T20:13:28.229Z",
+  "comparisonMethod": "per-pixel-tolerance",
+  "channelTolerance": 6,
+  "maxMismatchRatio": 0.01
+}

@@ -9,6 +9,7 @@
 pub mod bridge;
 pub mod canvas;
 pub mod components;
+pub mod file_io;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
 pub mod native_ui;

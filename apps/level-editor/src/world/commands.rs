@@ -193,16 +193,25 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                 }
             },
             LevelEditorCommand::SaveSvo => {
-                let bytes = world.resource::<VoxelWorld>().to_bytes();
+                let manifest =
+                    super::scene_io::capture_scene_manifest(world, "Level Scene");
+                let bytes = manifest.to_bytes();
                 let kb = bytes.len() as f32 / 1024.0;
                 #[cfg(not(target_arch = "wasm32"))]
-                let file_note = match std::fs::write("scene.svo", &bytes) {
-                    Ok(()) => " + scene.svo",
-                    Err(_) => "",
+                let file_note = match ui_shell::file_io::save_file_bytes(
+                    "scene.ctxscene",
+                    &bytes,
+                ) {
+                    Ok(note) => format!(" ({note})"),
+                    Err(_) => String::new(),
                 };
                 #[cfg(target_arch = "wasm32")]
                 let file_note = "";
-                let msg = format!("Saved {:.1} KB{file_note}", kb);
+                let msg = format!(
+                    "Saved scene {:.1} KB ({} instances){file_note}",
+                    kb,
+                    manifest.instances.len()
+                );
                 {
                     let mut slot = world.resource_mut::<SavedSvoSlot>();
                     slot.status = msg.clone();
@@ -210,7 +219,31 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                 }
                 world.resource::<LogRingBuffer>().push(
                     CapturedLogLevel::Info,
-                    "svo_io",
+                    "scene_io",
+                    msg,
+                );
+            },
+            LevelEditorCommand::ExportSceneFile => {
+                let manifest =
+                    super::scene_io::capture_scene_manifest(world, "Level Scene");
+                let bytes = manifest.to_bytes();
+                let kb = bytes.len() as f32 / 1024.0;
+                let note = match ui_shell::file_io::save_file_bytes(
+                    "scene.ctxscene",
+                    &bytes,
+                ) {
+                    Ok(n) => n,
+                    Err(e) => e,
+                };
+                let msg = format!("Exported scene {:.1} KB ({note})", kb);
+                {
+                    let mut slot = world.resource_mut::<SavedSvoSlot>();
+                    slot.status = msg.clone();
+                    slot.bytes = Some(bytes);
+                }
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "scene_io",
                     msg,
                 );
             },
@@ -220,7 +253,14 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                     let needs_disk =
                         world.resource::<SavedSvoSlot>().bytes.is_none();
                     if needs_disk {
-                        if let Ok(disk) = std::fs::read("scene.svo") {
+                        if let Ok(disk) = ui_shell::file_io::read_file_bytes_native(
+                            "scene.ctxscene",
+                        )
+                        .or_else(|_| {
+                            ui_shell::file_io::read_file_bytes_native(
+                                "scene.svo",
+                            )
+                        }) {
                             world.resource_mut::<SavedSvoSlot>().bytes =
                                 Some(disk);
                         }
@@ -229,20 +269,15 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                 let maybe_bytes =
                     world.resource::<SavedSvoSlot>().bytes.clone();
                 if let Some(bytes) = maybe_bytes {
-                    match VoxelWorld::from_bytes(&bytes) {
-                        Ok(loaded) => {
-                            let node_count = loaded.nodes.len();
-                            if let Some(mut chunk_map) = world.get_resource_mut::<voxel_svo::physics::ChunkColliderMap>() {
-                                chunk_map.request_reset();
-                            }
-                            *world.resource_mut::<VoxelWorld>() = loaded;
-                            world.resource_mut::<VoxelUndoStack>().clear();
-                            let msg = format!("Loaded {node_count} nodes");
+                    match super::scene_io::restore_scene_or_legacy_svo(
+                        world, &bytes,
+                    ) {
+                        Ok(msg) => {
                             world.resource_mut::<SavedSvoSlot>().status =
                                 msg.clone();
                             world.resource::<LogRingBuffer>().push(
                                 CapturedLogLevel::Info,
-                                "svo_io",
+                                "scene_io",
                                 msg,
                             );
                         },
@@ -252,19 +287,47 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                                 msg.clone();
                             world.resource::<LogRingBuffer>().push(
                                 CapturedLogLevel::Error,
-                                "svo_io",
+                                "scene_io",
                                 msg,
                             );
                         },
                     }
                 } else {
                     world.resource_mut::<SavedSvoSlot>().status =
-                        "No saved .svo snapshot yet".to_string();
+                        "No saved .ctxscene snapshot yet".to_string();
                     world.resource::<LogRingBuffer>().push(
                         CapturedLogLevel::Warn,
-                        "svo_io",
-                        "No saved .svo snapshot yet",
+                        "scene_io",
+                        "No saved .ctxscene snapshot yet",
                     );
+                }
+            },
+            LevelEditorCommand::ImportSceneBytes { name, bytes } => {
+                match super::scene_io::restore_scene_or_legacy_svo(world, &bytes)
+                {
+                    Ok(summary) => {
+                        let msg = format!("{name}: {summary}");
+                        {
+                            let mut slot = world.resource_mut::<SavedSvoSlot>();
+                            slot.status = msg.clone();
+                            slot.bytes = Some(bytes);
+                        }
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "scene_io",
+                            msg,
+                        );
+                    },
+                    Err(e) => {
+                        let msg = format!("Import '{name}' failed: {e}");
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Error,
+                            "scene_io",
+                            msg,
+                        );
+                    },
                 }
             },
             LevelEditorCommand::ToggleTestGizmo => {
@@ -798,6 +861,50 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         .just_finished();
 
     if telemetry_tick {
+        // Compute Block-DAG deduplication ratio without stalling:
+        // prefer live deduplicated VoxelVolumeAsset stats if present, or
+        // cache world CompressedSvo ratio when node_count changes (<= 100k nodes).
+        let asset_ratio = world
+            .get_resource::<Assets<voxel_svo::VoxelVolumeAsset>>()
+            .and_then(|assets| {
+                let mut raw = 0usize;
+                let mut dag = 0usize;
+                for (_, a) in assets.iter() {
+                    raw += a.svo.stats.raw_nodes;
+                    dag += a.svo.stats.dag_nodes;
+                }
+                (dag > 0).then(|| raw as f32 / dag as f32)
+            });
+
+        let cached_world_ratio = {
+            let last_count = world.resource::<TelemetryThrottle>().last_dag_node_count;
+            if node_count != last_count {
+                let ratio = if node_count > 1 && node_count <= 100_000 {
+                    world
+                        .get_resource::<VoxelWorld>()
+                        .map(|vw| {
+                            voxel_svo::CompressedSvo::from_voxel_world(vw)
+                                .stats
+                                .ratio()
+                        })
+                        .unwrap_or(1.0)
+                } else {
+                    1.0
+                };
+                let mut throttle = world.resource_mut::<TelemetryThrottle>();
+                throttle.last_dag_node_count = node_count;
+                throttle.cached_world_dag_ratio = ratio;
+                ratio
+            } else {
+                world.resource::<TelemetryThrottle>().cached_world_dag_ratio
+            }
+        };
+
+        let dag_ratio = asset_ratio.unwrap_or(cached_world_ratio);
+        if let Some(mut metrics) = world.get_resource_mut::<FrameMetrics>() {
+            metrics.dag_dedup_ratio = (dag_ratio * 100.0).round() / 100.0;
+        }
+
         let metrics = *world.resource::<FrameMetrics>();
         let registry = world.resource::<InspectableRegistry>();
         let left_badges: Vec<InspectorField> = registry
@@ -853,20 +960,25 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         "right_inspector",
     );
 
-    // Avoid 60 FPS PropertyGrid churn from FrameMetrics: keep previous
-    // FrameMetrics values between 200ms telemetry ticks.
+    // Avoid 60 FPS PropertyGrid churn from FrameMetrics & TlasStats: keep
+    // previous values between 200ms telemetry ticks.
     if !telemetry_tick {
         let prev_snap = editor_bridge().state.snapshot();
-        if let Some(prev_fm) = prev_snap
-            .inspector_sections
-            .iter()
-            .find(|s| s.id == FrameMetrics::SCHEMA.id)
-        {
-            if let Some(cur_fm) = inspector_sections
-                .iter_mut()
-                .find(|s| s.id == FrameMetrics::SCHEMA.id)
+        for throttled_id in [
+            FrameMetrics::SCHEMA.id,
+            voxel_render::TlasStats::SCHEMA.id,
+        ] {
+            if let Some(prev_sec) = prev_snap
+                .inspector_sections
+                .iter()
+                .find(|s| s.id == throttled_id)
             {
-                cur_fm.fields = prev_fm.fields.clone();
+                if let Some(cur_sec) = inspector_sections
+                    .iter_mut()
+                    .find(|s| s.id == throttled_id)
+                {
+                    cur_sec.fields = prev_sec.fields.clone();
+                }
             }
         }
     }

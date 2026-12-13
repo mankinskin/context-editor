@@ -23,6 +23,9 @@ pub struct FrameMetrics {
     /// Active SVO voxel brick count uploaded to the GPU.
     #[inspect(read_only, label = "SVO Bricks")]
     pub svo_brick_count: usize,
+    /// Block-DAG deduplication ratio (`raw_nodes / dag_nodes`, ≥ 1.0).
+    #[inspect(read_only, label = "DAG Dedup (x)")]
+    pub dag_dedup_ratio: f32,
     /// Total live Bevy ECS entities in the world.
     #[inspect(read_only, label = "Entities")]
     pub entity_count: usize,

@@ -137,6 +137,10 @@ impl AssetBlueprint {
             return None;
         }
 
+        // Propagate average leaf colors up internal octree nodes so hierarchical
+        // LOD cutoffs on TLAS instances have valid mip colors at every depth.
+        crate::world::svo_lod::propagate_lod_colors(&mut local);
+
         let svo = CompressedSvo::from_voxel_world(&local);
         Some(Self {
             format_version: BLUEPRINT_FORMAT_VERSION,
@@ -466,6 +470,32 @@ mod tests {
         assert_eq!(
             AssetBlueprint::from_bytes(b"NOPE1234").unwrap_err(),
             BlueprintIoError::InvalidMagic(*b"NOPE")
+        );
+    }
+
+    #[test]
+    fn blueprint_propagates_lod_colors_to_internal_nodes() {
+        let mut world = VoxelWorld::new(5);
+        let red = VoxelMaterial::new(220, 40, 40, 16);
+        let blue = VoxelMaterial::new(40, 60, 220, 16);
+        world.set_voxel(IVec3::new(0, 0, 0), red);
+        world.set_voxel(IVec3::new(7, 7, 7), blue);
+
+        let bp = AssetBlueprint::from_world_region(
+            &world,
+            IVec3::ZERO,
+            IVec3::splat(7),
+            "lod_check",
+            "LOD Check",
+            vec![],
+            vec![],
+        )
+        .expect("blueprint");
+
+        assert!(bp.svo.max_depth >= 3);
+        assert_ne!(
+            bp.svo.nodes[0].color_data, 0,
+            "internal root node must have non-zero propagated LOD color"
         );
     }
 }

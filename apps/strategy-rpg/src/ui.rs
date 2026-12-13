@@ -134,6 +134,29 @@ pub fn StrategyRpgHud() -> Element {
                         description: "Regenerate battlefield terrain and units".to_string(),
                         onclick: move |_| send(RpgCmd::ResetBattle),
                     }
+                    ActionButton {
+                        label: "Load Scene".to_string(),
+                        description: "Load a .ctxscene authored in level-editor onto the battlefield".to_string(),
+                        onclick: move |_| {
+                            #[cfg(target_arch = "wasm32")]
+                            {
+                                let cmds = bridge.cmds.clone();
+                                ui_shell::file_io::pick_file_bytes(
+                                    ".ctxscene,.svo",
+                                    move |name, bytes| {
+                                        cmds.send(RpgCmd::LoadSceneBytes {
+                                            name,
+                                            bytes,
+                                        });
+                                    },
+                                );
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            {
+                                send(RpgCmd::LoadSceneFromDisk);
+                            }
+                        },
+                    }
                 }
             },
             bottom_right: rsx! {

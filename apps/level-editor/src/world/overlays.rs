@@ -183,3 +183,87 @@ pub(super) fn draw_player_character_marker(
         diagram.arrow(eye_pos, eye_pos + forward * 1.4, 0.3, eye_col, true);
     }
 }
+
+/// Render bounded SVO octree node AABBs at `settings.svo_wireframe_depth`
+/// around the active camera so graphics debugging can inspect spatial
+/// partitioning without stalling the frame.
+pub(super) fn draw_svo_wireframe_overlay(
+    settings: Res<voxel_render::VoxelRenderSettings>,
+    voxel_world: Res<voxel_svo::VoxelWorld>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    diagram: Option<ResMut<DiagramDrawBuffer>>,
+) {
+    if !settings.svo_wireframe || voxel_world.nodes.is_empty() {
+        return;
+    }
+    let Some(mut diagram) = diagram else {
+        return;
+    };
+    let cam_pos = cameras
+        .iter()
+        .next()
+        .map(|tf| tf.translation())
+        .unwrap_or(Vec3::new(2048.0, 1028.0, 2048.0));
+
+    const MAX_WIREFRAME_BOXES: usize = 1024;
+    const CULL_RADIUS: f32 = 160.0;
+
+    let target_depth = settings.svo_wireframe_depth.min(voxel_world.max_depth);
+    let root_size = (1u32 << voxel_world.max_depth) as f32;
+    let mut stack: Vec<(usize, u32, Vec3, f32)> = Vec::with_capacity(64);
+    stack.push((0, 0, Vec3::ZERO, root_size));
+
+    let target_col = LinearRgba::new(0.22, 0.90, 1.0, 0.85);
+    let leaf_col = LinearRgba::new(1.0, 0.72, 0.22, 0.80);
+    let mut drawn = 0usize;
+
+    while let Some((node_idx, depth, origin, size)) = stack.pop() {
+        if drawn >= MAX_WIREFRAME_BOXES {
+            break;
+        }
+        let Some(node) = voxel_world.nodes.get(node_idx) else {
+            continue;
+        };
+
+        // Distance cull fine nodes outside the camera's local inspection bubble.
+        if depth >= 4 {
+            let max_p = origin + Vec3::splat(size);
+            let closest = cam_pos.clamp(origin, max_p);
+            if closest.distance_squared(cam_pos) > CULL_RADIUS * CULL_RADIUS {
+                continue;
+            }
+        }
+
+        let mask = node.child_mask();
+        let is_leaf = mask == 0;
+        if depth == target_depth || is_leaf {
+            if !is_leaf || node.color_data != 0 {
+                let col = if is_leaf { leaf_col } else { target_col };
+                diagram.aabb(origin, origin + Vec3::splat(size), col, false);
+                drawn += 1;
+            }
+            continue;
+        }
+
+        let first_child = node.first_child_index() as usize;
+        let child_size = size * 0.5;
+        let compact = settings.compact_dag;
+        for ci in 0..8u32 {
+            if (mask & (1u8 << ci)) == 0 {
+                continue;
+            }
+            let offset = if compact {
+                (mask & ((1u8 << ci) - 1)).count_ones() as usize
+            } else {
+                ci as usize
+            };
+            let child_origin = origin
+                + Vec3::new(
+                    if (ci & 1) != 0 { child_size } else { 0.0 },
+                    if (ci & 2) != 0 { child_size } else { 0.0 },
+                    if (ci & 4) != 0 { child_size } else { 0.0 },
+                );
+            stack.push((first_child + offset, depth + 1, child_origin, child_size));
+        }
+    }
+}

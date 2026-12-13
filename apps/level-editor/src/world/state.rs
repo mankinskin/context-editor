@@ -116,6 +116,12 @@ pub(super) enum LevelEditorCommand {
     Redo,
     SaveSvo,
     LoadSvo,
+    ExportSceneFile,
+    #[allow(dead_code)]
+    ImportSceneBytes {
+        name: String,
+        bytes: Vec<u8>,
+    },
     ToggleTestGizmo,
     SetCameraMode(CameraModeKind),
     SetRenderScale(f32),
@@ -182,12 +188,16 @@ impl Default for EditModeCameraMemory {
 #[derive(Resource)]
 pub(super) struct TelemetryThrottle {
     pub(super) timer: Timer,
+    pub(super) last_dag_node_count: usize,
+    pub(super) cached_world_dag_ratio: f32,
 }
 
 impl Default for TelemetryThrottle {
     fn default() -> Self {
         Self {
             timer: Timer::from_seconds(0.2, TimerMode::Repeating),
+            last_dag_node_count: 0,
+            cached_world_dag_ratio: 1.0,
         }
     }
 }

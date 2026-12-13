@@ -115,7 +115,7 @@ This document turns [01-architecture-and-ux.md](./01-architecture-and-ux.md) and
   - **L2/L3:** Behavioral E2E smoke tests + `.workflow-tools/spec/` entries for `apps/graph-editor` and `apps/strategy-rpg`.
   - **L4 (Human):** Quick multi-app dogfooding check across `level-editor`, `graph-editor`, and `strategy-rpg`.
 
-### Task 2.8 — Graphics Debugger HUD, Scene Persistence Contract & Multi-Scenario Regression Suite *(Next Up)*
+### Task 2.8 — Graphics Debugger HUD, Scene Persistence Contract & Multi-Scenario Regression Suite *(Completed)*
 - **Depends on:** Tasks 2.1–2.7c
 - **Scope:**
   - Wire full debug visualization modes (`Lit`, `Normals`, `Depth`, `TraversalSteps`, `LodLevel`), SVO wireframe depth filter, and `FrameMetrics` + `TlasStats` telemetry panel (FPS, frame time, Block-DAG deduplication ratio, TLAS instance count, `InstanceNodePool` utilization, TLAS build µs).

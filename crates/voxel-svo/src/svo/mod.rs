@@ -18,6 +18,7 @@ mod blueprint;
 mod dag;
 mod interior;
 mod io;
+mod scene_manifest;
 #[cfg(test)]
 mod tests;
 mod traversal;
@@ -37,6 +38,16 @@ pub use dag::{
     CompressionStats,
 };
 pub use io::SvoIoError;
+pub use scene_manifest::{
+    SceneCameraBookmark,
+    SceneLight,
+    SceneLightKind,
+    SceneManifest,
+    SceneManifestIoError,
+    ScenePlayerSpawn,
+    SceneVolumeInstance,
+    SCENE_MANIFEST_VERSION,
+};
 pub use types::{
     OctreeNode,
     VoxelMaterial,

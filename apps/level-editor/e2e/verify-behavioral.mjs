@@ -379,6 +379,42 @@ const TESTS = [
       assert(!(await bakeBtn.isDisabled()), 'Newly spawned blueprint entity should be selected and bakeable');
     },
   },
+  {
+    id: 'T9',
+    name: 'Graphics Debugger HUD telemetry & SceneManifest Save/Load round-trip',
+    async fn(page) {
+      // Load Dynamic Entities so TLAS has active instances and deduplicated slabs.
+      await page.getByRole('button', { name: 'Dynamic Entities', exact: true }).click();
+      await waitFrames(page, 10);
+
+      // Verify TLAS & Pool Telemetry section exists and reports live instances.
+      await page.getByText('TLAS & Pool Telemetry').click();
+      await waitFrames(page, 6);
+      await page.getByText('Instances').waitFor({ state: 'visible', timeout: 5_000 });
+
+      // Save full SceneManifest (.ctxscene), wipe world with Empty preset, then Load Scene back.
+      await page.locator('#btn-save-scene').click();
+      await waitFrames(page, 4);
+      await page.getByRole('button', { name: 'Empty', exact: true }).click();
+      await waitFrames(page, 6);
+      await page.locator('#btn-load-scene').click();
+      await waitFrames(page, 8);
+
+      // Restored dynamic entity from SceneManifest should appear in Scene Entities tree.
+      await page
+        .getByRole('button', { name: 'Shared Crate A (1.0x)', exact: true })
+        .waitFor({ state: 'visible', timeout: 5_000 });
+
+      // Cycle debug visualization mode back to Lit after testing Normals.
+      const debugSelect = page.locator('select', {
+        has: page.locator('option', { hasText: 'Normals' }),
+      });
+      await debugSelect.selectOption({ label: 'Normals' });
+      await waitFrames(page, 4);
+      await debugSelect.selectOption({ label: 'Lit' });
+      await waitFrames(page, 4);
+    },
+  },
 ];
 
 function selectTests(only, grep) {
@@ -477,10 +513,13 @@ async function main() {
     const errors = [];
     page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
     page.on('console', (msg) => {
+      const text = msg.text();
       if (msg.type() === 'error') {
-        errors.push(`console.error: ${msg.text()}`);
-      } else if (/panicked at/i.test(msg.text())) {
-        errors.push(`wasm-panic: ${msg.text()}`);
+        if (!text.includes('.well-known/trunk/ws')) {
+          errors.push(`console.error: ${text}`);
+        }
+      } else if (/panicked at/i.test(text)) {
+        errors.push(`wasm-panic: ${text}`);
       }
     });
 

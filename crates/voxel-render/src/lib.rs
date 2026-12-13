@@ -10,6 +10,8 @@ pub mod runtime_params;
 pub mod svo_ray_march;
 pub mod upload;
 
+pub use gpu::TlasStats;
+
 use bevy::{
     core_pipeline::core_3d::graph::{
         Core3d,
@@ -92,11 +94,14 @@ pub struct VoxelRenderSettings {
     /// Stochastic hierarchical LOD cutoff (bit 3).
     pub lod_enabled: bool,
     /// Screen-space pixel size below which LOD stops descending.
-    #[inspect(range(min = 1.0, max = 64.0, step = 0.5))]
+    #[inspect(slider(min = 0.5, max = 32.0, step = 0.5))]
     pub lod_threshold: f32,
     /// Soft-band half-width in pixels around `lod_threshold`.
     #[inspect(range(min = 0.0, max = 8.0, step = 0.1))]
     pub lod_softness: f32,
+    /// Cone-widening LOD multiplier for secondary shadow and reflection rays.
+    #[inspect(slider(min = 1.0, max = 8.0, step = 0.25))]
+    pub secondary_lod_bias: f32,
     /// Active graphics debugger visualization mode.
     pub debug_view_mode: DebugViewMode,
     /// Optional split-screen ratio in `[0.0, 1.0]` when `debug_view_mode != Lit`.
@@ -104,6 +109,11 @@ pub struct VoxelRenderSettings {
     /// `0.0` disables split-screen (full-frame debug view).
     #[inspect(slider(min = 0.0, max = 1.0, step = 0.05))]
     pub split_screen_ratio: f32,
+    /// Render bounded SVO octree node wireframes at `svo_wireframe_depth`.
+    pub svo_wireframe: bool,
+    /// Octree depth level displayed when `svo_wireframe` is enabled.
+    #[inspect(range(min = 0, max = 12, step = 1))]
+    pub svo_wireframe_depth: u32,
     /// When `true`, the GPU octree buffer uses popcount-packed Block-DAG indexing
     /// (`first_child + countOneBits(mask & ((1 << ci) - 1))`) instead of 8-slot
     /// direct indexing (`first_child + ci`).
@@ -122,10 +132,13 @@ impl Default for VoxelRenderSettings {
             shadow_rays: true,
             reflection_rays: true,
             lod_enabled: true,
-            lod_threshold: 16.0,
-            lod_softness: 1.0,
+            lod_threshold: 2.0,
+            lod_softness: 0.5,
+            secondary_lod_bias: 2.5,
             debug_view_mode: DebugViewMode::Lit,
             split_screen_ratio: 0.0,
+            svo_wireframe: false,
+            svo_wireframe_depth: 5,
             compact_dag: false,
             render_scale: 1.0,
         }

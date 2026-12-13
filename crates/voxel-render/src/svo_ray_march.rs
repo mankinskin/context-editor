@@ -150,7 +150,8 @@ pub struct RayMarchUniformData {
     pub lod_softness: f32, //  4 bytes — Phase 4b: soft-band half-width in pixels
     pub debug_view_mode: u32, // 4 bytes — 0=Lit, 1=Normals, 2=Depth, 3=Steps, 4=LOD
     pub instance_count: u32,  // 4 bytes — active dynamic VoxelVolumeInstance count
-    pub _pad3: [u32; 2],      // 8 bytes (alignment pad to 16-byte boundary)
+    pub secondary_lod_bias: f32, // 4 bytes — cone-widening multiplier for secondary rays
+    pub _pad3: u32,           // 4 bytes (alignment pad to 16-byte boundary)
 } // total: 224 bytes
 
 const _: () = assert!(
@@ -357,7 +358,8 @@ pub fn update_ray_march_uniforms(
         lod_softness: settings.lod_softness,
         debug_view_mode: settings.debug_view_mode as u32,
         instance_count: instance_tlas.map_or(0, |b| b.instance_count),
-        _pad3: [0; 2],
+        secondary_lod_bias: settings.secondary_lod_bias.clamp(1.0, 8.0),
+        _pad3: 0,
     };
 
     render_queue.write_buffer(&uniform_buf.0, 0, bytemuck::bytes_of(&data));

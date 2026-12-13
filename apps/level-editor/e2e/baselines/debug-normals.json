@@ -1,0 +1,13 @@
+{
+  "scenario": "debug-normals",
+  "sha256": "b868c9bff0e28757d771732f0d66570283e2b61dac32b20210b69e70eeff279d",
+  "viewport": {
+    "width": 960,
+    "height": 640
+  },
+  "settleFrames": 15,
+  "capturedAt": "2026-12-13T20:18:53.857Z",
+  "comparisonMethod": "per-pixel-tolerance",
+  "channelTolerance": 6,
+  "maxMismatchRatio": 0.01
+}

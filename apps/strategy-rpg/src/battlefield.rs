@@ -153,6 +153,13 @@ pub enum RpgCmd {
     SetCameraPreset(TacticalCameraPreset),
     FocusActiveUnit,
     ResetBattle,
+    #[allow(dead_code)]
+    LoadSceneBytes {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    #[allow(dead_code)]
+    LoadSceneFromDisk,
     SetPaletteOpen(bool),
     DispatchPalette(String),
 }
@@ -772,6 +779,7 @@ pub fn update_strategy_rpg(
     mut input: RpgInputParams,
     hud: RpgHudParams,
     mut voxel_world: ResMut<VoxelWorld>,
+    mut volume_assets: ResMut<Assets<VoxelVolumeAsset>>,
     vol_assets: Res<RpgVolumeAssets>,
     mut state: ResMut<TacticalState>,
     mut rig: ResMut<CameraRigSettings>,
@@ -1046,6 +1054,50 @@ pub fn update_strategy_rpg(
                     &vol_assets,
                     &mut state,
                 );
+            },
+            RpgCmd::LoadSceneFromDisk => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    match ui_shell::file_io::read_file_bytes_native(
+                        "scene.ctxscene",
+                    ) {
+                        Ok(bytes) => {
+                            let msg = load_scene_manifest_into_battlefield(
+                                "scene.ctxscene",
+                                &bytes,
+                                &mut commands,
+                                &mut voxel_world,
+                                &mut volume_assets,
+                                &mut state,
+                                &mut rig,
+                            );
+                            state.log = msg.clone();
+                            state.combat_log.push(msg);
+                        },
+                        Err(e) => {
+                            state.log = format!("Load scene failed: {e}");
+                        },
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    state.log =
+                        "Use the Load Scene button to pick a .ctxscene file"
+                            .into();
+                }
+            },
+            RpgCmd::LoadSceneBytes { name, bytes } => {
+                let msg = load_scene_manifest_into_battlefield(
+                    &name,
+                    &bytes,
+                    &mut commands,
+                    &mut voxel_world,
+                    &mut volume_assets,
+                    &mut state,
+                    &mut rig,
+                );
+                state.log = msg.clone();
+                state.combat_log.push(msg);
             },
             RpgCmd::SetPaletteOpen(open) => {
                 state.palette_open = open;
@@ -1367,6 +1419,105 @@ pub fn update_strategy_rpg(
                 })
                 .collect(),
         });
+    }
+}
+
+/// Load a `.ctxscene` ([`voxel_svo::SceneManifest`]) or legacy `.svo` file
+/// authored in `apps/level-editor` directly into the `strategy-rpg` battlefield.
+fn load_scene_manifest_into_battlefield(
+    source_name: &str,
+    bytes: &[u8],
+    commands: &mut Commands,
+    voxel_world: &mut VoxelWorld,
+    volume_assets: &mut Assets<VoxelVolumeAsset>,
+    state: &mut TacticalState,
+    rig: &mut CameraRigSettings,
+) -> String {
+    if bytes.starts_with(b"CTXS") {
+        let manifest = match voxel_svo::SceneManifest::from_bytes(bytes) {
+            Ok(m) => m,
+            Err(e) => return format!("Failed to decode {source_name}: {e}"),
+        };
+        let loaded_world = match manifest.decode_world() {
+            Ok(w) => w,
+            Err(e) => {
+                return format!(
+                    "Failed to decode terrain in {source_name}: {e}"
+                );
+            },
+        };
+        *voxel_world = loaded_world;
+
+        // Despawn previous static prop entities before spawning scene instances.
+        for e in state.prop_entities.drain(..) {
+            commands.entity(e).despawn();
+        }
+
+        let mut bp_handles: HashMap<String, Handle<VoxelVolumeAsset>> =
+            HashMap::new();
+        for bp in &manifest.blueprints {
+            let h = volume_assets.add(VoxelVolumeAsset::from_blueprint(bp));
+            bp_handles.insert(bp.id.clone(), h);
+        }
+
+        let mut id_to_entity: HashMap<u32, Entity> = HashMap::new();
+        let mut pending_parents: Vec<(Entity, u32)> = Vec::new();
+        let mut spawned_instances = 0usize;
+        for inst in &manifest.instances {
+            let Some(handle) = bp_handles.get(&inst.asset_id).cloned() else {
+                continue;
+            };
+            let mut comp = VoxelVolumeInstance::new(handle);
+            comp.voxel_scale = inst.voxel_scale;
+            comp.tint = inst.tint;
+            comp.flags = inst.flags;
+            let tf = Transform {
+                translation: Vec3::from_array(inst.translation),
+                rotation: Quat::from_array(inst.rotation).normalize(),
+                scale: Vec3::from_array(inst.scale),
+            };
+            let e = commands
+                .spawn((Name::new(inst.name.clone()), tf, comp))
+                .id();
+            state.prop_entities.push(e);
+            id_to_entity.insert(inst.id, e);
+            if let Some(pid) = inst.parent_id {
+                pending_parents.push((e, pid));
+            }
+            spawned_instances += 1;
+        }
+        for (child, pid) in pending_parents {
+            if let Some(&parent) = id_to_entity.get(&pid) {
+                commands.entity(child).insert(ChildOf(parent));
+            }
+        }
+
+        // Reposition active squad onto player_spawn if present in the manifest.
+        if let Some(ps) = &manifest.player_spawn {
+            let spawn_pos = Vec3::from_array(ps.translation);
+            if let Some(u) = state.units.first_mut() {
+                u.world_pos = spawn_pos;
+                u.yaw = ps.yaw;
+                u.move_path.clear();
+            }
+            rig.orbit_target = spawn_pos;
+        }
+
+        return format!(
+            "Loaded scene '{}' ({} nodes, {} instances)",
+            manifest.name,
+            voxel_world.nodes.len(),
+            spawned_instances
+        );
+    }
+
+    match VoxelWorld::from_bytes(bytes) {
+        Ok(loaded) => {
+            let nodes = loaded.nodes.len();
+            *voxel_world = loaded;
+            format!("Loaded legacy .svo '{source_name}' ({nodes} nodes)")
+        },
+        Err(e) => format!("Failed to decode {source_name}: {e:?}"),
     }
 }
 

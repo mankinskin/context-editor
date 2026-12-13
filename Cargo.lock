@@ -8842,6 +8842,7 @@ dependencies = [
  "dioxus",
  "dioxus-native-dom",
  "futures-timer",
+ "js-sys",
  "kernel-input",
  "kernel-introspect",
  "keyboard-types",

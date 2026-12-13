@@ -363,12 +363,27 @@ fn build_tlas_recursive(
 // ---------------------------------------------------------------------------
 
 /// Per-frame TLAS telemetry surfaced in Task 2.8's Graphics Debugger HUD.
-#[derive(Resource, Clone, Copy, Debug, Default)]
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, kernel_introspect::Inspectable)]
+#[inspect(id = "tlas_stats", title = "TLAS & Pool Telemetry", default_open = false)]
 pub struct TlasStats {
+    /// Active dynamic `VoxelVolumeInstance` entities in the GPU TLAS.
+    #[inspect(read_only, label = "Instances")]
     pub instance_count: u32,
+    /// Unique deduplicated `VoxelVolumeAsset` slabs resident in `InstanceNodePool`.
+    #[inspect(read_only, label = "Unique Assets")]
     pub unique_assets: u32,
+    /// Live octree nodes currently occupied across all resident slabs.
+    #[inspect(read_only, label = "Pool Nodes Used")]
     pub pool_nodes_used: u32,
+    /// Peak high-water octree node offset allocated in `InstanceNodePool`.
+    #[inspect(read_only, label = "Pool High-Water")]
+    pub pool_high_water: u32,
+    /// Flat binary BVH TLAS node count uploaded to the GPU.
+    #[inspect(read_only, label = "TLAS Nodes")]
     pub tlas_node_count: u32,
+    /// CPU time spent rebuilding the flat binary BVH TLAS this frame (microseconds).
+    #[inspect(read_only, label = "TLAS Build (µs)")]
+    pub tlas_build_us: f32,
 }
 
 /// GPU storage buffers for dynamic [`VoxelVolumeInstance`] rendering.
@@ -613,11 +628,11 @@ pub fn sync_instance_tlas_system(
             .shadow_nodes
             .resize(required_nodes, OctreeNode::default());
     }
-    let old_cap = gpu_bufs.node_pool_capacity;
-    gpu_bufs.ensure_node_pool_capacity(&device, &queue, required_nodes);
-    let grew = gpu_bufs.node_pool_capacity != old_cap;
 
-    for (node_base, asset_id) in dirty_uploads {
+    // Populate `shadow_nodes` BEFORE growing `node_pool` so that if the buffer
+    // is recreated, `ensure_node_pool_capacity` uploads the newly added slabs
+    // instead of zeroed placeholders.
+    for &(node_base, asset_id) in &dirty_uploads {
         if let Some(asset) = assets.get(asset_id) {
             let start = node_base as usize;
             let end = start + asset.svo.nodes.len();
@@ -625,7 +640,17 @@ pub fn sync_instance_tlas_system(
                 gpu_bufs.shadow_nodes[start..end]
                     .copy_from_slice(&asset.svo.nodes);
             }
-            if !grew {
+        }
+    }
+
+    let old_cap = gpu_bufs.node_pool_capacity;
+    gpu_bufs.ensure_node_pool_capacity(&device, &queue, required_nodes);
+    let grew = gpu_bufs.node_pool_capacity != old_cap;
+
+    if !grew {
+        for (node_base, asset_id) in dirty_uploads {
+            if let Some(asset) = assets.get(asset_id) {
+                let start = node_base as usize;
                 let byte_offset =
                     (start * std::mem::size_of::<OctreeNode>()) as u64;
                 queue.write_buffer(
@@ -637,7 +662,9 @@ pub fn sync_instance_tlas_system(
         }
     }
 
+    let build_start = bevy::platform::time::Instant::now();
     let (tlas_nodes, ordered_instances) = build_tlas(&build_items);
+    let tlas_build_us = build_start.elapsed().as_secs_f32() * 1_000_000.0;
     let inst_count = ordered_instances.len() as u32;
     gpu_bufs.instance_count = inst_count;
 
@@ -660,7 +687,9 @@ pub fn sync_instance_tlas_system(
         instance_count: inst_count,
         unique_assets: pool.unique_assets() as u32,
         pool_nodes_used: pool.nodes_used(),
+        pool_high_water: pool.high_water(),
         tlas_node_count: tlas_nodes.len() as u32,
+        tlas_build_us,
     };
 }
 
