@@ -1,12 +1,12 @@
 {
   "scenario": "sandbox-default-scene",
-  "sha256": "a6f7096d6ea83fe27572b4d224e8f0b7ad38e7b112452a38bc43b076a34059d0",
+  "sha256": "36e3e72b366f76b338ec343b1cde9e78aa985a1f37cbd5631c7ee568a25f44b3",
   "viewport": {
     "width": 960,
     "height": 640
   },
   "settleFrames": 15,
-  "capturedAt": "2026-12-13T22:43:23.203Z",
+  "capturedAt": "2026-12-14T02:17:25.426Z",
   "comparisonMethod": "per-pixel-tolerance",
   "channelTolerance": 6,
   "maxMismatchRatio": 0.01

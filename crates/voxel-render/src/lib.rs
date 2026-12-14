@@ -85,8 +85,6 @@ impl DebugViewMode {
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Inspectable)]
 #[inspect(id = "voxel_render", title = "Voxel Render", default_open = true)]
 pub struct VoxelRenderSettings {
-    /// Smooth-min neighbor blending for SDF seams (bit 0).
-    pub neighbor_blend: bool,
     /// Cast shadow rays toward the primary light (bit 1).
     pub shadow_rays: bool,
     /// Cast reflection rays for metallic surfaces (bit 2).
@@ -128,7 +126,6 @@ pub struct VoxelRenderSettings {
 impl Default for VoxelRenderSettings {
     fn default() -> Self {
         Self {
-            neighbor_blend: false,
             shadow_rays: true,
             reflection_rays: true,
             lod_enabled: true,
@@ -166,9 +163,6 @@ impl VoxelRenderSettings {
     /// Bitmask packed into `RayMarchUniformData::feature_flags`.
     pub fn feature_flags(&self) -> u32 {
         let mut flags = 0u32;
-        if self.neighbor_blend {
-            flags |= 0x1;
-        }
         if self.shadow_rays {
             flags |= 0x2;
         }
@@ -352,12 +346,12 @@ mod shader_validation_tests {
     #[test]
     fn render_settings_feature_flags_match_shader_bits() {
         let s = super::VoxelRenderSettings {
-            neighbor_blend: true,
             shadow_rays: false,
             reflection_rays: true,
             lod_enabled: true,
+            compact_dag: true,
             ..Default::default()
         };
-        assert_eq!(s.feature_flags(), 0x1 | 0x4 | 0x8);
+        assert_eq!(s.feature_flags(), 0x4 | 0x8 | 0x10);
     }
 }

@@ -119,6 +119,7 @@ impl VoxelWorld {
             dirty_ranges: vec![(0, byte_len)],
             needs_color_propagation: false,
             dirty_physics_chunks: std::collections::HashSet::new(),
+            is_compact: false,
         };
         world.mark_occupied_physics_chunks_dirty();
         Ok(world)

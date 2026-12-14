@@ -39,7 +39,7 @@ struct RayMarchUniforms {
     light_color:     vec3f,    // 12 bytes
     max_bounces:     u32,      //  4 bytes — max secondary ray bounces (0 = primary only)
     max_shadow_dist: f32,      //  4 bytes — world-space max shadow ray distance
-    feature_flags:   u32,      //  4 bytes — bit0=neighbor_blend bit1=shadow bit2=reflect bit3=lod
+    feature_flags:   u32,      //  4 bytes — bit1=shadow bit2=reflect bit3=lod bit4=compact_svo bit5=ortho
     lod_threshold:   f32,      //  4 bytes — Phase 4b: pixel screen-size threshold for LOD stop
     lod_softness:    f32,      //  4 bytes — Phase 4b: soft-band half-width around threshold
     debug_view_mode:    u32,      //  4 bytes — 0=Lit, 1=Normals, 2=Depth, 3=Steps, 4=LOD
@@ -130,11 +130,10 @@ const BACKGROUND_R: f32 = 0.12;
 const BACKGROUND_G: f32 = 0.14;
 const BACKGROUND_B: f32 = 0.18;
 
-// Phase 2a/2b/4 feature flag bit positions (must match `VoxelRenderSettings::feature_flags()`).
-const FEAT_NEIGHBOR_BLEND: u32 = 1u;   // Phase 2a: smooth-min seam blending
+// Phase 2b/4 feature flag bit positions (must match `VoxelRenderSettings::feature_flags()`).
 const FEAT_SHADOW_RAYS:    u32 = 2u;   // Phase 2b: shadow ray per primary hit
 const FEAT_REFLECTION:     u32 = 4u;   // Phase 2b: reflection for metallic surfaces
-const FEAT_LOD:            u32 = 8u;   // Phase 4b: stochastic LOD cutoff
+const FEAT_LOD:            u32 = 8u;   // Phase 4b: hierarchical LOD cutoff
 const FEAT_COMPACT_SVO:    u32 = 16u;  // Phase 4.3b: popcount-packed Block-DAG indexing
 const FEAT_ORTHO:          u32 = 32u;  // Phase 1A.2: parallel orthographic camera rays
 
@@ -335,26 +334,6 @@ fn box_entry_normal(ro: vec3f, inv_rd: vec3f, box_min: vec3f, box_max: vec3f) ->
     return vec3f(0.0, 0.0, select(1.0, -1.0, inv_rd.z > 0.0));
 }
 
-// ---------------------------------------------------------------------------
-// Smooth-union (smooth_min) for Phase 2a neighbor blending
-// ---------------------------------------------------------------------------
-
-fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
-    let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-    return mix(b, a, h) - k * h * (1.0 - h);
-}
-
-// ---------------------------------------------------------------------------
-// SVO point lookup — returns color_data of leaf containing `pos` (Phase 2a).
-//
-// `pos` must be in normalised SVO space [0,1)³.  Returns 0 for empty or
-// out-of-range positions.  Interior leaves (INTERIOR_FLAG) are treated as
-// occupied for blending purposes.
-//
-// Time complexity: O(max_depth).  Gate behind FEAT_NEIGHBOR_BLEND check to
-// avoid per-pixel cost when blending is disabled.
-// ---------------------------------------------------------------------------
-
 // Resolve child index for either 8-slot mutable SVO or popcount-packed Block-DAG.
 fn svo_child_index(fc: u32, cmask: u32, real_ci: u32) -> u32 {
     if (uniforms.feature_flags & FEAT_COMPACT_SVO) != 0u {
@@ -362,69 +341,6 @@ fn svo_child_index(fc: u32, cmask: u32, real_ci: u32) -> u32 {
         return fc + rank;
     }
     return fc + real_ci;
-}
-
-fn svo_lookup(pos: vec3f) -> u32 {
-    if any(pos < vec3f(0.0)) || any(pos >= vec3f(1.0)) { return 0u; }
-    var node_idx: u32 = 0u;
-    var aabb_min = vec3f(0.0);
-    var aabb_size = 1.0;
-    for (var depth = 0u; depth < svo_tf.max_depth + 1u; depth++) {
-        let node  = octree[node_idx];
-        let cp    = node.x;
-        let cd    = node.y;
-        let cmask = svo_child_mask(cp);
-        // Leaf (no children) — return its color_data (0 = empty, != 0 = occupied).
-        if cmask == 0u { return cd; }
-        let half   = aabb_size * 0.5;
-        let center = aabb_min + vec3f(half);
-        let bx     = pos.x >= center.x;
-        let by     = pos.y >= center.y;
-        let bz     = pos.z >= center.z;
-        let ci     = u32(bx) | (u32(by) << 1u) | (u32(bz) << 2u);
-        if (cmask & (1u << ci)) == 0u { return 0u; }
-        aabb_min  += vec3f(select(0.0, half, bx), select(0.0, half, by), select(0.0, half, bz));
-        aabb_size  = half;
-        node_idx   = svo_child_index(svo_first_child(cp), cmask, ci);
-    }
-    return octree[node_idx].y;
-}
-
-// ---------------------------------------------------------------------------
-// Neighbor SDF blending (Phase 2a)
-//
-// Samples the 6 face-adjacent voxel slots and smooth-unions their SDFs with
-// the centre voxel, eliminating hard seams between neighbouring filled cells.
-// ---------------------------------------------------------------------------
-
-fn blend_with_neighbors(
-    center_d:     f32,
-    ray_pos:      vec3f,    // sample point in SVO space
-    voxel_center: vec3f,    // centre of the current leaf in SVO space
-    half:         f32,      // half-size of the leaf in SVO space
-    blend_k:      f32,      // smooth-union radius
-) -> f32 {
-    var d = center_d;
-    let step = half * 2.0;
-    // ±x, ±y, ±z face neighbours
-    let offsets = array<vec3f, 6>(
-        vec3f( 1.0, 0.0, 0.0),
-        vec3f(-1.0, 0.0, 0.0),
-        vec3f( 0.0, 1.0, 0.0),
-        vec3f( 0.0,-1.0, 0.0),
-        vec3f( 0.0, 0.0, 1.0),
-        vec3f( 0.0, 0.0,-1.0),
-    );
-    for (var i = 0u; i < 6u; i++) {
-        let neighbor_center = voxel_center + offsets[i] * step;
-        let neighbor_cd     = svo_lookup(neighbor_center);
-        if neighbor_cd != 0u {
-            let sdf_type   = unpack_sdf_type(neighbor_cd);
-            let neighbor_d = eval_voxel_sdf(ray_pos - neighbor_center, half, sdf_type);
-            d = smooth_min(d, neighbor_d, blend_k);
-        }
-    }
-    return d;
 }
 
 // ---------------------------------------------------------------------------
@@ -529,35 +445,39 @@ fn dda_advance_octant(oct: u32, tm: vec3f, t1: vec3f) -> u32 {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 4b — stochastic LOD cutoff helpers
+// Phase 4b — static screen-space LOD cutoff helpers
 // ---------------------------------------------------------------------------
 
-/// Hashed noise: PCG hash of a seed u32 → pseudo-random u32 uniformly on [0, 2^32).
-fn pcg_hash(seed: u32) -> u32 {
-    var s = seed * 747796405u + 2891336453u;
-    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
+/// Static screen-space Interleaved Gradient Noise (IGN) in [0, 1).
+///
+/// Deterministic per `(pixel_xy, node_depth)` with no per-frame jitter so
+/// soft LOD transition bands stay completely stable when the camera is still
+/// while producing a clean high-frequency gradient across pixels.
+fn static_lod_dither(pixel_xy: vec2u, node_depth: u32) -> f32 {
+    let ign = fract(52.9829189 * fract(dot(vec2f(pixel_xy), vec2f(0.06711056, 0.00583715))));
+    return fract(ign + f32(node_depth) * 0.61803399);
 }
 
-/// Stochastic LOD blend factor for the current internal node.
+/// LOD stop probability in [0, 1]: 0.0 = always descend, 1.0 = always stop
+/// (render the node as a solid leaf using its propagated colour).
 ///
-/// Returns a value in [0, 1]: 0.0 = always descend, 1.0 = always stop (render
-/// the node as a solid leaf using its propagated colour).  Values in between
-/// represent a soft blend band where the probability of stopping increases
-/// linearly with depth relative to `lod_threshold`.
-///
-/// # Arguments
-/// * `node_size_world` — world-space side length of the current node's AABB.
-/// * `t_world`         — world-space ray parameter at the node's entry point.
-/// * `fw_coeff`        — pixel footprint coefficient (2 / (cot_half_fov * height)).
-fn lod_blend_factor(node_size_world: f32, t_world: f32, fw_coeff: f32) -> f32 {
-    // Screen-space footprint of the node in pixels.
-    let fw     = fw_coeff * max(t_world, 1e-4);
-    let pixels = node_size_world / max(fw, 1e-6);
-    // lod_threshold: stop when the node is smaller than this many pixels.
-    // lod_softness:  blending band half-width in pixels.
-    let lo     = max(uniforms.lod_threshold - uniforms.lod_softness, 0.0);
-    let hi     = max(uniforms.lod_threshold + uniforms.lod_softness, lo + 1e-4);
+/// Handles both perspective (`fw = fw_coeff * t_world`) and orthographic
+/// (`fw = fw_coeff`, constant world-units-per-pixel independent of ray distance).
+fn lod_blend_factor(
+    node_size_world: f32,
+    t_world:         f32,
+    fw_coeff:        f32,
+    threshold:       f32,
+    softness:        f32,
+) -> f32 {
+    let is_ortho = (uniforms.feature_flags & FEAT_ORTHO) != 0u;
+    let fw       = select(fw_coeff * max(t_world, 1e-4), fw_coeff, is_ortho);
+    let pixels   = node_size_world / max(fw, 1e-6);
+    if softness <= 1e-4 {
+        return select(0.0, 1.0, pixels < threshold);
+    }
+    let lo = max(threshold - softness, 0.0);
+    let hi = max(threshold + softness, lo + 1e-4);
     return 1.0 - smoothstep(lo, hi, pixels);
 }
 
@@ -600,16 +520,15 @@ struct SdfHit {
 // rays so spheres, rounded boxes, and toruses render and cast shadows using
 // their true geometry rather than their bounding boxes.
 fn intersect_sdf_leaf(
-    ro_svo:         vec3f,
-    rd_svo:         vec3f,
-    t_enter:        f32,
-    t_exit:         f32,
-    center:         vec3f,
-    half:           f32,
-    sdf_type:       u32,
-    neighbor_blend: bool,
+    ro_svo:   vec3f,
+    rd_svo:   vec3f,
+    t_enter:  f32,
+    t_exit:   f32,
+    center:   vec3f,
+    half:     f32,
+    sdf_type: u32,
 ) -> SdfHit {
-    if sdf_type == 1u && !neighbor_blend {
+    if sdf_type == 1u {
         // Shift ray origin to the voxel AABB entry so |oc| <= sqrt(3) * half.
         // Without this shift, distant ray origins (e.g. orthographic near=-1000
         // where |ro - center| >> half) suffer catastrophic f32 cancellation in
@@ -633,19 +552,15 @@ fn intersect_sdf_leaf(
         return SdfHit(false, t_exit);
     }
 
-    // Sphere-trace rounded boxes, toruses, and neighbor-blended SDFs within
-    // [t_enter, t_exit]. 32 steps ensures grazing/tangent rays on toruses
-    // converge cleanly without dropping out at sharp viewing angles.
+    // Sphere-trace rounded boxes and toruses within [t_enter, t_exit].
+    // 32 steps ensures grazing/tangent rays on toruses converge cleanly
+    // without dropping out at sharp viewing angles.
     let rd_inv_len = 1.0 / length(rd_svo);
     let hit_eps    = half * 1e-3;
-    let blend_k    = half * 0.25;
     var t_st       = t_enter;
     for (var _i = 0; _i < 32; _i++) {
         let p_st = ro_svo + rd_svo * t_st;
-        var d_st = eval_voxel_sdf(p_st - center, half, sdf_type);
-        if neighbor_blend {
-            d_st = blend_with_neighbors(d_st, p_st, center, half, blend_k);
-        }
+        let d_st = eval_voxel_sdf(p_st - center, half, sdf_type);
         if d_st <= hit_eps {
             return SdfHit(true, t_st);
         }
@@ -696,7 +611,6 @@ fn traverse_svo(
     var steps: u32     = 0u;
     var hit_depth: u32 = 0u;
 
-    let neighbor_blend = (uniforms.feature_flags & FEAT_NEIGHBOR_BLEND) != 0u;
     let lod_en         = (uniforms.feature_flags & FEAT_LOD) != 0u;
     let mirror_mask    = root.mirror_mask;
 
@@ -746,51 +660,16 @@ fn traverse_svo(
                 // so return an opaque hit without seam-fading against adjacent
                 // voxels or the grey background.
                 leaf_hit = true;
-                let entry_n = box_entry_normal(ro_svo, inv_rd, n_min, n_max);
-                if neighbor_blend && svo_lookup(center + entry_n * n_size) != 0u {
-                    if svo_lookup(center + vec3f(0.0, n_size, 0.0)) == 0u {
-                        normal = vec3f(0.0, 1.0, 0.0);
-                    } else if svo_lookup(center - vec3f(0.0, n_size, 0.0)) == 0u {
-                        normal = vec3f(0.0, -1.0, 0.0);
-                    } else {
-                        normal = entry_n;
-                    }
-                } else {
-                    normal = entry_n;
-                }
+                normal   = box_entry_normal(ro_svo, inv_rd, n_min, n_max);
             } else {
                 let sdf_res = intersect_sdf_leaf(
-                    ro_svo, rd_svo, t_enter, t_exit, center, half, sdf_type, neighbor_blend
+                    ro_svo, rd_svo, t_enter, t_exit, center, half, sdf_type
                 );
                 if sdf_res.hit {
                     t_entry  = sdf_res.t_entry;
                     leaf_hit = true;
                     let p_hit = ro_svo + rd_svo * t_entry;
-                    if neighbor_blend {
-                        let blend_k = half * 0.25;
-                        let eps = half * 1e-2;
-                        let pxp = p_hit + vec3f(eps, 0.0, 0.0);
-                        let pxn = p_hit - vec3f(eps, 0.0, 0.0);
-                        let pyp = p_hit + vec3f(0.0, eps, 0.0);
-                        let pyn = p_hit - vec3f(0.0, eps, 0.0);
-                        let pzp = p_hit + vec3f(0.0, 0.0, eps);
-                        let pzn = p_hit - vec3f(0.0, 0.0, eps);
-                        let dx = blend_with_neighbors(eval_voxel_sdf(pxp - center, half, sdf_type), pxp, center, half, blend_k)
-                               - blend_with_neighbors(eval_voxel_sdf(pxn - center, half, sdf_type), pxn, center, half, blend_k);
-                        let dy = blend_with_neighbors(eval_voxel_sdf(pyp - center, half, sdf_type), pyp, center, half, blend_k)
-                               - blend_with_neighbors(eval_voxel_sdf(pyn - center, half, sdf_type), pyn, center, half, blend_k);
-                        let dz = blend_with_neighbors(eval_voxel_sdf(pzp - center, half, sdf_type), pzp, center, half, blend_k)
-                               - blend_with_neighbors(eval_voxel_sdf(pzn - center, half, sdf_type), pzn, center, half, blend_k);
-                        let g     = vec3f(dx, dy, dz);
-                        let g_len = length(g);
-                        normal = select(
-                            eval_voxel_normal(p_hit - center, half, sdf_type),
-                            g / g_len,
-                            g_len > 1e-6,
-                        );
-                    } else {
-                        normal = eval_voxel_normal(p_hit - center, half, sdf_type);
-                    }
+                    normal = eval_voxel_normal(p_hit - center, half, sdf_type);
                 }
             }
 
@@ -811,16 +690,15 @@ fn traverse_svo(
             continue;
         }
 
-        // Phase 4b: stochastic LOD cutoff (only check once on first visit to internal node).
+        // Phase 4b: static IGN LOD cutoff (only check once on first visit to internal node).
         // `t_enter` is already in world-space units because `rd_svo = rd_world * inv_world_size`.
         let tm = (t0 + t1) * 0.5;
         if lod_en && cd != 0u && !svo_is_interior(cp) && entry.next_oct == dda_first_octant(t0, tm) {
-            let size_world  = n_size * svo_tf.world_size;
-            let blend       = lod_blend_factor(size_world, t_enter, fw_coeff);
-            let pixel_seed  = pixel_xy.y * uniforms.screen_width + pixel_xy.x;
-            let noise_raw   = pcg_hash(pcg_hash(pixel_seed + node_depth * 1000u) ^ uniforms.frame_index);
-            let noise_f     = f32(noise_raw) / 4294967295.0;
-            if noise_f < blend {
+            let size_world = n_size * svo_tf.world_size;
+            let blend      = lod_blend_factor(
+                size_world, t_enter, fw_coeff, uniforms.lod_threshold, uniforms.lod_softness
+            );
+            if blend > 0.0 && (blend >= 1.0 || static_lod_dither(pixel_xy, node_depth) < blend) {
                 sp -= 1u;
                 let t_svo_norm   = t_enter * t_scale;
                 let contribution = 1.0 * (1.0 - accum_alpha);
@@ -918,8 +796,7 @@ fn svo_trace_occlusion(
         return false;
     }
 
-    let shadow_lod_en  = (uniforms.feature_flags & FEAT_LOD) != 0u;
-    let neighbor_blend = (uniforms.feature_flags & FEAT_NEIGHBOR_BLEND) != 0u;
+    let shadow_lod_en = (uniforms.feature_flags & FEAT_LOD) != 0u;
     var stack: array<StackEntry, 16>;
     let root_tm = (root.t0 + root.t1) * 0.5;
     stack[0] = StackEntry(
@@ -962,7 +839,7 @@ fn svo_trace_occlusion(
                     let half   = entry.aabb_size * 0.5;
                     let center = entry.aabb_min + vec3f(half);
                     let sdf_res = intersect_sdf_leaf(
-                        ro_svo, rd_svo, t_enter, t_exit, center, half, sdf_type, neighbor_blend
+                        ro_svo, rd_svo, t_enter, t_exit, center, half, sdf_type
                     );
                     if sdf_res.hit {
                         return true;
@@ -1070,7 +947,9 @@ fn traverse_svo_local(
     max_t_svo:           f32,
     inv_rd_len:          f32,
     lod_pixel_threshold: f32,
+    lod_softness:        f32,
     fw_coeff:            f32,
+    pixel_xy:            vec2u,
 ) -> TraversalResult {
     let root       = dda_setup_mirrored(ro_svo, rd_svo_u);
     let root_enter = max(max(root.t0.x, root.t0.y), root.t0.z);
@@ -1139,7 +1018,7 @@ fn traverse_svo_local(
                 local_nrm = box_entry_normal(ro_svo, inv_rd, n_min, n_max);
             } else {
                 let sdf_res = intersect_sdf_leaf(
-                    ro_svo, rd_svo_u, t_enter, t_exit, center, half, sdf_type, false
+                    ro_svo, rd_svo_u, t_enter, t_exit, center, half, sdf_type
                 );
                 if sdf_res.hit && sdf_res.t_entry < max_t_svo {
                     t_entry   = sdf_res.t_entry;
@@ -1177,15 +1056,19 @@ fn traverse_svo_local(
         // Only check on first visit to an internal node at depth >= 2 so non-cubic
         // assets (e.g. 24×48×24 inside a 64³ octree) never collapse empty outer
         // octants into a solid cube.
-        // Note: `side_world == inv_rd_len`, so `(entry.aabb_size * side_world) / (fw_coeff * t_enter * inv_rd_len)`
-        // simplifies directly to `entry.aabb_size / (fw_coeff * t_enter)`.
+        // Uses the shared `lod_blend_factor` + static IGN dither so orthographic
+        // projection and soft LOD transitions match the world SVO identically.
         if lod_pixel_threshold > 0.0
             && cd != 0u
             && entry.depth >= 2u
             && entry.next_oct == dda_first_octant(t0, tm)
         {
-            let node_px = entry.aabb_size / max(fw_coeff * t_enter, 1e-6);
-            if node_px < lod_pixel_threshold {
+            let node_size_world = entry.aabb_size * inv_rd_len;
+            let t_world         = t_enter * inv_rd_len;
+            let blend           = lod_blend_factor(
+                node_size_world, t_world, fw_coeff, lod_pixel_threshold, lod_softness
+            );
+            if blend > 0.0 && (blend >= 1.0 || static_lod_dither(pixel_xy, entry.depth) < blend) {
                 sp -= 1u;
                 let nrm_mat = mat3x3f(inst.nrm_col0.xyz, inst.nrm_col1.xyz, inst.nrm_col2.xyz);
                 let local_n = box_entry_normal(ro_svo, inv_rd, entry.aabb_min, entry.aabb_min + vec3f(entry.aabb_size));
@@ -1195,7 +1078,7 @@ fn traverse_svo_local(
                     true,
                     col,
                     1.0,
-                    t_enter * inv_rd_len,
+                    t_world,
                     w_nrm,
                     unpack_roughness(cd),
                     unpack_metallic(cd),
@@ -1271,7 +1154,9 @@ fn traverse_tlas(
     rd_world:            vec3f,
     t_max_world:         f32,
     lod_pixel_threshold: f32,
+    lod_softness:        f32,
     fw_coeff:            f32,
+    pixel_xy:            vec2u,
 ) -> TraversalResult {
     var best = TraversalResult(false, vec3f(0.0), 0.0, t_max_world, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, false, 1.0, 0u, 0u, 1u);
     if uniforms.instance_count == 0u {
@@ -1316,7 +1201,7 @@ fn traverse_tlas(
                 let rd_u     = rd_raw * inv_len;
                 let max_t_l  = best.t_hit * rd_len;
                 let res      = traverse_svo_local(
-                    inst, ro_svo, rd_u, max_t_l, inv_len, lod_pixel_threshold, fw_coeff
+                    inst, ro_svo, rd_u, max_t_l, inv_len, lod_pixel_threshold, lod_softness, fw_coeff, pixel_xy
                 );
                 total_steps += res.steps;
                 if res.hit && res.t_hit < best.t_hit {
@@ -1398,7 +1283,7 @@ fn tlas_trace_occlusion(
                     max(uniforms.lod_threshold, 1.0) * max(uniforms.secondary_lod_bias, 1.0),
                     shadow_lod_en,
                 );
-                let res     = traverse_svo_local(inst, ro_svo, rd_u, max_t_l, inv_len, sec_lod, 0.002);
+                let res     = traverse_svo_local(inst, ro_svo, rd_u, max_t_l, inv_len, sec_lod, 0.0, 0.002, vec2u(0u, 0u));
                 if res.hit {
                     return true;
                 }
@@ -1486,7 +1371,7 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
     if uniforms.instance_count > 0u {
         let world_t_max      = select(1e30, result.t_hit * svo_tf.world_size, result.hit);
         let primary_tlas_lod = select(0.0, uniforms.lod_threshold, (uniforms.feature_flags & FEAT_LOD) != 0u);
-        let tlas_res         = traverse_tlas(ro_world, rd_world, world_t_max, primary_tlas_lod, fw_coeff);
+        let tlas_res         = traverse_tlas(ro_world, rd_world, world_t_max, primary_tlas_lod, uniforms.lod_softness, fw_coeff, gid.xy);
         let total_steps      = result.steps + tlas_res.steps;
         if tlas_res.hit {
             result       = tlas_res;
@@ -1662,7 +1547,7 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             if uniforms.instance_count > 0u {
                 let next_t_max    = select(1e30, next.t_hit * svo_tf.world_size, next.hit);
                 let refl_tlas_lod = select(0.0, uniforms.lod_threshold * sec_bias, (uniforms.feature_flags & FEAT_LOD) != 0u);
-                let tlas_next     = traverse_tlas(refl_orig_world, refl_rd_world, next_t_max, refl_tlas_lod, fw_coeff);
+                let tlas_next     = traverse_tlas(refl_orig_world, refl_rd_world, next_t_max, refl_tlas_lod, 0.0, fw_coeff, gid.xy);
                 if tlas_next.hit {
                     next       = tlas_next;
                     next.t_hit = tlas_next.t_hit * svo_tf.inv_world_size;

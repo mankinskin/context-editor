@@ -29,7 +29,7 @@ use crate::keymap::{
 #[component]
 pub fn GraphEditorRootUi() -> Element {
     let bridge = BRIDGE.get().expect("GraphBridge initialized before launch");
-    let snap = use_ui_state(bridge.state.clone(), 60);
+    let snap = use_ui_state(bridge.state.clone(), 16);
     let s = snap();
     let send = |cmd: GraphCmd| {
         bridge.cmds.send(cmd);

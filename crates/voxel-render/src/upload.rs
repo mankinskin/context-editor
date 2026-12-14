@@ -78,6 +78,8 @@ pub struct SvoUploadState {
     last_node_count: usize,
     /// Last seen GPU buffer capacity; a change indicates a resize.
     last_capacity: usize,
+    /// Last uploaded `compact_dag` mode; toggling triggers a full re-upload.
+    last_compact_dag: bool,
 }
 
 impl Default for SvoUploadState {
@@ -87,6 +89,7 @@ impl Default for SvoUploadState {
             prev_dirty: Vec::new(),
             last_node_count: 0,
             last_capacity: 0,
+            last_compact_dag: false,
         }
     }
 }
@@ -268,15 +271,25 @@ pub fn svo_paged_upload_system(
     mut page_manager: ResMut<SvoPageManagerResource>,
     mut commands: Commands,
 ) {
+    let compact_dag = settings.as_deref().is_some_and(|s| s.compact_dag);
+    let mode_changed = compact_dag != upload_state.last_compact_dag;
+
     // Check whether anything changed before doing any work.
-    if voxel_world.dirty_ranges.is_empty() && !voxel_world.needs_color_propagation
+    if !mode_changed
+        && voxel_world.dirty_ranges.is_empty()
+        && !voxel_world.needs_color_propagation
     {
         return;
     }
 
+    if mode_changed {
+        upload_state.invalidate_all();
+        upload_state.last_compact_dag = compact_dag;
+    }
+
     // Step 1: propagate average colors up the tree for LOD rendering.
     // Modified internal nodes are marked dirty by `propagate_lod_colors`.
-    if voxel_world.needs_color_propagation {
+    if voxel_world.needs_color_propagation && !voxel_world.is_compact {
         voxel_svo::world::svo_lod::propagate_lod_colors(&mut voxel_world);
         voxel_world.needs_color_propagation = false;
     }
@@ -284,12 +297,30 @@ pub fn svo_paged_upload_system(
     let dirty = voxel_world.take_dirty_ranges();
     let Some(svo_buffer) = svo_buffer else { return };
 
+    let target = svo_buffer.write_target();
+
+    // When `compact_dag` is enabled on a mutable 8-slot `VoxelWorld`, compress
+    // into a popcount-packed Block-DAG for GPU upload while keeping CPU
+    // `voxel_world.nodes` mutable for live editing.
+    if compact_dag && !voxel_world.is_compact {
+        let compressed =
+            voxel_svo::svo::CompressedSvo::from_voxel_world(&voxel_world);
+        if compressed.nodes.len() > svo_buffer.capacity_nodes {
+            return;
+        }
+        let dag_bytes: &[u8] = cast_slice(&compressed.nodes);
+        render_queue.write_buffer(target, 0, dag_bytes);
+        // Ensure toggling back to 8-slot mode always re-syncs both buffers.
+        upload_state.invalidate_all();
+        uploaded_flag.0 = true;
+        return;
+    }
+
     let node_count = voxel_world.nodes.len();
     if node_count > svo_buffer.capacity_nodes {
         return;
     }
 
-    let target = svo_buffer.write_target();
     let all_bytes: &[u8] = cast_slice(&voxel_world.nodes);
 
     match upload_state.plan_upload(
@@ -302,8 +333,6 @@ pub fn svo_paged_upload_system(
 
             // Refresh page table on full syncs for 8-slot SVOs (skip for
             // popcount-packed Block-DAGs, which use compact rank indexing).
-            let compact_dag =
-                settings.as_deref().is_some_and(|s| s.compact_dag);
             if !compact_dag {
                 let (_gpu_nodes, page_table_data) =
                     page_manager.0.build(&voxel_world, None);
@@ -447,5 +476,37 @@ mod tests {
             state.plan_upload(10, 2048, vec![(0, 8)]),
             UploadPlan::Full
         );
+    }
+
+    #[test]
+    fn compact_dag_mode_flag_and_invalidation_resync_both_buffers() {
+        use super::{
+            SvoUploadState,
+            UploadPlan,
+        };
+        use voxel_svo::svo::CompressedSvo;
+
+        let mut world = VoxelWorld::new(4);
+        assert!(!world.is_compact);
+        world.set_voxel(IVec3::new(1, 2, 3), VoxelMaterial::new(200, 100, 50, 16));
+
+        let compact = CompressedSvo::from_voxel_world(&world);
+        assert!(compact.nodes.len() <= world.nodes.len());
+        let compact_world = compact.into_voxel_world();
+        assert!(compact_world.is_compact);
+
+        let mut state = SvoUploadState::default();
+        // Sync both buffers initially
+        assert_eq!(state.plan_upload(20, 1024, vec![]), UploadPlan::Full);
+        assert_eq!(state.plan_upload(20, 1024, vec![]), UploadPlan::Full);
+        assert_eq!(
+            state.plan_upload(20, 1024, vec![(0, 8)]),
+            UploadPlan::Incremental(vec![(0, 8)])
+        );
+
+        // Switching compact_dag invalidates both double-buffers so full upload runs again
+        state.invalidate_all();
+        assert_eq!(state.plan_upload(20, 1024, vec![]), UploadPlan::Full);
+        assert_eq!(state.plan_upload(20, 1024, vec![]), UploadPlan::Full);
     }
 }

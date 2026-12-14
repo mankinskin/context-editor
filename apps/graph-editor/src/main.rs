@@ -96,9 +96,14 @@ fn main() {
                 (
                     process_graph_commands,
                     update_graph_simulation_and_diagrams,
-                    sync_graph_hud_state,
                 )
                     .chain(),
+            );
+            app.add_systems(
+                PostUpdate,
+                sync_graph_hud_state
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .after(bevy::camera::CameraUpdateSystems),
             );
         },
     );

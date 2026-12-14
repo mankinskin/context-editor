@@ -636,7 +636,6 @@ fn apply_query_render_overrides(
                 settings.render_scale = 0.25;
                 settings.shadow_rays = false;
                 settings.reflection_rays = false;
-                settings.neighbor_blend = false;
             },
             "render_scale" => {
                 if let Ok(scale) = val.parse::<f32>() {

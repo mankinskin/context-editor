@@ -247,7 +247,7 @@ pub(super) fn draw_svo_wireframe_overlay(
 
         let first_child = node.first_child_index() as usize;
         let child_size = size * 0.5;
-        let compact = settings.compact_dag;
+        let compact = voxel_world.is_compact;
         for ci in 0..8u32 {
             if (mask & (1u8 << ci)) == 0 {
                 continue;

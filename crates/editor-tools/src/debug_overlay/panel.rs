@@ -120,7 +120,6 @@ pub fn DebugPanel() -> Element {
         .cloned()
         .unwrap_or_else(|| "?".to_string());
 
-    let mut neighbor_blend = use_signal(|| snap.neighbor_blend);
     let mut shadow_rays = use_signal(|| snap.shadow_rays);
     let mut reflection_rays = use_signal(|| snap.reflection_rays);
     let mut wireframe_en = use_signal(|| snap.wireframe_enabled);
@@ -208,21 +207,6 @@ pub fn DebugPanel() -> Element {
                         }
                     }
                     TreeSection { label: "Ray March".to_string(), default_open: true,
-                        label { class: "flex items-center gap-2 cursor-pointer text-white/70 hover:text-white",
-                            input {
-                                r#type: "checkbox",
-                                checked: *neighbor_blend.read(),
-                                onclick: {
-                                    let send_cmd = send_cmd.clone();
-                                    move |_| {
-                                        let v = !*neighbor_blend.read();
-                                        neighbor_blend.set(v);
-                                        send_cmd(DebugCommand::SetNeighborBlend(v));
-                                    }
-                                }
-                            }
-                            "Neighbor Blend"
-                        }
                         label { class: "flex items-center gap-2 cursor-pointer text-white/70 hover:text-white",
                             input {
                                 r#type: "checkbox",

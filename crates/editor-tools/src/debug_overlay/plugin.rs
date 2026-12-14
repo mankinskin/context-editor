@@ -44,7 +44,6 @@ impl Plugin for DebugOverlayPlugin {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SyncedRenderFields {
-    neighbor_blend: bool,
     shadow_rays: bool,
     reflection_rays: bool,
     lod_enabled: bool,
@@ -56,7 +55,6 @@ struct SyncedRenderFields {
 impl SyncedRenderFields {
     fn from_state(state: &DebugOverlayState) -> Self {
         Self {
-            neighbor_blend: state.neighbor_blend,
             shadow_rays: state.shadow_rays,
             reflection_rays: state.reflection_rays,
             lod_enabled: state.lod_enabled,
@@ -70,7 +68,6 @@ impl SyncedRenderFields {
 
     fn from_settings(settings: &voxel_render::VoxelRenderSettings) -> Self {
         Self {
-            neighbor_blend: settings.neighbor_blend,
             shadow_rays: settings.shadow_rays,
             reflection_rays: settings.reflection_rays,
             lod_enabled: settings.lod_enabled,
@@ -84,7 +81,6 @@ impl SyncedRenderFields {
         self,
         state: &mut DebugOverlayState,
     ) {
-        state.neighbor_blend = self.neighbor_blend;
         state.shadow_rays = self.shadow_rays;
         state.reflection_rays = self.reflection_rays;
         state.lod_enabled = self.lod_enabled;
@@ -97,7 +93,6 @@ impl SyncedRenderFields {
         self,
         settings: &mut voxel_render::VoxelRenderSettings,
     ) {
-        settings.neighbor_blend = self.neighbor_blend;
         settings.shadow_rays = self.shadow_rays;
         settings.reflection_rays = self.reflection_rays;
         settings.lod_enabled = self.lod_enabled;
@@ -176,11 +171,11 @@ mod tests {
         // Legacy DebugOverlayState edit still propagates to VoxelRenderSettings
         app.world_mut()
             .resource_mut::<DebugOverlayState>()
-            .neighbor_blend = true;
+            .reflection_rays = false;
         app.update();
 
         let settings = app.world().resource::<voxel_render::VoxelRenderSettings>();
-        assert!(settings.neighbor_blend);
+        assert!(!settings.reflection_rays);
         assert!(!settings.shadow_rays);
     }
 }

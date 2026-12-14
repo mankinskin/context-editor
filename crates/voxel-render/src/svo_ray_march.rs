@@ -145,7 +145,7 @@ pub struct RayMarchUniformData {
     pub light_color: [f32; 3],    // 12 bytes
     pub max_bounces: u32,         //  4 bytes
     pub max_shadow_dist: f32,     //  4 bytes
-    pub feature_flags: u32, //  4 bytes (bit0=neighbor_blend, bit1=shadow, bit2=reflect, bit3=lod)
+    pub feature_flags: u32, //  4 bytes (bit1=shadow, bit2=reflect, bit3=lod, bit4=compact_svo, bit5=ortho)
     pub lod_threshold: f32, //  4 bytes — Phase 4b: screen-px size below which LOD stops
     pub lod_softness: f32, //  4 bytes — Phase 4b: soft-band half-width in pixels
     pub debug_view_mode: u32, // 4 bytes — 0=Lit, 1=Normals, 2=Depth, 3=Steps, 4=LOD

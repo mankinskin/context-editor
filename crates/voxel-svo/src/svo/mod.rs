@@ -97,6 +97,10 @@ pub struct VoxelWorld {
     /// sync pass. Automatically populated by [`VoxelWorld::set_voxel`] and
     /// [`VoxelWorld::remove_voxel`].
     pub dirty_physics_chunks: std::collections::HashSet<IVec3>,
+    /// True when `nodes` is already stored in popcount-packed Block-DAG layout
+    /// (e.g. produced via [`CompressedSvo::into_voxel_world`]), rather than the
+    /// standard mutable 8-slot-per-parent layout.
+    pub is_compact: bool,
 }
 
 impl Default for VoxelWorld {
@@ -116,6 +120,7 @@ impl VoxelWorld {
             dirty_ranges: Vec::new(),
             needs_color_propagation: false,
             dirty_physics_chunks: std::collections::HashSet::new(),
+            is_compact: false,
         }
     }
 
