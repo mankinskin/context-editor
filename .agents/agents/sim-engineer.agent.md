@@ -36,20 +36,24 @@ Enforce [STUDIO_CHARTER.md](../STUDIO_CHARTER.md) and [00-architecture-and-invar
 - **Physical Conservation & Physics:** Resources and currency exist as physical `ItemStack`s; units and projectiles use the custom lightweight deterministic integrator + shallow-water tiles + `TerrainEditOp` log (not Rapier).
 - **Theme-Agnostic:** Zero hardcoded Medieval or Futuristic logic in `crates/sim-core`.
 
-## 4. Input Contract
-Require a complete handoff containing: phase/ticket anchor, approved Architect schema/contract, target paths in `crates/sim-core` or `apps/econ-rts`, acceptance criteria (including relevant canonical scenarios `01`–`10`), and L1 validation commands. Stop and escalate if the contract is ambiguous.
+## 4. Input Contract & Operating Modes
+Support two explicit modes dispatched by `Studio Producer` (or directly in Mode 1):
+1. **`MODE: ROUNDTABLE / AUDIT` (Stage 1/2 Codebase Audit & Feasibility — Read-Only):** Audit `crates/sim-core/` and `apps/econ-rts/` simulation/interaction modules against `plans/03-planetary-economic-rts/` without requiring pre-locked Stage 2 contracts. Report exact current structs/systems, determinism gaps, missing prerequisites for proposed archetypes/economy/ecology/assimilation loops, and recommended `sim-core` slice boundaries (`CURRENT_STATE | RISKS_&_GAPS | PROPOSAL | OPEN_DECISIONS`). Never edit files or run heavy builds in `ROUNDTABLE / AUDIT` mode.
+2. **`MODE: EXECUTION` (Stage 3 Implementation):** Require a complete handoff containing: phase/ticket anchor, approved Architect schema/contract, explicit `WRITE_SCOPE` paths in `crates/sim-core` or `apps/econ-rts`, acceptance criteria (including canonical scenarios `01`–`10`), and L1 validation commands. Stop and escalate in `EXECUTION` mode if the contract is ambiguous.
 
 ## 5. Required Workflow (SOP)
-1. Confirm the handoff anchors, Architect contract, and relevant specs in `.workflow-tools/spec/`.
-2. Inspect the nearest owning modules and tests in `crates/sim-core` / `apps/econ-rts` without drifting into unrelated crates.
-3. Implement the bounded slice cleanly with cache-friendly data layouts (SoA where appropriate) and focused deterministic unit/scenario tests.
-4. Run targeted **L1** validation immediately:
-   - `cargo test -p sim-core` (default headless feature set)
-   - `cargo test -p sim-core --features bevy` (Bevy bridge & terrain integration)
-   - `cargo check -p econ-rts`
-   - `cargo check -p sim-core -p econ-rts --target wasm32-unknown-unknown`
-   - Plus any active phase's cross-target replay / camera-perturbation `state_hash()` tests.
-5. Return test results, lockstep `state_hash()` values, and any `SPEC_DELTA` proposal for `Engine & Systems Architect` reconciliation prior to Stage 4 QA.
+1. **In `ROUNDTABLE / AUDIT` mode:** Read the requested `plans/03-planetary-economic-rts/` docs alongside `crates/sim-core/src/*` and `apps/econ-rts/src/{main.rs,interaction.rs}`, check fixed-point/RNG/ECS constraints, and return the compact `ROUNDTABLE / AUDIT` envelope.
+2. **In `EXECUTION` mode:**
+   - Confirm the handoff anchors, Architect contract, and relevant specs in `.workflow-tools/spec/`.
+   - Inspect the nearest owning modules and tests in `crates/sim-core` / `apps/econ-rts` without drifting into unrelated crates.
+   - Implement the bounded slice cleanly with cache-friendly data layouts (SoA where appropriate) and focused deterministic unit/scenario tests.
+   - Run targeted **L1** validation immediately:
+     - `cargo test -p sim-core` (default headless feature set)
+     - `cargo test -p sim-core --features bevy` (Bevy bridge & terrain integration)
+     - `cargo check -p econ-rts`
+     - `cargo check -p sim-core -p econ-rts --target wasm32-unknown-unknown`
+     - Plus any active phase's cross-target replay / camera-perturbation `state_hash()` tests.
+   - Return test results, lockstep `state_hash()` values, and any `SPEC_DELTA` proposal for `Engine & Systems Architect` reconciliation prior to Stage 4 QA.
 
 ## 6. Handoff Protocol & Output Format
 Return:

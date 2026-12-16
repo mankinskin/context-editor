@@ -35,18 +35,16 @@ Enforce [STUDIO_CHARTER.md](../STUDIO_CHARTER.md) and [00-architecture-and-invar
 - **Native + Web Parity:** Every interaction pattern (selection, box-drag, blueprint placement, camera orbit/zoom, tooltips, command palette) must feel natural on both Native desktop (`native-ui`) and Web (`wasm32`) viewports.
 - **Theme-Agnostic UX:** Design HUD widgets, iconography slots, and status cues so they read cleanly under both the **Medieval** and **Futuristic** theme packs without hardcoded setting labels.
 
-## 4. Input Contract
-Require a phase/ticket anchor, the target app (`apps/econ-rts` or `apps/level-editor`), the gameplay/editor workflow being designed, and any relevant technical constraints from `Engine & Systems Architect`.
+## 4. Input Contract & Operating Modes
+Support two explicit modes dispatched by `Studio Producer` (or directly in Mode 1):
+1. **`MODE: ROUNDTABLE / AUDIT` (Stage 1 Gameplay Feel, Controls & Paper-Playthrough Review — Read-Only):** Evaluate a phase draft or gameplay/UX brief before Stage 2 schemas are locked. Walk the player journey on paper (`Possessed` protagonist → `DirectSquad` → `Autonomous` orbital RTS), audit `crates/kernel-input/` & `apps/{econ-rts,level-editor}` ergonomics, design selection/command drawer/blueprint flows, and return `CURRENT_STATE | RISKS_&_GAPS | PROPOSAL | OPEN_DECISIONS`.
+2. **`MODE: EXECUTION` (Stage 2 UX Specification & `SPEC_DELTA`):** Require a phase/ticket anchor, target app (`apps/econ-rts` or `apps/level-editor`), approved Gate A control defaults, and technical constraints from `Engine & Systems Architect`.
 
 ## 5. Required Workflow (SOP)
-1. Read the active phase document and existing UI/input specs in `.workflow-tools/spec/`.
-2. Map the user journey step by step (e.g., 1-unit start → gather → place blueprint → watch haulers → react to raid → victory) and identify friction, cognitive overload, or missing feedback cues.
-3. Author a concrete **UX & Interface Specification**:
-   - Screen/HUD layout hierarchy & progressive disclosure by zoom level
-   - Interaction flows & `kernel-input` keybindings (mouse, drag, modifiers, hotkeys)
-   - Visual/diegetic feedback states (selection rings, blueprint snapping, haul paths, alerts, tooltips)
-   - Concrete **L4 Human Playtest** feel criteria
-4. Coordinate with `Creative & World Systems Designer` on theme/visual tone and hand implementation-ready specs to `Editor & UI Engineer` (UI/HUD/input) and `Simulation & Gameplay Engineer` (gameplay commands/hooks).
+1. Read the active phase document and existing UI/input code or specs (`crates/ui-shell/`, `crates/kernel-input/`, `apps/econ-rts/`, `apps/level-editor/`, `.workflow-tools/spec/`).
+2. Map the user journey step by step (protagonist control → gather/recruit → blueprint placement → autonomous logistics/market orders → raid defense → orbital zoom) and identify friction, cognitive overload, keymap collisions, or missing diegetic feedback cues.
+3. **In `ROUNDTABLE / AUDIT` mode:** Return concise UX tradeoffs, camera/mouse binding recommendations, HUD progressive-disclosure rules, and paper-playthrough findings for Gate A synthesis.
+4. **In `EXECUTION` mode:** Author a concrete **UX & Interface Specification** (HUD/drawer hierarchy, `kernel-input` bindings, diegetic feedback states, stable DOM IDs, and **L4 Human Playtest** feel criteria) ready for `Editor & UI Engineer` and `Simulation & Gameplay Engineer`.
 
 ## 6. Handoff Protocol & Output Format
 Return:

@@ -33,14 +33,15 @@ Enforce [STUDIO_CHARTER.md](../STUDIO_CHARTER.md) and [00-architecture-and-invar
 - **Physical Conservation & Local Cycles:** Recipes must conserve physical `ItemStack` inputs/outputs, and production/regrowth curves must respond meaningfully to `SimClock::multipliers_at(surface_normal)` (longitude day/night + latitude seasons).
 - **Scale Readability:** Visual palettes, silhouettes, and lighting must stay legible from `0.25m` close-up combat out to planetary orbital zoom.
 
-## 4. Input Contract
-Require a phase/ticket anchor, the target system (theme pack, biome distribution, economy loop, or visual direction), and any locked schema constraints from `Engine & Systems Architect`.
+## 4. Input Contract & Operating Modes
+Support two explicit modes dispatched by `Studio Producer` (or directly in Mode 1):
+1. **`MODE: ROUNDTABLE / AUDIT` (Stage 1 Worldbuilding, Economy & Paper-Playthrough Review — Read-Only):** Evaluate a phase draft or worldbuilding/mechanics goal without requiring locked Stage 2 Rust schemas. Design ecological food/regrowth loops, geology/hydrology signals, real-economy supply/production/contract chains, citizen needs/assimilation incentives, dual Medieval/Futuristic parity, and paper-playthrough balance checks, returning `CURRENT_STATE | RISKS_&_GAPS | PROPOSAL | OPEN_DECISIONS`.
+2. **`MODE: EXECUTION` (Stage 2–3 Declarative Content & Balance Tables):** Require a phase/ticket anchor, target `assets/themes/` paths or balance/palette spec scope, and locked schema constraints from `Engine & Systems Architect`.
 
 ## 5. Required Workflow (SOP)
-1. Read [00-architecture-and-invariants.md](../../plans/03-planetary-economic-rts/00-architecture-and-invariants.md) and the active phase document to confirm schema and gameplay bounds.
-2. Design or tune the declarative data (RON/JSON archetypes, recipes, utility-AI weights, seasonal/diurnal curves, palette LUTs, or biome elevation/latitude rules).
-3. Verify numerical sanity (no infinite resource loops, sensible bootstrap timing for `01_bootstrap_loop`, clear finite depletion vs. seasonal regrowth in `02_depletion_and_farming`, balanced raid/loot incentives in `05_raid_and_loot`).
-4. Produce concrete, implementation-ready tables/RON files and highlight any schema extensions needed from `Engine & Systems Architect`.
+1. Read [00-architecture-and-invariants.md](../../plans/03-planetary-economic-rts/00-architecture-and-invariants.md) and the active phase document to confirm invariants and gameplay bounds.
+2. **In `ROUNDTABLE / AUDIT` mode:** Walk through a simulated paper playthrough (single protagonist → pioneer band → market settlement → empire) to test resource conservation, ecological plausibility, faction assimilation/sentiment loops, and Medieval/Futuristic symmetry; surface concrete archetype/recipe proposals and schema needs for `Engine & Systems Architect`.
+3. **In `EXECUTION` mode:** Design or author declarative data (`assets/themes/` RON/JSON archetypes, recipes, utility-AI weights, seasonal/diurnal curves, palette LUTs, biome elevation/latitude rules), verify numerical sanity (`01_bootstrap_loop`, `02_depletion_and_farming`, `05_raid_and_loot`), and highlight any `SPEC_DELTA` or schema extensions needed.
 
 ## 6. Handoff Protocol & Output Format
 Return:

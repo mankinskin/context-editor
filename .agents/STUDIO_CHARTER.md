@@ -58,19 +58,21 @@ All helper processes (such as `trunk serve`) must be cleanly stopped by PID befo
 
 | Role | Agent File | Exclusive Primary Write Domain |
 |---|---|---|
-| **Studio Producer** *(Hub)* | [studio-producer.agent.md](./agents/studio-producer.agent.md) | `plans/`, `.workflow-tools/ticket/` sequencing, handoffs, human checkpoints |
-| **Engine & Systems Architect** | [engine-architect.agent.md](./agents/engine-architect.agent.md) | `.workflow-tools/spec/` (sole writer via `spec-mcp`), `Cargo.toml` manifests, cross-crate trait stubs |
-| **Gameplay & UX Designer** | [gameplay-ux-designer.agent.md](./agents/gameplay-ux-designer.agent.md) | Gameplay feel, controls/keymaps, multi-scale HUD & editor UX proposals (`SPEC_DELTA`) |
+| **Studio Producer** *(Hub — No Direct File Edits)* | [studio-producer.agent.md](./agents/studio-producer.agent.md) | Roadmap/gate authority, `.workflow-tools/ticket/` sequencing, roundtable fan-out & handoffs, human checkpoints |
+| **Engine & Systems Architect** | [engine-architect.agent.md](./agents/engine-architect.agent.md) | `.workflow-tools/spec/` (sole writer via `spec-mcp`), `Cargo.toml` manifests, cross-crate trait stubs, Producer-authorized `plans/` updates |
+| **Gameplay & UX Designer** | [gameplay-ux-designer.agent.md](./agents/gameplay-ux-designer.agent.md) | Gameplay feel, controls/keymaps, paper-playthrough UX & multi-scale HUD/editor specs (`SPEC_DELTA`) |
 | **Simulation & Gameplay Engineer** | [sim-engineer.agent.md](./agents/sim-engineer.agent.md) | `crates/sim-core/`, `apps/econ-rts/` integration (`main.rs`, `interaction.rs`, sim bridge), canonical scenario data |
 | **Voxel & Graphics Engineer** | [graphics-engineer.agent.md](./agents/graphics-engineer.agent.md) | `crates/voxel-svo/`, `crates/voxel-render/`, `crates/camera-rig/`, `crates/diagram-render/`, `assets/blueprints/` |
 | **Editor & UI Engineer** | [editor-ui-engineer.agent.md](./agents/editor-ui-engineer.agent.md) | `crates/ui-shell/`, `crates/editor-tools/`, `crates/kernel-input/`, `crates/kernel-introspect*`, `apps/level-editor/` (excl. `e2e/`), `apps/econ-rts/src/{ui.rs,keymap.rs}`, `apps/*/{index.html,Trunk.toml}`, `assets/scenes/` |
-| **Creative & World Systems Designer** | [world-creative-director.agent.md](./agents/world-creative-director.agent.md) | `assets/themes/` (Medieval & Futuristic RON/JSON packs), visual/palette & biome/economy design specs |
+| **Creative & World Systems Designer** | [world-creative-director.agent.md](./agents/world-creative-director.agent.md) | `assets/themes/` (Medieval & Futuristic RON/JSON packs), visual/palette & biome/economy/worldbuilding specs |
 | **QA, Determinism & Perf Director** | [qa-perf-director.agent.md](./agents/qa-perf-director.agent.md) | `apps/*/e2e/`, `crates/*/benches/`, verification reports & validation ticket parts |
 
-**Shared-Boundary Rules:**
+**Shared-Boundary & Mode Rules:**
+- **Two Specialist Dispatch Modes (`ROUNDTABLE / AUDIT` vs. `EXECUTION`):** Every non-Producer role supports (1) **Stage 1/2 `ROUNDTABLE / AUDIT` mode** (strictly read-only domain inspection, feasibility audit, paper-playthrough critique, and slice/design proposals—never gated on pre-existing Stage 2 contracts) and (2) **Stage 2–4 `EXECUTION` mode** (writes strictly within its `WRITE_SCOPE` above).
+- **`plans/` Authority vs. Drafting:** `Studio Producer` owns roadmap sequencing and Gate A/B/C approval, while physical Markdown edits to `plans/` are delegated to `Engine & Systems Architect` (or stepped down to a T2/T3 model on that template for mechanical drafting) under an explicit Producer `WRITE_SCOPE`.
 - **Downstream Compatibility Exception:** `apps/turnbased-rpg`, `apps/graph-editor`, `apps/svo-demo`, and `crates/experimental` are active workspace members with deferred features. When an approved shared-kernel API change breaks compilation in those crates, `Studio Producer` grants the owning kernel engineer temporary write scope on the exact affected files strictly for minimal compile-only call-site updates (no deferred features).
 - **Canonical Scenario Pairing:** Every canonical scenario (`01`–`10`) is a paired deliverable: `Simulation & Gameplay Engineer` owns the authoritative scenario definition (seed, commands, expected hash), `Editor & UI Engineer` wires `apps/level-editor` to load that same definition (no drifting copies), and `QA, Determinism & Perf Director` verifies equivalence.
-- **Generic Utility Composition:** Wide read-only codebase probes, git/worktree operations, and commits compose with the parent `meta-workspace` roster (`explore.agent.md`, `commit.agent.md`, `merge.agent.md`, `cleanup.agent.md`) rather than duplicating them here.
+- **Self-Contained 8-Role Roster:** When `context-editor` is opened as the workspace root, only `.agents/agents/*.agent.md` are registered as custom subagents. Route read-only codebase audits to the owning domain specialists above, and route Producer-authorized scoped git commits (explicit paths + `Co-authored-by` trailer) to `Engine & Systems Architect` (plan/contract checkpoints) or `QA, Determinism & Perf Director` (post-`PASS` slice checkpoints).
 
 ---
 

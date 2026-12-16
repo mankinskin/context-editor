@@ -19,6 +19,12 @@
 - **`.workflow-tools/spec/`** — Living behavioral specifications per subsystem (source of truth for exact contracts, invariants, and code anchors).
 - **Related repositories:** This repository lives inside the `context-engine` workspace alongside `context-stack` (the hierarchical hypergraph/DAG algorithm and research that the Context Graph Viewer visualizes and that may inform future 3D SVDAG induction).
 
+### Studio Orchestration & Team Delegation
+
+- **Hub-and-Spoke Default for T0 & Multi-Domain Work:** Any session running as `Studio Producer`, running on a T0 orchestrator model (`Gemini 4 Carbon` or `Claude Opus 5.5`), or handling multi-domain phase planning, codebase/architecture reviews, worldbuilding/economy/UX scoping, or multi-crate implementation **must** read `.agents/STUDIO_CHARTER.md` and `.agents/instructions/studio-workflow.instructions.md` first and operate strictly as the `Studio Producer` hub orchestrator—delegating domain inspection, design proposals, plan/code edits, and verification to the studio specialists in `.agents/agents/*.agent.md` rather than executing solo (even if a UI edit or reconnect cleared the active custom-agent badge).
+- **Persistent Subagent Delegation Override:** In `context-editor`, multi-domain reviews, Stage 1 scope refinements, paper-playthrough evaluations, and cross-crate traces **must** be split and fanned out in parallel to the owning `.agents/agents/*.agent.md` domain specialists (`ROUNDTABLE / AUDIT` mode) rather than handled inline in a single generalist read. Explicit `model` overrides on subagent dispatches are authorized when applying the tier ladder and step-down/escalation rules in `.agents/instructions/studio-workflow.instructions.md`.
+- **Single-Role Exception:** Direct inline execution applies only in a Focused Single-Role Session (when invoked as a single non-Producer specialist or when the user explicitly scopes a narrow single-domain task).
+
 ---
 
 ## 2. Architectural & Quality Principles
