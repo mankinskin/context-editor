@@ -2,7 +2,7 @@
 
 > Part of [Plan 02 — Platform Evolution & Target Applications](./README.md).
 >
-> **Plan 03 Precedence Notice:** The 4-layer verification methodology (`L1`–`L4`) and L3 browser checklist in this document remain active for [Plan 03 — Planetary Economic RTS](../03-planetary-economic-rts/README.md). However, the legacy `Phase 4 R0–R5` RTS milestone rows below are **superseded** by Plan 03's locked invariants in [00-architecture-and-invariants.md](../03-planetary-economic-rts/00-architecture-and-invariants.md) (specifically **Camera-Independent 3-Tier Deterministic LOD**, canonical scenarios `01`–`09` including `09_planetary_orbital_impact`, Earth-scale `P5` `BrickPool`/VRAM budgets, and `1M+` `P6` scale) and each active Plan 03 phase's explicit exit criteria.
+> **Plan 03 Precedence Notice:** The 4-layer verification methodology (`L1`–`L4`) and L3 browser checklist in this document remain active for [Plan 03 — Planetary Economic RTS](../03-planetary-economic-rts/README.md). However, the legacy `Phase 4 R0–R5` RTS milestone rows below are **superseded** by Plan 03's locked invariants in [00-architecture-and-invariants.md](../03-planetary-economic-rts/00-architecture-and-invariants.md) (specifically **Camera-Independent 3-Tier Deterministic LOD**, canonical scenarios `01`–`10` including `09_planetary_orbital_impact` and `10_frontier_valley_ecology_and_assimilation`, Earth-scale `P6` `BrickPool`/VRAM budgets, and `1M+` `P7` scale) and each active Plan 03 phase's explicit exit criteria.
 
 This document defines **how** changes are verified across Phases 1–4 and **when** to run automated Rust gates, scripted visual baselines, **live agent-driven browser tests**, and **human user tests**.
 

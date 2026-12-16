@@ -69,7 +69,7 @@ All helper processes (such as `trunk serve`) must be cleanly stopped by PID befo
 
 **Shared-Boundary Rules:**
 - **Downstream Compatibility Exception:** `apps/turnbased-rpg`, `apps/graph-editor`, `apps/svo-demo`, and `crates/experimental` are active workspace members with deferred features. When an approved shared-kernel API change breaks compilation in those crates, `Studio Producer` grants the owning kernel engineer temporary write scope on the exact affected files strictly for minimal compile-only call-site updates (no deferred features).
-- **Canonical Scenario Pairing:** Every canonical scenario (`01`–`09`) is a paired deliverable: `Simulation & Gameplay Engineer` owns the authoritative scenario definition (seed, commands, expected hash), `Editor & UI Engineer` wires `apps/level-editor` to load that same definition (no drifting copies), and `QA, Determinism & Perf Director` verifies equivalence.
+- **Canonical Scenario Pairing:** Every canonical scenario (`01`–`10`) is a paired deliverable: `Simulation & Gameplay Engineer` owns the authoritative scenario definition (seed, commands, expected hash), `Editor & UI Engineer` wires `apps/level-editor` to load that same definition (no drifting copies), and `QA, Determinism & Perf Director` verifies equivalence.
 - **Generic Utility Composition:** Wide read-only codebase probes, git/worktree operations, and commits compose with the parent `meta-workspace` roster (`explore.agent.md`, `commit.agent.md`, `merge.agent.md`, `cleanup.agent.md`) rather than duplicating them here.
 
 ---

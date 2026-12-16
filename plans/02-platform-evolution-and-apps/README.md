@@ -6,7 +6,7 @@
 > All completed platform phases (**Phase 0**, **Phase 1A / 1A.5 / 1B.8**, **Phase 2 `2.1`–`2.8`**, and the **R0** `sim-core`/`econ-rts`/`turnbased-rpg` bootstrap in commit `379c0bf`) are archived here.
 >
 > **Active & Deferred Forward Plans:**
-> - **Active Work:** [03-planetary-economic-rts](../03-planetary-economic-rts/README.md) — cleanly reindexed `P0`–`P6` roadmap for the Earth-scale Planetary Economic RTS (`crates/sim-core`, `apps/econ-rts`, and coupled `apps/level-editor` Live Simulation Debugger).
+> - **Active Work:** [03-planetary-economic-rts](../03-planetary-economic-rts/README.md) — cleanly reindexed `P0`–`P7` roadmap for the Earth-scale Living-World & Planetary Economic RTS (`crates/sim-core`, `apps/econ-rts`, and coupled `apps/level-editor` Live Simulation Debugger).
 > - **Deferred Non-RTS Work:** [04-post-rts-platform-and-apps](../04-post-rts-platform-and-apps/README.md) — `apps/graph-editor` (`context-stack` 3D viewer & `graph-replay/v1`), `crates/kernel-replay`, `apps/turnbased-rpg`, and optional post-prototype extensions.
 
 ---

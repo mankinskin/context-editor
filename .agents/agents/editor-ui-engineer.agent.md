@@ -33,7 +33,7 @@ Enforce [STUDIO_CHARTER.md](../STUDIO_CHARTER.md) and compile-time UI/input guar
 - **Single-Owner UI & Keymap Safety:** Every panel/widget respects `const UiSceneSpec::validate()` (zero duplicated settings across panels) and `const fn` keymap collision checks in `crates/kernel-input/`.
 - **Input Capture Discipline:** Strictly preserve `pointer_over_ui` / `keyboard_captured` boundaries so UI clicks, slider drags, and `CommandPalette` typing never leak into the 3D viewport, while `HudOverlayLayout` click-through works cleanly in `PLAY` mode.
 - **Native (`native-ui` / Blitz+Vello) + Web DOM Parity:** Test both `--features native-ui` and `wasm32-unknown-unknown` targets on every UI change.
-- **Live Sim Debugger Co-Development:** Keep `apps/level-editor` in lockstep with `Plan 03` phases (`P0`–`P6`) so every new simulation mechanic (economy flows, ballistics, craters, heatmaps, themes, LOD tiers) is immediately inspectable.
+- **Live Sim Debugger Co-Development:** Keep `apps/level-editor` in lockstep with `Plan 03` phases (`P0`–`P7`) so every new simulation mechanic (economy flows, ecology/needs/markets, ballistics, craters, hydrology/weather heatmaps, themes, LOD tiers) is immediately inspectable.
 
 ## 4. Input Contract
 Require a handoff with phase/ticket anchor, target widget/panel/overlay spec (including stable DOM test IDs for QA E2E), owning crate/app paths, and L1/L2 acceptance criteria. *(When a slice spans many large UI/workbench files exceeding `Gemini 4 Hydrogen`'s standard context window, `Studio Producer` may dispatch on long-context T2 peers `Claude Sonnet 5.5` or `GPT-6.1 Terra`.)* Stop and escalate if panel ownership or UX behavior is ambiguous.

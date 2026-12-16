@@ -1,4 +1,4 @@
-# Phase 5 (`P5`) — Earth-Scale Planetary Topology, Cube-Sphere Streaming & Orbital Destruction
+# Phase 6 (`P6`) — Earth-Scale Planetary Topology, Cube-Sphere Streaming & Orbital Destruction
 
 > Parent: [Plan 03 Index](./README.md) · [Architecture & Invariants](./00-architecture-and-invariants.md)
 > **Status: Planned**
@@ -7,7 +7,7 @@
 
 ## Objective
 
-Unlock the full **Earth-scale (`R ≈ 6,371 km`) destructible voxel planet**—enabling seamless zoom from `0.25m–0.5m` surface combat into orbital space, dropping an asteroid to carve a giant planetary crater, and zooming back down to the opposite hemisphere with remaining units and opposite local daylight.
+Unlock the full **Earth-scale (`R ≈ 6,371 km`) destructible voxel planet**—enabling seamless zoom from 3rd-person protagonist level (`0.25m–0.5m` surface detail) all the way into orbital space, dropping an asteroid to carve a giant planetary crater, and zooming back down to the opposite hemisphere with remaining citizens, wildlife, and opposite local daylight/seasons.
 
 ---
 

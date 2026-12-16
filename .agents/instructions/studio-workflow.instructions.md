@@ -11,13 +11,13 @@ description: "Use when coordinating multi-agent engineering studio sessions in c
 ## 1. Two Operating Modes
 
 1. **Focused Single-Role Session (Human ↔ 1 Specialist):** Invoke a single specialist directly when you want deep interactive design or problem-solving (e.g., reviewing `CubeSpherePlanet` layouts with `Engine & Systems Architect`, or tuning dual-theme packs with `Creative & World Systems Designer`). In Mode 1, formal Producer handoff packets are relaxed; the specialist collaborates directly with the Human Project Owner, but any code change still reaches `QA_VERIFIED` before phase sign-off.
-2. **Orchestrated Phase Session (Human ↔ `Studio Producer` → Spokes):** Invoke `Studio Producer` to drive a phase (`P0`–`P6`) or multi-crate milestone end-to-end through bounded, self-contained subagent dispatches.
+2. **Orchestrated Phase Session (Human ↔ `Studio Producer` → Spokes):** Invoke `Studio Producer` to drive a phase (`P0`–`P7`) or multi-crate milestone end-to-end through bounded, self-contained subagent dispatches.
 
 ---
 
 ## 2. The 5-Stage Phase Pipeline
 
-Every Plan 03 phase (`P0`–`P6`) progresses through five explicit stages:
+Every Plan 03 phase (`P0`–`P7`) progresses through five explicit stages:
 
 ### Stage 1 — Phase Kickoff & Just-in-Time Deepening
 - **Owners:** Human Project Owner ↔ `Studio Producer` (with `Engine & Systems Architect`, `Gameplay & UX Designer`, and `Creative & World Systems Designer` as needed).
@@ -86,9 +86,9 @@ Follow [model-routing.instructions.md](../../../../workflow-tools/.agents/instru
 1. **Never hardcode prices.** Check table freshness periodically via `python sync_model_prices.py --check` in `workflow-tools/session/crates/model-prices/`.
 2. **Use declared template defaults:**
    - **T0 (`Gemini 4 Carbon` / `Claude Opus 5.5`):** `Studio Producer` only (exact pricing peers; choose either manually for interactive Producer sessions, and never delegate from T0 to another T0).
-   - **T1 (`Gemini 4 Neon`):** `Engine & Systems Architect`, `Gameplay & UX Designer`, `Creative & World Systems Designer`, and escalation target for high-risk `P5`/`P6` simulation or WGSL/`BrickPool`/HashDAG slices.
+   - **T1 (`Gemini 4 Neon`):** `Engine & Systems Architect`, `Gameplay & UX Designer`, `Creative & World Systems Designer`, and escalation target for high-risk `P6`/`P7` simulation or WGSL/`BrickPool`/HashDAG slices.
    - **T2 (`Gemini 4 Hydrogen`, long-context peers `Claude Sonnet 5.5` / `GPT-6.1 Terra` / `GPT-6.2 Sol`):** Default implementation workhorse for `Simulation & Gameplay Engineer`, `Voxel & Graphics Engineer`, and `Editor & UI Engineer`, plus complex QA E2E/visual-diff judgement. *(Use a long-context T2 peer like `Claude Sonnet 5.5` or `GPT-6.1 Terra` when a slice spans many large files exceeding `Gemini 4 Hydrogen`'s standard window.)*
    - **T3 (`GPT-6 Luna` / `Claude Haiku 5.5` / `MAI Code 2 Flash`):** `QA, Determinism & Perf Director` bulk test/log/browser runs and `meta-workspace` `explore.agent.md` read-only fan-out.
 3. **MCP `caller_model` Slugs:** When calling `mcp-toolmon`-fronted MCP tools, pass the lowercase price-table slug of the running model (e.g. `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `claude-sonnet-5.5`, `gpt-6-luna`), never a generic vendor label.
-4. **Override Audit:** Stepping **down** a tier (e.g. T2 → T3 for mechanical work) needs no note. Stepping **up** a tier (e.g. T2 → T1 for `P5`/`P6` HashDAG or after a T2 failure) requires a one-line rationale in the handoff record. Never step up from T1 to T0.
+4. **Override Audit:** Stepping **down** a tier (e.g. T2 → T3 for mechanical work) needs no note. Stepping **up** a tier (e.g. T2 → T1 for `P6`/`P7` HashDAG or after a T2 failure) requires a one-line rationale in the handoff record. Never step up from T1 to T0.
 5. **Verify Before Acting:** Treat every subagent summary as an unverified claim; confirm critical file states, hashes, or `spec_health` via durable evidence pointers or a T3 read-only check before advancing a phase gate.
