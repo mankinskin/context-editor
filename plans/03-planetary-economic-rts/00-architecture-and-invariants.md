@@ -23,10 +23,10 @@ These 7 invariants govern `crates/sim-core`, `apps/econ-rts`, `apps/level-editor
 3. **Earth-Scale Planetary Topology, `i64` Fixed-Point Precision & Layered Geological/Hydrological Terrain:**
    - **Target Scale:** Earth-sized planets (`R ≈ 6,371 km`, diameter `~12,742 km`, configurable down to bounded river-valley skirmish maps) with configurable surface voxel scale (`0.25m–0.5m` default for `apps/econ-rts`).
    - **Topology & Precision:** `SurfaceTopology` supports both **`FlatPlane`** (bounded/open-world skirmishes & editor presets) and **`CubeSpherePlanet`** (6 pole-free quadtree faces). Authoritative positions use **`i64` fixed-point world coordinates** (`1 unit = 1/1024 m ≈ 0.98 mm`, range `±9×10¹² km`, bit-exact across CPUs) paired with **camera-relative floating-origin `f32` transforms** on the GPU so shaders always operate near `(0, 0, 0)` from `1m` surface detail to orbital space.
-   - **Layered Multi-Scale Geology, Hydrology & Destruction (`Base + Water + TerrainEditOp + Fine Deltas`):** Never materialize the whole planet at leaf voxel resolution. Terrain is evaluated lazily at any streaming LOD (via altitude-aware `SurfaceSample` queries) as:
-     1. **Base Procedural Planet** (deterministic seed: tectonic elevation, temperature, wind/rain-shadow moisture, drainage/sea-level `water_surface_y`, crustal mineral strata, and emergent biomes), plus
+   - **Layered Multi-Scale Geology, Watershed Hydrology & Destruction (`Base + Water + TerrainEditOp + Fine Deltas`):** Never materialize the whole planet at leaf voxel resolution. Authoritative terrain is evaluated lazily in pure fixed-point math inside `crates/sim-core` (`ProceduralGeology` + `TerrainEditLog`, consumed identically by headless L1 tests and `crates/voxel-svo`'s `RegionPager` so `f32` terrain noise never causes Native vs. WASM drift) via altitude-aware `SurfaceSample` queries as:
+     1. **Base Procedural Planet & Watersheds** (deterministic integer lattice noise from seed: tectonic elevation, temperature, wind/rain-shadow moisture, **sloped upland river channels + basin/sea-level `water_surface_y` & `water_flow_dir_bam`**, soil fertility, crustal mineral strata/veins, and emergent biomes), plus
      2. **Compact Spatial `TerrainEditOp` Log** (parametric SDF/CSG primitives such as `CraterImpact`, `SphereCarve`, `TunnelSegment`, `FlattenPad` indexed in a spatial BVH—so an orbital asteroid or dug canal appends one compact op and immediately updates coarse orbital bricks, zoomed-in `0.25m` surface bricks, and water basins without touching `10¹²` leaf voxels), plus
-     3. **Fine Sparse Delta Bricks** (`8³` bricks for fine voxel edits, deduplicated via HashDAG inside a fixed-VRAM `64–96 MB` LRU `BrickPool` in `P6`).
+     3. **Fine Sparse Delta Bricks & Surface Wear** (`8³` bricks for fine voxel edits deduplicated via HashDAG inside a fixed-VRAM `64–96 MB` LRU `BrickPool` in `P6`, plus per-cell `trample_wear_q8` tracking emergent compacted footpaths/roads).
 
 4. **2-Level Hierarchical Flow-Field Navigation & Pooled Spatial/Hydrology Tiles:**
    - **Global Coarse Sector Graph:** Cube-Sphere hierarchical sectors (`6 × 64×64 = 24,576` base sectors or quadtree subdivisions) store land/water traversability edges dirtied only when craters, canals, or walls overlap them, powering Tier 1/2 planetary routing and macro reachability.
@@ -43,60 +43,97 @@ These 7 invariants govern `crates/sim-core`, `apps/econ-rts`, `apps/level-editor
 
 ---
 
-## 2. Protagonist-to-Empire Loop, Living World & Unified Entity Model
+## 2. Protagonist-to-Empire Loop, Living Ecology, Real Economy & Unified Entity Model
 
-### Seamless Scale of Play (`ControlMode` Spectrum)
-Players begin centered on a **single character (`ControlMode::Possessed`)** in a living natural & social world—surviving, hunting downwind, trading or working for wages inside a foreign settlement, or gathering a loyal band—and smoothly zoom out (`seamless_third_person_and_rts_zoom`: 3rd-person WASD follow + optional 1st-person toggle ↔ strategic `OrbitFocus` / `PlanetaryZoom`) to command squads (`ControlMode::DirectSquad`, bounded by **Influence / Command Bandwidth** expandable via renown, lieutenants, and signal structures) and automate full settlements & empires (`ControlMode::Autonomous`). When zooming out to strategic view, the protagonist seamlessly transitions to a smart self-preserving leader stance rather than freezing idle.
+### Seamless Scale of Play (`ControlMode` Spectrum & Zoom-Out Stance)
+Players begin centered on a **single character (`ControlMode::Possessed`)** in a living natural & social world—surviving, hunting downwind, bartering or working under contract inside a foreign settlement, or gathering a loyal band—and smoothly zoom out (`seamless_third_person_and_rts_zoom`: cursor-aimed 3rd-person WASD follow + optional 1st-person toggle ↔ strategic `OrbitFocus` / `PlanetaryZoom`) to command squads (`ControlMode::DirectSquad`, bounded by **Influence / Command Bandwidth** expandable via renown, lieutenants, and signal structures) and automate full settlements & empires (`ControlMode::Autonomous`).
 
-### Core Loop
-`Lone Protagonist (Direct Control) → Survive Nature (Flora/Fauna, Water, Weather, Needs) & Interact with Foreign/Free Units (Trade, Work, Rescue, Recruit) → Claim Homestead & Place Blueprints → Haul Physical ItemStacks, Craft Tools/Carts & Preserve Food → Grow Coin/Wage Market Economy, Fortify & Assimilate Neighbors → Scale Across Biomes & Hemispheres to Empire`
+When zooming out from `Possessed` to strategic view, the protagonist seamlessly transitions to a configurable **Avatar Autonomous Stance** (*Self-Care & Local Lead* by default—eating, warming by the hearth, fulfilling active local tasks, and defending nearby allies; or *Hold & Guard* / *Follow Active Order*) rather than freezing idle or starving.
 
+### Natural Biosphere & Volumetric Environment Model
+- **Watersheds, Substrate & Flora Succession:** Sloped upland streams flow into lowland rivers and lakes (`water_surface_y` + `water_flow_dir_bam`). `soil_fertility_q8 × moisture_q8` drives procedural grass cover (grazed by herbivores, regrown in spring rains, and compacted via `trample_wear_q8` into emergent dirt desire-paths where unit/cart traffic concentrates). Trees progress `Sapling → Mature → Fruiting/Mast → Felled Stump` and buffer canopy moisture; clear-cutting dries local soil and displaces forest wildlife.
+- **Trophic Fauna Guilds:**
+  - *Ambient Sector Swarms (field density, zero SoA bloat):* **Pollinator Insects** (boost nearby berry/crop yield in spring/summer), **Dusk Fireflies/Midges** over warm water, and **Carrion Flies** over spoiling ground meat.
+  - *Aquatic:* **River/Coastal Fish** shoals inhabiting connected `water_surface_y > ground_y` cells.
+  - *Herbivores & Predators:* **Deer** herds grazing meadows and fleeing downwind scent/noise; **Wolf** packs hunting cohesively and probing unlit camps during winter scarcity (deterred by `Campfire` heat/light); solitary territorial **Bears** foraging berries and river fish around dens.
+- **Physical Wind, Water & Volumetrics:** Sector `wind_vec` advects smoke and body scent (rewarding downwind hunting), drives wind power, drifts light projectiles/rain, and bends grass/tree crowns analytically on GPU (`P4`). Shallow-water flux tiles (`P4`) power canals, crater flooding, wading drag/buoyancy, and waterwheels, paired with ray-marched valley fog, rain/snow, canopy god-rays, and **projected sun & underwater water caustics**.
+
+### Real-World Supply Chains & Unified Day-1 Contract Economy
+Every resource, tool, ration, and coin exists strictly as a conserved physical `ItemStack` inside deposits, `GroundPile` drops, unit carry/equipment slots, or owned structure buffers:
+1. **Bare-Hand Bootstrap & Four Production Chains:**
+   - *No-Soft-Lock Bootstrap:* Any empty-handed `SentientUnit` can forage `Berries`, `Branches/Fiber`, `Loose Stone`, and river water, and **Hand-Craft (`0`-tech)** a `Crude Flint Tool`, `Torch`, or `Campfire`.
+   - *Subsistence & Spoilage:* Raw meat/fish/berries spoil quickly (attracting predators/flies) unless cooked/smoked/salted with `Fuel` at a `Hearth` into long-lasting **Preserved Rations / Bread** for winter, caravans, and armies.
+   - *Forestry, Masonry & Construction:* `Standing Timber → Logs → Planks / Firewood` + `Quarried Stone / Clay` → roofed `Shelters`, `Workshops`, `Stockpiles`, `Palisades`, `Bridges`.
+   - *Hides, Fiber & Exposure Gear:* `Pelts / Plant Fiber → Leather / Cloth → Warm Clothing & Backpacks` (mitigating cold/wet `Warmth` drain and expanding carry capacity).
+   - *Metallurgy & Capital Multipliers:* `Ore + Charcoal → Ingots → Workbench/Smithy → Tools (2.5×–4× gather/build rate with durability wear), Handcarts (4× haul load, faster on compacted paths/roads), & Arms/Armor`.
+2. **Property Ownership (`OwnerId`) & Witnessed Crime:** Wild flora/game is unowned (`Owner::Wild`) outside claimed charters; structures, chests, and stockpiles carry an explicit `Owner` (`FactionId`, settlement, or `SimEntityId`). Taking foreign-owned goods without a contract is **Theft/Poaching**, raising hostility/bounty only when **witnessed** via sight/sound.
+3. **Unified Day-1 `ContractLedger` (Explicit & Implicit/Derived Contracts):**
+   - From tick 0, all economic coordination—from a 2-person forest camp to a million-citizen empire—uses **one physical contract primitive** rather than separate ad-hoc modes:
+     - *Implicit Retainer / Provisioning Contract:* Recruiting a follower establishes an ongoing bilateral pact (*Labor/Defense ↔ access to Leader's Food, Water, Fire & Shelter + optional Stipend*). If provisions dry up and arrears accumulate, `EconomicSatisfaction` and `Loyalty` decay organically.
+     - *Direct Barter Swap:* Physical `ItemStack ↔ ItemStack` trade (`Pelts ↔ Iron Axe`, `Firewood ↔ Smoked Fish`) whenever coins are scarce.
+     - *Explicit Coin / Commodity Contracts:* `BuyOrder`, `SellOrder` (with local bid/ask prices floating from `SectorSummary` stock scarcity), `WageShift`, `Bounty`, and **Hospitality / Lease** (`1 Coin` overnight `Shelter` bed & meal in a foreign town, or workshop bench lease).
+     - *Derived Sub-Contracts:* Placing a `Blueprint` or setting a `Workshop` quota automatically derives haul/build/supply sub-tasks fulfilled either by retained followers or by independent local workers for posted piecework pay—preserving a closed monetary loop (coins enter only via precious-ore minting or external trade).
+
+### Social Sentiment, Foreign-Faction Life & Assimilation
+- **Decoupled Diplomacy vs. Personal Sentiment:** Faction stance (`Allied | TradePartner | Neutral | Wary | Hostile`) is separate from per-unit `Loyalty` (to current faction), `Trust` & `Respect/Renown` (toward player), `Fear`, and `EconomicSatisfaction`.
+- **Four Playable Assimilation Paths:** (1) *Voluntary Contract Recruitment* (hungry drifters or underpaid foreign workers), (2) *Wild Rescue / Aid Gratitude*, (3) *Morale-Break `Surrendered` Capture → Supervised Care/Labor → Persuasion*, and (4) *Settlement Patronage / Vassalage / Conquest* keeping civilian populations intact.
 - **Configurable Ambition & Win Conditions:**
   1. **Target Goal / Prosperity:** Reach preset population, wealth, structure, or assimilated-settlement thresholds.
   2. **Regicide / Protagonist Survival:** Defeat rival leaders (with configurable protagonist succession vs. permadeath).
   3. **Dominion / Annihilation:** Pacify, vassalize, or eliminate opposing factions.
 
-### Unified `EntityArchetype` (1 `SentientUnit` + Loadouts, Structures, Flora & Fauna)
-Instead of rigid character classes, sentient actors share **one `SentientUnit` archetype** (`Human` / `Colonist-Frame`) differentiated by equipped tools/weapons/carts, skills, faction, `ControlMode`, and social state, alongside stationary structures, flora, and trophic fauna composed from optional capability blocks:
+### Unified `EntityArchetype` (1 `SentientUnit` + Loadouts, Structures, Flora, Fauna & `GroundPile`)
+Instead of rigid character classes, sentient actors share **one `SentientUnit` archetype** (`Human` / `Colonist-Frame`) differentiated by equipped tools/weapons/carts, skills, faction, `ControlMode`, and active contracts, alongside stationary structures, flora, trophic fauna, and transient physical **`GroundPile` / Dropped Loot** containers composed from optional capability blocks:
 
 | Capability Block | Stationary Structure / Flora Example | Mobile Sentient / Fauna Example |
 |---|---|---|
 | **`BuildSpec`** | Ingredients, build power, footprint, slope/`FlattenPad` & grid-snap rules | Spawning/recruitment source or animal maturation |
-| **`MobilitySpec`** | `None` (stationary; analytical wind-sway in presentation for trees/crops) | Land/water speed, acceleration, turn rate, collision radius, mass |
-| **`StorageSpec`** | Owned stockpile / chest / market stall / input-output buffers, lootable flag | Personal carry slots (`ItemStack`s incl. coins), equipped tool/weapon/cart slots |
-| **`ProductionSpec`** | Recipes (smelting, baking, preserving, toolmaking), wage/market offers, diurnal/wind/water curves | Gather/hunt/fish rate (multiplied by equipped tools), build/repair/farm power |
-| **`NeedsSpec`** | Structural decay/maintenance & fuel consumption | `Hunger`, `Hydration`, `Warmth/Exposure`, `Rest/Stamina` |
+| **`MobilitySpec`** | `None` (stationary; analytical wind-sway in presentation for trees/crops) | Land/water speed, path-wear bonus, turn rate, collision radius, mass |
+| **`StorageSpec`** | Owned stockpile / chest / market stall / `GroundPile`, lootable flag | Personal carry slots (`ItemStack`s incl. coins), equipped tool/weapon/cart slots |
+| **`ProductionSpec`** | Recipes, `ContractLedger` offers (barter/coin buy-sell, wages, bed lease), diurnal/wind/water curves | Bare-hand craft, gather/hunt/fish rate (multiplied by tools), build/repair/farm power |
+| **`NeedsSpec`** | Structural decay/maintenance, food spoilage & fuel consumption | `Hunger`, `Hydration`, `Warmth/Exposure`, `Rest/Stamina`, `Wounds` |
 | **`EcologySpec`** | Canopy moisture retention, seasonal fruit/wood regrowth, soil fertility | Trophic diet (grazer/predator/omnivore/aquatic), herd/pack cohesion, downwind scent & sound sensitivity |
-| **`SocialSpec`** | Property `Owner` (`EntityId`/`FactionId`), access/tax permissions | `Loyalty`, `Trust`, `Fear`, `EconomicSatisfaction`, wage expectation, morale-break `Surrendered` state |
-| **`CombatSpec`** | Turret/garrison slots, structural integrity (HP), armor | Melee/ranged ballistic weapon, HP/wounds, armor, interception |
-| **`EmitterSpec`** | Campfire heat+light, bell/radar, pollution/scent aura | Torchlight, footsteps/combat noise, body scent carried along sector `wind_vec` |
-| **`BehaviorSpec`** | Auto-request haulers, recipe/market priority, auto-fire | Utility-AI weights across needs, waged jobs, trade, stealth/flee, patrol, raid |
+| **`SocialSpec`** | Property `OwnerId`, access/lease/tax permissions | `Loyalty`, `Trust`, `Respect`, `Fear`, `EconomicSatisfaction`, active `ContractId`, `Surrendered` state |
+| **`CombatSpec`** | Turret/garrison slots, structural integrity (HP), armor | Melee/ranged ballistic weapon, HP, armor, lethal vs. subdue stance, interception |
+| **`EmitterSpec`** | Campfire heat+light, bell/radar, carrion/scent aura | Torchlight, footsteps/combat noise, body scent carried along sector `wind_vec` |
+| **`BehaviorSpec`** | Auto-derive haul/build sub-contracts, recipe/market priority, auto-fire | Utility-AI weights across needs, contracts/wages, trade, stealth/flee, patrol, raid |
 
 ---
 
-## 3. Minimal 14-Archetype Vertical Slice & Dual-Theme Mapping
+## 3. Minimal 14-Archetype Vertical Slice & Paper-Playthrough Validation
 
-Every core mechanic (ecological survival, supply chains, tool/cart multipliers, needs, coin markets, foreign-town life, assimilation, and combat) is exercised by **14 canonical roles** with zero hardcoded setting assumptions:
+Every core mechanic (ecological survival, 4 supply chains, tool/cart multipliers, needs, Day-1 implicit/explicit contracts, foreign-town life, assimilation, and combat) is exercised by **14 canonical roles** (+ system-level `GroundPile` drops and terrain `trample_wear_q8` desire-paths) with zero hardcoded setting assumptions:
 
 | Canonical Role | Medieval Frontier Pack | Futuristic Colony Pack | Core Mechanics Exercised |
 |---|---|---|---|
-| **1. Sentient Actor** | `Human` (Protagonist, Villager, Merchant, Outlaw, Guard) | `Colonist / Autonomous Frame` (Modular Tool/Weapon Mounts) | Possession + RTS AI, needs, tools/carts, coin pouch, wages, loyalty, surrender, recruitment |
-| **2–5. Flora & Deposits (4)** | `Timber Tree`, `Berry/Herb Bush`, `Stone/Iron Outcrop`, `Farm Plot` | `Silica-Wood Flora`, `Xeno-Pod Shrub`, `Raw Ore Outcrop`, `Hydro-Plot` | Wind sway, canopy ecology, finite vs. seasonal/moisture regrowth |
-| **6–8. Trophic Fauna (3)** | `Deer` (herd prey), `Wolf` (pack predator; `Bear` variant), `River Fish` | `Grazer Strider`, `Pack Stalker` (`Apex Maw` variant), `Shoal Swimmer` | Scent/wind hunting, grazing, night/winter pack raids, fire/repulsor deterrence, water habitat |
-| **9. Hearth / Emitter** | `Campfire / Hearth` | `Thermal Beacon / Ration Synth` | Heat + light `EmitterSpec`, ration cooking/preservation, predator deterrence |
-| **10. Storage** | `Stockpile Yard / Chest` | `Logistics Pad / Lockbox` | Owned physical `ItemStack` storage, haul reservations, raid loot |
-| **11. Shelter** | `Lean-To / Cottage` | `Hab Shelter / Pod` | Roofed rest, cold/rain protection, personal chest |
-| **12. Workshop** | `Workbench / Smithy` | `Fabricator Bay` | Multi-step crafting of tools (gather mult), bows/rifles, handcarts/rovers |
-| **13. Market & Labor** | `Market Stall / Job Board` | `Exchange Terminal / Contract Hub` | Supply/demand coin bid-ask prices, wage contracts, foreign-faction trade & employment |
+| **1. Sentient Actor** | `Human` (Protagonist, Villager, Merchant, Outlaw, Guard) | `Colonist / Autonomous Frame` (Modular Tool/Weapon Mounts) | Possession + RTS AI, bare-hand craft, needs, tools/carts, coin pouch, contracts, loyalty, surrender |
+| **2–5. Flora & Deposits (4)** | `Timber Tree`, `Berry/Herb Bush`, `Stone/Iron Outcrop`, `Farm Plot` | `Silica-Wood Flora`, `Xeno-Pod Shrub`, `Raw Ore Outcrop`, `Hydro-Plot` | Wind sway, canopy ecology, finite veins vs. seasonal/moisture/pollinator regrowth |
+| **6–8. Trophic Fauna (3)** | `Deer` (herd prey), `Wolf` (pack predator; `Bear` variant), `River Fish` | `Grazer Strider`, `Pack Stalker` (`Apex Maw` variant), `Shoal Swimmer` | Scent/wind hunting, grass grazing, winter pack raids, fire deterrence, river habitat |
+| **9. Hearth / Emitter** | `Campfire / Hearth` | `Thermal Beacon / Ration Synth` | Heat + light `EmitterSpec`, meat/fish smoking & ration cooking, predator deterrence |
+| **10. Storage** | `Stockpile Yard / Chest` | `Logistics Pad / Lockbox` | Owned physical `ItemStack` storage, implicit retainer provisioning, raid loot |
+| **11. Shelter & Lodging** | `Lean-To / Cottage` (*optional Inn Bed Lease*) | `Hab Shelter / Pod` (*optional Berth Lease*) | Roofed rest, cold/rain protection, personal chest, foreign-town paid overnight lodging |
+| **12. Workshop** | `Workbench / Smithy` | `Fabricator Bay` | Multi-step crafting of tools (gather mult), bows/rifles, warm clothes, handcarts/rovers |
+| **13. Market & Contracts** | `Market Stall / Job Board` | `Exchange Terminal / Contract Hub` | Barter & coin bid-ask orders, wage/bounty contracts, foreign-faction trade & employment |
 | **14. Fortification** | `Palisade / Watchpost` | `Barrier Wall / Sentry Pylon` | Chokepoints, flow-field blocking, elevated ballistic sight/range |
+
+### End-to-End Paper-Playthrough Stress Test (Design Invariant Check)
+1. **Act I — Lone Castaway/Pioneer (`Possessed`, 0 Coins, 0 Tools):** Spawns beside an upland stream; drinks river water, bare-hand gathers branches + flint stone, hand-crafts a `Crude Hatchet` and `Campfire`, stalks a `Deer` **from downwind** (`wind_vec`), roasts/smokes meat into `Rations` before carrion flies/wolves scavenge the `GroundPile`, and crafts a pelt cloak for Night 1 warmth. *(Verifies: upland river water, bare-hand bootstrap, scent/wind hunting, spoilage & hearth deterrence.)*
+2. **Act II — Foreign Hamlet Life (Barter, Wage Contract & Lodging):** Walks downriver to neutral hamlet *Oakhaven*. Foreign chests are `Owner::Oakhaven` (stealing witnessed = hostility), so the protagonist barters `Pelts` at the `Market Stall` for `Coins` + an `Iron Axe`, takes a posted woodcutting `WageShift` contract, and spends `1 Coin` on an overnight `Cottage` bed lease. *(Verifies: `OwnerId`, Day-1 barter + coin contracts, foreign-town residency.)*
+3. **Act III — Gathering a Retinue & Founding a Homestead:** Recruits a hungry drifter via an **implicit Retainer Provisioning Contract** and hires an underpaid town worker via a coin stipend; intervenes in a road ambush, switches engagement stance in the **Selection-Dependent Command Drawer** to *Subdue/Capture*, binds a morale-broken `Surrendered` outlaw, and persuades them through food/shelter care. Claims a valley bend and places `Stockpile`, `Cottage`, and `Workbench` blueprints—automatically deriving haul/build sub-contracts as repeated foot/handcart trips wear a faster dirt path (`trample_wear_q8`). *(Verifies: 4 assimilation paths, Selection-Dependent Drawer, implicit/derived contracts, desire-paths.)*
+4. **Act IV — Strategic Scaling (`DirectSquad` + `Autonomous`):** Scrolls out smoothly to `OrbitFocus`; protagonist shifts to *Self-Care & Local Lead* stance while the player selects 4 militia (`DirectSquad` within Influence cap) with `LMB`, orbits with `MMB`, and issues `RMB` patrol/defense orders against a winter wolf pack while autonomous townsfolk clear market contracts. *(Verifies: camera/control handoff, Influence cap, autonomous steady-state.)*
 
 ---
 
-## 4. Representation, Selection & Command UX Principles
+## 4. Representation, Selection, Camera & Drawer UX Principles
 
-- **Multi-Scale Visuals:** Close-up surface views render segmented voxel bone volumes (`research/DEFORMABLE_SVO_ENTITIES.md`) showing held tools, carried backpacks/carts, and diegetic building cues (chimney smoke, lit windows, stacked yard goods), plus volumetric fog, rain, wind-bent grass/trees, water physics, and sun/water caustics (`P4`–`P5`), transitioning cleanly to `ProjectedOverlayLayer` tactical banners at strategic altitudes.
-- **True 3D Selection & Context Inspector:** Cursor picking raycasts entity bounds and layered terrain/water surfaces (never a flat dummy plane), supporting single-click (units, structures, flora, fauna, deposits), marquee box-select, `Double-Click` same-role, `Tab` subgroup cycling, a persistent **Protagonist + Retinue Bar**, and a rich **Context Inspector** (vitals/needs, loyalty/wage, active task, inventory/equipment, recipe buffers, local solar/wind/moisture multipliers).
-- **Contextual Orders & Blueprints:** Smart RMB cursor (move, gather, hunt, build, talk/trade/recruit, haul) + hold-RMB radial disambiguation (*Capture vs. Kill*, *Buy vs. Steal*); categorized Build Drawer (`B`) with yaw rotation (`R`), Free vs. Grid-Snap (`G`), slope/fertility/water suitability tinting, auto-`FlattenPad` site prep, and `Shift+Click` wall/road chaining.
+- **Multi-Scale Visuals:** Close-up surface views render segmented voxel bone volumes (`research/DEFORMABLE_SVO_ENTITIES.md`) showing held tools, carried backpacks/carts, faction trim, and diegetic building cues (staked blueprint → framing → chimney smoke, lit windows, stacked yard goods), plus volumetric fog, rain, wind-bent grass/trees, water physics, and sun/water caustics (`P4`–`P5`), transitioning cleanly to `ProjectedOverlayLayer` tactical banners at strategic altitudes.
+- **Unified Camera & Mouse Ergonomics Across Modes (`LMB` / `RMB` / `MMB` Invariant):**
+  - **Possessed View (`ControlMode::Possessed`):** Camera smoothly follows the aimed cursor (`WASD` moves protagonist via `SimCommand::DirectInput`); **`LMB` = Primary Action** (use equipped tool / primary attack / harvest); **`RMB` = Secondary Action** (aim / block / secondary tool or alt-interact); **Hold `MMB` = Free-Look Unlock** (decouples camera orbit from cursor aim to look around freely without turning the character).
+  - **Strategic View (`OrbitFocus` / `PlanetaryZoom`):** **`LMB` = Selection / Deselection** (click entity, click empty terrain to clear, drag for marquee box-select, `Double-Click` same role, `Tab` subgroup cycle); **`RMB` = Contextual Order** (move, gather, hunt, build, trade/attack according to active command stance—never hijacked by camera drag and **no hold-RMB radial menu**); **Hold `MMB` = Orbit Camera** (`WASD` or `Shift+MMB` pans focus target; scroll wheel zooms continuously back into `Possessed` follow when focused on protagonist).
+- **True 3D Selection, Context Inspector & Selection-Dependent Drawers:**
+  - Cursor picking raycasts 3D entity bounds and layered terrain/water surfaces (`PickTarget`, never a flat dummy plane), paired with a persistent **Protagonist + Retinue Bar** (showing Influence Bandwidth and 1-click return to `Possessed` view).
+  - **Context Inspector:** Progressive disclosure of vitals/needs, loyalty & active `Contract` terms, current intent, inventory/equipment, structure recipe/market buffers, and local solar/wind/moisture multipliers.
+  - **Selection-Dependent Command & Stance Drawer (HUD):** Dynamically reflects the current selection—exposing explicit command modes, engagement stances (*Lethal vs. Subdue/Capture*, *Trade/Hire vs. Raid/Steal*, *Selective Forage vs. Clear-Cut*, *Avatar Zoom-Out Stance*), contract/workplace assignment, and—when workers/protagonist are selected or `B` is toggled—the **Categorized Build Drawer** with yaw rotation (`R`), Free vs. Grid-Snap (`G`), terrain suitability tinting (slope/`FlattenPad` cost, soil fertility, river access, wind), and `Shift+Click` wall/road chaining.
 
 ---
 

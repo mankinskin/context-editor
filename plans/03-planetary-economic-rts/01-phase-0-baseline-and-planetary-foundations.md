@@ -4,76 +4,89 @@
 > **Status: Active Next Phase (Deepened & Ready for Execution)**
 
 **Why `P0` comes before `P1` (Economy & Pioneer Loop):**
-Plan 02 closed with the initial `sim-core` / `econ-rts` / `level-editor` R0 bootstrap (`379c0bf`, L1 passing on Native + `wasm32`). Codebase audit revealed four foundational items that must be locked before `P1`–`P7` build economy, biosphere, hydrology, and planetary streaming tables on top of `crates/sim-core`:
-1. **Zero Authoritative Floats:** Remove host `f32::atan2` and `f32::cos` from authoritative `SimWorld` state (`world.rs`, `clock.rs`) via deterministic fixed-point math (`WorldPos`, fixed-point velocities, `Bam16` angles, `isqrt`, LUT trig).
-2. **Hydrology-, Substrate- & Tunnel-Ready Terrain Contract:** Upgrade `TerrainQuery` from a bare `(x, z) -> Option<f32>` heightmap to an altitude-aware `SurfaceSample(near_pos: WorldPos)` carrying `SurfaceFrame`, `water_surface_y`, biome, crustal substrate, and moisture—ready for `P2` river ecology and `P4` dynamic shallow-water tiles without another trait rewrite.
-3. **Protagonist Possession + Strategic RTS Input Parity:** Wire `ControlMode` (`Autonomous | DirectSquad | Possessed`), `SimCommand::DirectInput`, `ActionState<EconRtsAction>`, true 3D entity/terrain raycast picking, and seamless 3rd-person WASD follow (+ optional 1st-person toggle) ↔ RTS `OrbitFocus` zoom from day 1.
-4. **Living Specs & Browser Gate:** Establish `.workflow-tools/spec/` contracts for `sim-core` and `econ-rts` (`spec-mcp`) and close R0/P0 L2/L3 browser verification.
+Plan 02 closed with the initial `sim-core` / `econ-rts` / `level-editor` R0 bootstrap (`379c0bf`, L1 passing on Native + `wasm32`). Codebase audit against the full living-world & planetary vision revealed **five foundational prerequisites** that must be locked before `P1`–`P7` build economy, biosphere, hydrology, and planetary streaming tables on top of `crates/sim-core`:
+1. **Zero Authoritative Floats (Including Terrain Noise!):** Remove host `f32::atan2`, `f32::cos`, and `powf` from `SimWorld` / `SimClock`, **and** eliminate `voxel-svo`'s `f32` terrain noise from authoritative simulation queries by placing a deterministic integer/fixed-point `ProceduralGeology` sampler directly in `crates/sim-core`—consumed identically by headless L1 scenarios (`01`–`10`) and `RegionPager` voxelization.
+2. **Watershed River, Substrate & Fertility Terrain Contract:** Upgrade `TerrainQuery` from a bare `(x, z) -> Option<f32>` heightmap to an altitude-aware `SurfaceSample(near_pos: WorldPos)` carrying `SurfaceFrame`, **sloped upland river channels + basin `water_surface_y` & `water_flow_dir_bam`**, `SubstrateKind`, `soil_fertility_q8`, `moisture_q8`, `canopy_q8`, and `trample_wear_q8`—ready for `P1` farming/desire-paths, `P2` river fish/wildlife, and `P4` shallow-water tiles without another trait rewrite.
+3. **Unified `FloatingOrigin` ↔ SVO Render-Space Alignment:** Reconcile `WorldPos` (fixed-point meters) with `VoxelWorld`'s voxel-unit space (`svo_origin`, `inv_voxel_scale`) so `SimEntityVisual`, `RegionPager`, `camera-rig`, 3D picking, and `diagram-render` align without scale/offset drift.
+4. **Locked Protagonist ↔ Strategic Camera, `MMB` Orbit & Selection-Drawer UX:** Wire layered keymaps (`PROFILE_POSSESSED` vs. `PROFILE_STRATEGIC_RTS`) through `ActionState<EconRtsAction>`: cursor-following camera + `LMB` primary + `RMB` secondary + hold-`MMB` free-look unlock in `Possessed` view; `LMB` select/deselect/marquee + `RMB` orders + hold-`MMB` camera orbit + **Selection-Dependent Command Drawer** (no hold-RMB radial menu) in `Strategic` view, backed by true 3D `PickTarget` raycasting.
+5. **Living Specs, `econ-rts` E2E Harness & Runtime Native==WASM Hash Gate:** Seed `.workflow-tools/spec/` contracts (`spec-mcp`), bootstrap `apps/econ-rts/e2e/`, expose `state_hash` in telemetry/DOM to assert runtime Native == Browser WASM bit-exactness, and close R0/P0 L2/L3 verification.
 
 ---
 
-## Task Breakdown (`P0.1`–`P0.6`)
+## Serialized Slice Breakdown (`P0.0`–`P0.6`)
 
-### `P0.1` — Deterministic `fixed_math`, `WorldPos` (`i64`) & Rich `SurfaceSample` / `SurfaceTopology`
-- **Owner:** `Engine & Systems Architect` (trait/type contract) + `Simulation & Gameplay Engineer` (`crates/sim-core`: `src/fixed_math.rs`, `src/coords.rs`, `src/topology.rs`, `src/entity.rs`, `src/terrain_query.rs`)
+> Obeys the Studio Charter's exclusive `WRITE_SCOPE` boundaries and single-checkout Cargo-lock serialization rule (`.agents/instructions/studio-workflow.instructions.md`).
+
+### `P0.0` — Architecture & Spec Contract Gate (Stage 2)
+- **Owner:** `Engine & Systems Architect` (+ `Gameplay & UX Designer` review on HUD/keymap ergonomics)
+- **Write Scope:** `.workflow-tools/spec/` (via `spec-mcp/*`), `Cargo.toml` manifests (if needed), cross-crate trait/type stubs
+- **Deliverables:**
+  - Lock exact Rust signatures for `WorldPos`, `WorldVel`, `Bam16`, `SurfaceTopology`, `SurfaceFrame`, `SurfaceSample`, `SubstrateKind`, `ProceduralGeology`, `TerrainEditOp`, `ControlMode`, `AvatarStance`, `PickTarget`, and `FloatingOrigin` ↔ SVO render-space conversion.
+  - Seed initial living specs in `.workflow-tools/spec/` for `crates/sim-core` and `apps/econ-rts`, clean up stale `strategy-rpg` → `turnbased-rpg` references, and confirm `spec_health`.
+
+### `P0.1` — Deterministic `fixed_math`, `WorldPos` (`i64`), `SurfaceTopology` & Planetary `SimClock`
+- **Owner:** `Simulation & Gameplay Engineer`
+- **Write Scope:** `crates/sim-core/src/{fixed_math.rs,coords.rs,topology.rs,clock.rs,rng.rs,lib.rs}`
 - **Design:**
-  - Introduce `fixed_math`: `FIXED_SCALE: i64 = 1024` (`1 unit = 1/1024 m ≈ 0.98 mm`), `WorldPos { x: i64, y: i64, z: i64 }`, fixed-point velocity `WorldVel { x: i32, y: i32, z: i32 }` (`mm/s` or `1/1024 m/s`), binary angle `Bam16(pub u16)` (`0..65536 = 0..2π`), exact integer `isqrt_u128`, and quarter-wave LUT `sin_cos_q15` + `atan2_bam16(dy: i64, dx: i64) -> Bam16`. Remove all `f32` columns and `canonical_f32_bits` from `SimWorld::state_hash()`.
-  - Provide presentation helpers (`from_meters`, `to_meters_f64`, `relative_to_f32(origin: WorldPos) -> Vec3`, `distance_sq_i128`).
-  - Introduce `SurfaceFrame { pos: WorldPos, normal_up: Vec3, tangent_u: Vec3, tangent_v: Vec3 }`, `SurfaceSample { frame: SurfaceFrame, water_surface_y: Option<i64>, substrate_material: u16, biome_id: u8, moisture_q8: u8, temperature_q8: i8 }`, and `SurfaceTopology`:
-    - `FlatPlane` (active default for bounded/open-world valley maps & editor presets; `normal_up = (0, 1, 0)`).
-    - `CubeSpherePlanet { radius_meters: f64 }` (cube-face `(face: u8, u, v) ↔ unit_dir`, radial `normal_up`, antipodal math unit-tested now; full brick streaming enabled in `P6`).
-  - Migrate `EntityTable` positions, velocities, yaws, radii, speeds, and `move_targets` to deterministic fixed-point types, and update `TerrainQuery` to query `sample_surface(near_pos: WorldPos) -> Option<SurfaceSample>` (keeping ergonomic `FlatPlane` helpers).
-- **L1 Tests:** Earth-radius (`6,371,000 m`) round-trip precision (`< 1 mm`), antipodal `CubeSpherePlanet` normals, `relative_to_f32` precision, and bit-exact `sin_cos_q15` / `atan2_bam16` / `isqrt_u128` across Native & `wasm32`.
+  - Introduce `fixed_math`: `FIXED_SCALE: i64 = 1024` (`1 unit = 1/1024 m ≈ 0.98 mm`), `WorldPos { x: i64, y: i64, z: i64 }`, `WorldVel { x: i32, y: i32, z: i32 }`, binary angle `Bam16(pub u16)` (`0..65536 = 0..2π`), exact integer `isqrt_u128`, and quarter-wave LUT `sin_cos_q15` + `atan2_bam16(dy: i64, dx: i64) -> Bam16`. Presentation helpers (`from_meters`, `to_meters_f64`, `relative_to_f32(origin: WorldPos) -> Vec3`, `distance_sq_i128`) are strictly read-only.
+  - Introduce `SurfaceTopology`: `FlatPlane` (`normal_up = (0, 1, 0)`) and `CubeSpherePlanet { radius_mm: i64 }` (cube-face `(face: u8, u, v) ↔ unit_dir`, radial `normal_up`, antipodal math unit-tested now; full brick streaming in `P6`).
+  - Add `SimRng::sector_rng(world_seed: u64, tick: u64, face: u8, gx: i32, gz: i32) -> SimRng` and integer range helpers (`next_u32`, `range_i32`).
+  - Replace `f32::cos` / `powf` in `SimClock` with deterministic LUT fixed-point math (`CycleMultipliers` storing Q15/permille integers with read-only `to_f32()` UI/lighting getters), `multipliers_at(surface_normal)`, latitude-aware seasonal temperature/growth, and deterministic sector wind `(wind_dir_bam: Bam16, wind_speed_q8: u16)`.
+- **L1 Tests:** Earth-radius (`6,371,000 m`) round-trip precision (`< 1 mm`), antipodal `CubeSpherePlanet` normals & opposite simultaneous noon/midnight + summer/winter phases, and bit-exact `sin_cos_q15` / `atan2_bam16` / `isqrt_u128` across Native & `wasm32`.
 
-### `P0.2` — `SectorId` Partitioning, Per-Sector Sub-RNGs & Deterministic Spatial Hash Grid
-- **Owner:** `Simulation & Gameplay Engineer` (`crates/sim-core`: `src/sector.rs`, `src/spatial_hash.rs`, `src/rng.rs`, `src/world.rs`)
+### `P0.2` — Fixed-Point `ProceduralGeology` (Upland Rivers), `TerrainEditLog`, `SectorId` & `SpatialHashGrid`
+- **Owner:** `Simulation & Gameplay Engineer`
+- **Write Scope:** `crates/sim-core/src/{geology.rs,terrain_edit.rs,terrain_query.rs,sector.rs,spatial_hash.rs,entity.rs,command.rs,world.rs}`
 - **Design:**
-  - Introduce `SectorId { face: u8, gx: i32, gz: i32 }` (`64 m × 64 m` configurable sector grid on `FlatPlane` with `face = 0`; `face ∈ 0..6` on `CubeSpherePlanet`) and track `sector_ids: Vec<SectorId>` in `EntityTable`.
-  - Add `SimRng::sector_rng(world_seed: u64, tick: u64, sector: SectorId) -> SimRng` so future sector ecology (`P2`) and read-only visual rehydration (`P7`) never depend on global entity count or camera state.
-  - Replace the `O(N²)` pairwise separation loop in `SimWorld::step_movement` with a deterministic fixed-cell `SpatialHashGrid` (sorted cell/slot order + integer fixed-point separation math).
-- **L1 Tests:** 2,000-unit separation correctness/benchmark test + bit-identical `state_hash()` across repeated runs.
+  - Implement pure integer/fixed-point `ProceduralGeology` inside `sim-core` (zero `f32` noise): deterministic elevation, temperature, moisture, **sloped upland watershed river channels + lowland basin `water_surface_y` & `water_flow_dir_bam`**, `SubstrateKind` (`Topsoil`, `AlluvialSilt`, `Clay`, `Limestone`, `Granite`, `IronVein`, `CopperCoalVein`), `soil_fertility_q8`, `canopy_q8`, and `trample_wear_q8` hooks—usable directly by headless `sim-core` scenarios without Bevy or `voxel-svo`.
+  - Add serializable `TerrainEditLog` + `SimCommand::ApplyTerrainEdit(TerrainEditOp)` (`SphereCarve`, `CraterImpact`, `FlattenPad`, `VoxelDelta`) layered into `ProceduralGeology::sample_surface(near_pos: WorldPos) -> Option<SurfaceSample>` and hashed into `state_hash()`.
+  - Introduce `SectorId { face: u8, gx: i32, gz: i32 }` (`64 m × 64 m` default) + `SpatialHashGrid` replacing `O(N²)` pairwise separation in `SimWorld::step_movement` with deterministic sorted-cell fixed-point separation + wading drag when `water_surface_y > ground_y`.
+  - Migrate `EntityTable` and `SimCommand` to fixed-point types (`WorldPos`, `WorldVel`, `Bam16`, `ControlMode::{Autonomous, DirectSquad, Possessed}`, `AvatarStance`, `SimCommand::DirectInput { entity_id, move_dir_q15: [i16; 2], aim_yaw: Bam16, primary_act: bool, secondary_act: bool }`) and remove all `f32` / `canonical_f32_bits` from `SimWorld::state_hash()`.
+- **L1 Tests:** River-channel downhill continuity (`water_surface_y > riverbed_y` on sloped valleys), `CraterImpact` carving below water level, 2,000-unit `SpatialHashGrid` separation benchmark/hash test, and mixed `DirectInput` + `MoveUnits` + `PlaceStructure` + `ApplyTerrainEdit` command-log replay parity.
 
-### `P0.3` — Layered `TerrainEditOp` Log & Unified Geological/Water Substrate (`WorldGenConfig`)
-- **Owner:** `Simulation & Gameplay Engineer` (`crates/sim-core/src/terrain_edit.rs`) + `Voxel & Graphics Engineer` (`crates/voxel-svo/src/world/region_pager.rs`)
+### `P0.3` — `voxel-svo` Geology Sync & `camera-rig` Cursor-Aimed Possession ↔ `MMB`-Orbit RTS Zoom
+- **Owner:** `Voxel & Graphics Engineer`
+- **Write Scope:** `crates/voxel-svo/` (manifest + `src/world/`), `crates/camera-rig/src/` (+ minimal compile-only downstream call-site updates if `CameraRigSettings` changes)
 - **Design:**
-  - Add a deterministic, serializable `TerrainEditLog` to `SimWorld` containing `TerrainEditOp` variants:
-    - `SphereCarve { center: WorldPos, radius_mm: u32, tick: u64 }`
-    - `CraterImpact { center: WorldPos, radius_mm: u32, depth_mm: u32, rim_height_mm: u32, seed: u64, tick: u64 }`
-    - `FlattenPad { center: WorldPos, half_extents_mm: [u32; 2], target_elevation: i64, tick: u64 }`
-    - `VoxelDelta { origin: WorldPos, material_id: u16, tick: u64 }`
-  - Add `SimCommand::ApplyTerrainEdit(TerrainEditOp)` routed through `CommandLog` and hashed into `state_hash()`.
-  - Extend `WorldGenConfig` / `RegionPager` / `VoxelTerrainQuery` with deterministic **sea/river water table (`sea_level_voxels`) + elevation/temperature/moisture biome & crustal substrate** evaluation layered with `TerrainEditLog`, dirtying overlapping loaded regions immediately when a crater or pad is applied (exposing water when a crater carves below the water table).
-- **L1 Tests:** `CraterImpact` lowers interior terrain, raises rim, exposes `water_surface_y` when carved below water level, updates walkability deterministically, and matches bit-for-bit on command-log replay.
+  - Wire `WorldGenConfig` / `RegionPager` to sample `sim-core`'s deterministic `ProceduralGeology` + `TerrainEditLog` directly when generating/refreshing voxel columns (filling `MATERIAL_WATER` up to `water_surface_y` in upland rivers and flooded craters, coloring strata/biomes by `SubstrateKind` / `soil_fertility_q8`, and dirtying only overlapping loaded regions when a `TerrainEditOp` arrives).
+  - Upgrade `camera-rig` for the locked Plan 03 camera contract:
+    - **Strategic `OrbitFocus`:** Configurable orbit capture button so `econ-rts` orbits on **Hold `MMB`** (freeing `LMB` for selection/marquee and `RMB` for orders without conflict while preserving editor defaults where configured).
+    - **Seamless 3rd-Person Possession ↔ RTS Zoom (`ThirdPersonFollow` / `seamless_third_person_and_rts_zoom`):** Smooth scroll-wheel transition from over-shoulder / cursor-aimed 3rd-person protagonist follow (+ optional 1st-person toggle and **Hold `MMB` free-look unlock** decoupled from character aim) out to angled strategic `OrbitFocus`.
+- **L1 Tests:** `RegionPager` voxel column parity with `ProceduralGeology::sample_surface` (rivers + crater invalidation) and `camera-rig` zoom/handoff/`MMB` capture unit tests.
 
-### `P0.4` — Deterministic Planetary `SimClock::multipliers_at` & Weather Baseline
-- **Owner:** `Simulation & Gameplay Engineer` (`crates/sim-core/src/clock.rs`)
+### `P0.4` — `SimBevyPlugin` Render-Space Bridge, True 3D `PickTarget` & `apps/econ-rts` Controls/Drawer Shell
+- **Owner:** `Simulation & Gameplay Engineer` (`bevy_bridge.rs`, `econ-rts` sim/picking/interaction) + `Editor & UI Engineer` (`econ-rts` layered keymaps & HUD Selection Drawer shell) *(serialized)*
+- **Write Scope:** `crates/sim-core/src/bevy_bridge.rs`, `apps/econ-rts/src/{main.rs,interaction.rs,keymap.rs,ui.rs}`
 - **Design:**
-  - Replace `f32::cos` inside `SimClock::multipliers` / `multipliers_at(surface_normal)` with deterministic fixed-point LUT math (`u16`/`i32` permille/Q15 multipliers in `CycleMultipliers`, with convenience `to_f32()` getters for UI/lighting).
-  - Compute local solar elevation `dot(surface_normal, sun_dir)`, latitude-aware seasonal growth & baseline ambient temperature, and deterministic sector wind vector `(wind_dir_bam: Bam16, wind_speed_q8: u16)` hooks.
-- **L1 Tests:** Antipodal normals (`+X` vs `-X`) experience opposite diurnal phases simultaneously; latitude tilt produces opposite summer/winter hemispheres; `FlatPlane` `(0, 1, 0)` preserves diurnal/seasonal invariants.
+  - Add `FloatingOrigin { world_origin: WorldPos }` in `SimBevyPlugin` with a single canonical `world_pos_to_render_vec3(pos, floating_origin, world_cfg)` helper shared by entity `Transform`s, `RegionPager` focus streaming, camera follow/orbit targets, raycast picking, and `diagram-render` overlays.
+  - Replace flat-plane cursor math with true 3D raycasting (`PickTarget`: entity capsule/bounds hit-testing for both mobile units and stationary structures + stepped ray-vs-`SurfaceSample` terrain/water intersection).
+  - Replace raw `KeyCode` polling in `apps/econ-rts` with `ActionState<EconRtsAction>` and automatic profile switching between **`PROFILE_POSSESSED`** (`WASD` → `DirectInput`, cursor aim, `LMB` primary, `RMB` secondary, hold `MMB` free-look) and **`PROFILE_STRATEGIC_RTS`** (`WASD` camera pan, `LMB` select/deselect/marquee drag, `RMB` contextual move/order, hold `MMB` camera orbit, `Ctrl+A` / HUD select-all).
+  - Upgrade `EconRtsHud` with the persistent **Protagonist Status Pill** (mode badge + 1-click return to `Possessed`), **Selection-Dependent Command & Build Drawer** (showing context commands/stances for selected entities + Stockpile/House placement with `G` snap), and live `state_hash` hex badge.
+- **L1 Tests:** Keymap `const fn` collision validation across both layers, raycast `PickTarget` accuracy on sloped hills/rivers/structures, and zoom-out `Possessed → Autonomous (AvatarStance)` handoff test.
 
-### `P0.5` — Seamless Protagonist Possession ↔ RTS Zoom, True Raycast Picking & Debug Tooling
-- **Owner:** `Simulation & Gameplay Engineer` (`crates/sim-core/src/bevy_bridge.rs`, `apps/econ-rts/src/interaction.rs`) + `Voxel & Graphics Engineer` (`crates/camera-rig`) + `Editor & UI Engineer` (`apps/econ-rts/src/{ui.rs,keymap.rs}`, `apps/level-editor`)
+### `P0.5` — `apps/level-editor` Live Sim Debugger Upgrades (River Sandbox, Sector Grid & Crater/Pad Tools)
+- **Owner:** `Editor & UI Engineer`
+- **Write Scope:** `apps/level-editor/src/`
 - **Design:**
-  - Add `ControlMode` (`Autonomous`, `DirectSquad`, `Possessed`) to `EntityTable` and `SimCommand::DirectInput { entity_id, move_dir_q15: [i16; 2], aim_yaw: Bam16 }` so direct WASD avatar control executes deterministically through `CommandLog`.
-  - Add `FloatingOrigin { world_origin: WorldPos }` in `SimBevyPlugin` so all Bevy entity `Transform`s render via `entity_pos.relative_to_f32(origin.world_origin)`.
-  - Upgrade `camera-rig` / `apps/econ-rts` to support **`seamless_third_person_and_rts_zoom`**: smooth scroll-zoom transition from close-up 3rd-person protagonist WASD follow (with optional 1st-person toggle) out to angled strategic RTS `OrbitFocus` view, seamlessly handing off protagonist `ControlMode` (`Possessed` ↔ `DirectSquad`/`Autonomous`).
-  - Fix `apps/econ-rts` input & picking: wire `ActionState<EconRtsAction>` to `ECON_RTS_PROFILE` (removing raw `KeyCode` polling) and replace the flat-plane cursor raycast with true 3D entity-capsule + layered terrain/water raycast picking (allowing selection of both mobile units and stationary structures).
-  - Add **Sector Grid** toggle (`diagram-render`), **Test Crater (`TerrainEditOp`)** tool, and floating-origin / `WorldPos` / water-depth readout to `apps/level-editor`'s Simulation panel.
-- **L1 Tests:** Lockstep replay test mixing `DirectInput` protagonist movement, `MoveUnits` RTS orders, `PlaceStructure`, and `ApplyTerrainEdit` produces identical `state_hash()`.
+  - Upgrade Preset 9 (`paint_r0_rts_sandbox`) to showcase an upland river valley with `ProceduralGeology` strata and starter protagonist + worker + structures.
+  - Add **Sector Grid** overlay toggle (`diagram-render`), **Test Crater (`CraterImpact`)** & **Test Pad (`FlattenPad`)** debug actions (routed through `SimCommand::ApplyTerrainEdit`), and live inspector readouts for hovered/selected `WorldPos`, `SectorId`, `water_depth`, `SubstrateKind`, `soil_fertility_q8`, `wind_vec`, and `state_hash`.
+- **L1 Tests:** `cargo check -p level-editor` (Native + `wasm32`) and preset/command smoke test.
 
-### `P0.6` — Living Specs (`spec-mcp`) & R0/P0 L2/L3 Browser Gate
-- **Owner:** `Engine & Systems Architect` (`.workflow-tools/spec/` via `spec-mcp`) + `QA, Determinism & Perf Director` (`apps/*/e2e/`)
+### `P0.6` — Spec Reconciliation + L1/L2/L3 QA & Runtime Native==WASM `state_hash()` Gate
+- **Owner:** `Engine & Systems Architect` (spec reconciliation) → `QA, Determinism & Perf Director` (verification)
+- **Write Scope:** `.workflow-tools/spec/` (`spec-mcp`), `apps/econ-rts/e2e/`, `apps/level-editor/e2e/`
 - **Verification & Specs:**
-  - Author living specs in `.workflow-tools/spec/` for `crates/sim-core` and `apps/econ-rts` and clean up `strategy-rpg` → `turnbased-rpg` references (`spec_health` green).
-  - Add targeted Playwright L2 behavioral checks covering `apps/level-editor` Simulation & Crater controls (`#btn-sim-play`, `#btn-sim-step`, `#sim-tod-slider`, `#btn-sim-map-mode`, crater edit) and `apps/econ-rts` boot, true raycast selection, structure placement, and Protagonist Possession ↔ RTS camera transition.
-  - Run live `trunk serve` browser sanity check (L3): zero console errors, zero WASM panics, zero WebGPU validation errors, and clean helper PID shutdown.
+  - Reconcile all `P0.1`–`P0.5` `SPEC_DELTA`s via `spec-mcp/*` and verify `spec_health` is green.
+  - Bootstrap `apps/econ-rts/e2e/verify-behavioral.mjs` covering WASM boot, `Possessed` `WASD` movement, zoom-out to `Strategic` `MMB`-orbit view, true 3D raycast selection (unit + structure) & `LMB` empty-ground deselection, Selection-Dependent Drawer update, structure placement, `RMB` move order, and **runtime WASM `state_hash` parity** against a deterministic canonical tick sequence from `cargo test -p sim-core` (including camera perturbation invariance!).
+  - Extend `apps/level-editor/e2e/verify-behavioral.mjs` with Preset 9 Simulation transport (`#btn-sim-play`, `#btn-sim-step`, `#sim-tod-slider`, `#btn-sim-map-mode`, Test Crater `TerrainEditOp`).
+  - Run live `trunk serve` browser sanity check (L3) on both apps: zero console errors, zero WASM panics, zero WebGPU validation errors, visual screenshot inspection, and clean helper PID shutdown.
 
 ---
 
 ## Exit Criteria (`P0` Complete)
 
-- [ ] `cargo test -p sim-core --features bevy` and `cargo test -p voxel-svo` pass all new `WorldPos`, `CubeSpherePlanet`, `SpatialHashGrid`, `TerrainEditOp`, and antipodal `SimClock` tests.
-- [ ] `cargo check --workspace --target wasm32-unknown-unknown` passes with 0 new warnings.
-- [ ] Targeted L2 E2E tests and L3 live browser verification pass for both `apps/level-editor` and `apps/econ-rts`.
-- [ ] `.workflow-tools/spec/` updated and healthy; L4 human checkpoint sign-off before deepening `P1`.
+- [ ] `cargo test -p sim-core --features bevy`, `cargo test -p voxel-svo`, and `cargo test -p camera-rig` pass all new `WorldPos`, `CubeSpherePlanet`, `ProceduralGeology` river-valley, `SpatialHashGrid`, `TerrainEditOp`, `PickTarget`, and antipodal `SimClock` tests.
+- [ ] Runtime Native (`cargo test`) vs. Chromium WASM (`apps/econ-rts` / `apps/level-editor`) `state_hash()` matches bit-for-bit on the canonical P0 command trace regardless of camera orbit/zoom movement.
+- [ ] `cargo check --workspace --target wasm32-unknown-unknown` and `cargo test --workspace --no-run` pass with 0 new warnings.
+- [ ] Targeted L2 E2E suites (`apps/level-editor/e2e/verify-behavioral.mjs` and `apps/econ-rts/e2e/verify-behavioral.mjs`) and L3 live browser verification pass cleanly.
+- [ ] `.workflow-tools/spec/` updated and healthy (`spec_health` green); L4 human checkpoint sign-off before deepening `P1`.

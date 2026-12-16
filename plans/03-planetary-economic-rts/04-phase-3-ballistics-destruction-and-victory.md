@@ -29,5 +29,5 @@ Introduce physically plausible real-time melee/ranged combat, **live surface ter
 - **Canonical Scenarios:** `04_ballistics_and_knockback`, `05_raid_and_loot`, and `06_win_conditions`.
 
 ### 2. `apps/econ-rts` & `apps/level-editor`
-- **`apps/econ-rts`:** Combat & raid commands (attack, attack-move, patrol, capture/subdue vs. lethal radial toggle), projectile/explosion visuals, morale/surrender badges, and match ambition/victory HUD state.
+- **`apps/econ-rts`:** Combat & raid commands in the **Selection-Dependent Command & Stance Drawer** (attack, attack-move, patrol, *Lethal vs. Subdue/Capture* engagement stance, *Raid/Loot* stance), projectile/explosion visuals, morale/surrender badges, and match ambition/victory HUD state.
 - **`apps/level-editor` (Live Sim Debugger):** `diagram-render` ballistic trajectory & mid-flight intercept arcs, explosion radial impulse vectors, live `TerrainEditOp` crater list/inspector, faction/ownership switcher, and victory-condition tracker/trigger controls.

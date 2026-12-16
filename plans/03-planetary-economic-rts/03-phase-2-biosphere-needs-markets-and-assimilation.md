@@ -21,15 +21,15 @@ Turn `P1`'s pioneer resource-and-construction loop into a **living ecological, s
 - **Population Needs & Necessities (`NeedsSpec`):**
   - Deterministic fixed-point vitals (`Hunger`, `Hydration`, `Warmth/Exposure`, `Rest/Stamina`, `Wounds`) evaluated across all sentient units (including the player protagonist).
   - Food spoilage/preservation recipes (smoking/salting/granaries), clothing & hearth warmth mitigation, and progressive penalties (stamina/work slowdown → loyalty loss → starvation/hypothermia).
-- **Physical Currency, Property Ownership, Wages & Local Markets:**
-  - Currency (`Coin` / `Credit` `ItemStack`s) stored physically in unit pouches, chests, and faction treasuries; `Owner` (`SimEntityId` or `FactionId`) tags on stockpiles and structures.
-  - `Market Stall / Job Board` capability posting local buy/sell bid-ask prices (from `SectorSummary` stock scarcity) and wage contracts (*coins per task/day*), supporting barter bands, waged towns, inter-sector merchant carts, and living/working/trading inside a neutral foreign settlement.
+- **Physical Currency, Property Ownership, Barter/Wages & Full `ContractLedger` Markets:**
+  - Currency (`Coin` / `Credit` `ItemStack`s) stored physically in unit pouches, chests, and faction treasuries (closed monetary loop); `OwnerId` (`SimEntityId`, settlement, or `FactionId`) enforced with **witness-based theft/poaching hostility** rather than telepathic aggro.
+  - Extend `P1`'s `ContractLedger` on `Market Stall / Job Board` and `Shelter` with explicit **Barter swaps**, floating **Buy/Sell bid-ask orders** (from `SectorSummary` stock scarcity), **WageShift & Piecework/Bounty contracts**, and **Hospitality / Workshop Leases** (`1 Coin` overnight bed/ration in a foreign town), seamlessly alongside **implicit Retainer Provisioning contracts** (where arrears reduce `EconomicSatisfaction` and `Loyalty`).
 - **Sentiment, Hostility, Command Bandwidth & Assimilation (`SocialSpec`):**
-  - Faction diplomacy matrix (*Allied, TradePartner, Neutral, Suspicious, Hostile*) decoupled from individual unit `Loyalty`, `Trust`, `Fear`, and `EconomicSatisfaction`.
+  - Faction diplomacy matrix (*Allied, TradePartner, Neutral, Wary, Hostile*) decoupled from individual unit `Loyalty`, `Trust`, `Respect/Renown`, `Fear`, and `EconomicSatisfaction`.
   - Protagonist **Influence / Command Bandwidth** governing direct retinue/squad size (`DirectSquad`), expandable via renown, paid lieutenants, and signal structures.
-  - Four assimilation paths: voluntary recruitment (wages/food/reputation), wild rescue/aid gratitude, morale-break `Surrendered` capture & persuasion, and settlement peaceful patronage.
-- **Canonical Scenario:** `10_frontier_valley_ecology_and_assimilation` (5-act deterministic scenario exercising lone-protagonist survival, downwind hunting, foreign hamlet market trade, drifter/surrendered-outlaw recruitment, and winter wolf pack deterrence).
+  - Four assimilation paths: voluntary contract recruitment (wages/provisioning/reputation), wild rescue/aid gratitude, morale-break `Surrendered` capture & persuasion, and settlement peaceful patronage.
+- **Canonical Scenario:** `10_frontier_valley_ecology_and_assimilation` (5-act deterministic scenario exercising lone-protagonist survival, downwind hunting, foreign hamlet barter/coin trade & overnight lease, drifter/surrendered-outlaw contract recruitment, and winter wolf pack deterrence).
 
 ### 2. `apps/econ-rts` & `apps/level-editor`
-- **`apps/econ-rts`:** Needs & loyalty gauges on the Context Inspector, Protagonist + Retinue bar with Influence cap readout, foreign-town trade/recruit/wage interaction orders, and ambient wildlife/insect/fish visuals.
+- **`apps/econ-rts`:** Needs, loyalty & active contract/arrears gauges on the Context Inspector, Protagonist + Retinue bar with Influence cap readout, foreign-town trade/lease/recruit/wage options in the **Selection-Dependent Command Drawer**, and ambient wildlife/insect/fish visuals.
 - **`apps/level-editor` (Live Sim Debugger):** Ecology trophic population inspector, unit needs/loyalty/inventory live editor, faction diplomacy & market price/wage ledger (`DataTable`), and scenario preset loader for `10_frontier_valley_ecology_and_assimilation`.
