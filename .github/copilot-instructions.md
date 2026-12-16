@@ -15,6 +15,7 @@
   2. **Context Graph Viewer & Editor** — 3D visualization, trace playback, and interactive editing of hierarchical DAG structures.
   3. **Strategy RPG Game** — strategic-zoom RTS/colony/RPG simulation with physical projectiles and local-stock economies.
 - **`plans/` & `research/`** — Active phased roadmap, verification strategy, and architecture research.
+- **`.agents/`** — Engineering Studio charter (`.agents/STUDIO_CHARTER.md`), workflow instructions (`.agents/instructions/studio-workflow.instructions.md`), and specialized studio role templates (`.agents/agents/*.agent.md`).
 - **`.workflow-tools/spec/`** — Living behavioral specifications per subsystem (source of truth for exact contracts, invariants, and code anchors).
 - **Related repositories:** This repository lives inside the `context-engine` workspace alongside `context-stack` (the hierarchical hypergraph/DAG algorithm and research that the Context Graph Viewer visualizes and that may inform future 3D SVDAG induction).
 
