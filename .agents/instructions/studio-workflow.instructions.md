@@ -20,12 +20,12 @@ description: "Use when coordinating multi-agent engineering studio sessions in c
 Every Plan 03 phase (`P0`–`P6`) progresses through five explicit stages:
 
 ### Stage 1 — Phase Kickoff & Just-in-Time Deepening
-- **Owners:** Human Project Owner ↔ `Studio Producer` (with `Engine & Systems Architect` and `Creative & World Systems Designer` as needed).
+- **Owners:** Human Project Owner ↔ `Studio Producer` (with `Engine & Systems Architect`, `Gameplay & UX Designer`, and `Creative & World Systems Designer` as needed).
 - **Action:** Deepen the upcoming phase document from milestone altitude into concrete tasks, acceptance criteria, and tickets (obeying the Just-in-Time Deepening Rule in [Plan 03](../../plans/03-planetary-economic-rts/README.md)).
 - **Human Gate A (Scope & Vision):** Human approves the deepened phase scope before implementation begins.
 
 ### Stage 2 — Architecture & Contract Gate
-- **Owners:** `Engine & Systems Architect` (+ `Creative & World Systems Designer` for schema/theme contracts).
+- **Owners:** `Engine & Systems Architect` (+ `Gameplay & UX Designer` for HUD/interaction specs and `Creative & World Systems Designer` for schema/theme contracts).
 - **Action:** Lock exact Rust traits, ECS component/system-set layouts, `TerrainEditOp` / RON schemas, Native/WASM boundaries, and `.workflow-tools/spec/` contracts.
 - **Human Gate B (Contract Sign-off):** Required whenever a change crosses crate boundaries, alters a locked invariant, or trades off simulation accuracy vs. memory/frame budget.
 
@@ -78,7 +78,7 @@ Follow [model-routing.instructions.md](../../../../workflow-tools/.agents/instru
 1. **Never hardcode prices.** Check table freshness periodically via `python sync_model_prices.py --check` in `workflow-tools/session/crates/model-prices/`.
 2. **Use declared template defaults:**
    - **T0 (`Gemini 4 Carbon` / `Claude Opus 5.5`):** `Studio Producer` only (exact pricing peers; choose either manually for interactive Producer sessions, and never delegate from T0 to another T0).
-   - **T1 (`Gemini 4 Neon`):** `Engine & Systems Architect`, `Voxel & Graphics Engineer` (default for WGSL/`BrickPool`/HashDAG), `Creative & World Systems Designer`, and escalation target for high-risk `P5`/`P6` simulation slices.
+   - **T1 (`Gemini 4 Neon`):** `Engine & Systems Architect`, `Gameplay & UX Designer`, `Voxel & Graphics Engineer` (default for WGSL/`BrickPool`/HashDAG), `Creative & World Systems Designer`, and escalation target for high-risk `P5`/`P6` simulation slices.
    - **T2 (`Gemini 4 Hydrogen`, peers `Claude Sonnet 5.5` / `GPT-6.1 Sol`):** Default implementation workhorse for `Simulation & Gameplay Engineer`, `Editor & UI Engineer`, routine graphics slices, and complex QA test authoring.
    - **T3 (`GPT-6 Luna` / `Claude Haiku 5.5` / `MAI Code 2 Flash`):** `QA, Determinism & Perf Director` bulk test/log/browser runs and `meta-workspace` `explore.agent.md` read-only fan-out.
 3. **Override Audit:** Stepping **down** a tier (e.g. T2 → T3 for mechanical work) needs no note. Stepping **up** a tier (e.g. T2 → T1 for `P5`/`P6` HashDAG or after a T2 failure) requires a one-line rationale in the handoff record.

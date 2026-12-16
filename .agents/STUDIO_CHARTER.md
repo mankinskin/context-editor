@@ -50,9 +50,10 @@ A task is **not done** until its targeted L1–L3 checks pass, `.workflow-tools/
 |---|---|---|
 | **Studio Producer** *(Hub)* | [studio-producer.agent.md](./agents/studio-producer.agent.md) | Phase sequencing, Just-in-Time deepening, handoffs, human checkpoints |
 | **Engine & Systems Architect** | [engine-architect.agent.md](./agents/engine-architect.agent.md) | Invariants, crate/ECS/trait contracts, `.workflow-tools/spec/`, Native/WASM parity |
-| **Simulation & Gameplay Engineer** | [sim-engineer.agent.md](./agents/sim-engineer.agent.md) | `crates/sim-core`, `apps/econ-rts`, canonical scenarios `01`–`09` |
+| **Gameplay & UX Designer** | [gameplay-ux-designer.agent.md](./agents/gameplay-ux-designer.agent.md) | Core RTS gameplay feel, player onboarding, controls/keymaps, HUD & editor UX architecture |
+| **Simulation & Gameplay Engineer** | [sim-engineer.agent.md](./agents/sim-engineer.agent.md) | `crates/sim-core`, `apps/econ-rts` sim bridge, canonical scenarios `01`–`09` |
 | **Voxel & Graphics Engineer** | [graphics-engineer.agent.md](./agents/graphics-engineer.agent.md) | `voxel-svo`, `voxel-render`, `camera-rig`, `diagram-render`, WGSL & WebGPU budgets |
-| **Editor & UI Engineer** | [editor-ui-engineer.agent.md](./agents/editor-ui-engineer.agent.md) | `ui-shell`, `editor-tools`, `kernel-input`, `kernel-introspect`, `apps/level-editor` |
+| **Editor & UI Engineer** | [editor-ui-engineer.agent.md](./agents/editor-ui-engineer.agent.md) | `ui-shell`, `editor-tools`, `kernel-input`, `kernel-introspect`, `apps/level-editor`, `apps/econ-rts` HUD |
 | **Creative & World Systems Designer** | [world-creative-director.agent.md](./agents/world-creative-director.agent.md) | Medieval/Futuristic RON/JSON theme packs, visual direction, biome/economy math |
 | **QA, Determinism & Perf Director** | [qa-perf-director.agent.md](./agents/qa-perf-director.agent.md) | L1–L3 validation, lockstep hashes, E2E, visual baselines, tick benchmarks |
 

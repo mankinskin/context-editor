@@ -39,9 +39,10 @@ Follow [studio-workflow.instructions.md](../instructions/studio-workflow.instruc
 2. Decompose the next vertical slice into disjoint, non-overlapping specialist units with explicit done-criteria.
 3. Dispatch **self-contained** prompts (full repo-relative paths, inline contract excerpts, validation commands, expected output format) to the single owning specialist:
    - Architecture/specs → `Engine & Systems Architect`
-   - `sim-core` / `econ-rts` → `Simulation & Gameplay Engineer`
+   - Gameplay feel, controls & HUD/editor UX specs → `Gameplay & UX Designer`
+   - `sim-core` / `econ-rts` sim bridge → `Simulation & Gameplay Engineer`
    - `voxel-svo` / `voxel-render` / `camera-rig` / `diagram-render` → `Voxel & Graphics Engineer`
-   - `ui-shell` / `editor-tools` / `kernel-input` / `kernel-introspect` / `level-editor` → `Editor & UI Engineer`
+   - `ui-shell` / `editor-tools` / `kernel-input` / `kernel-introspect` / `level-editor` / `econ-rts` HUD → `Editor & UI Engineer`
    - Theme packs / biome & economy balance / visual identity → `Creative & World Systems Designer`
    - L1–L3 verification & benchmarks → `QA, Determinism & Perf Director`
 4. Reconcile returned handoffs, verify critical claims against ground truth, and route QA failures back to the owning engineer (max 1 same-tier self-fix retry before escalating).
