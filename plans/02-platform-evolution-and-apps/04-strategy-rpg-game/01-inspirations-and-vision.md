@@ -32,11 +32,12 @@ Each inspiration contributes specific mechanical pillars while leaving out eleme
 ### Key Design Tensions & How We Resolve Them
 - **Roguelike Permadeath (Teleglitch/SupCom Commander) vs. Long-Term Empire Building (Anno/Factorio/Syx):**
   - *Resolution:* The player's personal character has real mortality/injury stakes. In **Survival/Roguelike mode**, losing your commander without a successor/clone facility ends the run (SupCom ACU / Teleglitch tension). In **Empire/Sandbox mode** (or once cloning/succession is unlocked), you can inhabit another unit in your faction and continue while paying a real strategic cost.
-- **Individual Agent Fidelity (Syx/Anno) vs. Millions of Agents + GPU Scale:**
-  - *Resolution:* **3-Tier Simulation LOD**:
-    - *Tier 0 (Active Bubble):* Full 3D voxel physics, line-of-sight, individual limb/status/inventory, ballistic projectiles.
-    - *Tier 1 (Regional / GPU Batched):* GPU compute-updated positions, flow-field movement, simplified combat & transport ticks.
-    - *Tier 2 (Off-Planet / Strategic):* Deterministic rate-based stock/production/population equations reconciled cleanly when the player zooms in or lands.
+- **Individual Agent Fidelity (Syx/Anno) vs. Millions of Agents + Planetary Scale:**
+  - *Resolution:* **Camera-Independent 3-Tier Deterministic Simulation LOD + Visual Rehydration**:
+    - *Tier 0 — Micro (`20 Hz`):* Full individual agent SoA simulation, spatial-hash steering, physical ballistics, individual `ItemStack` hauling, and fine terrain interaction in sectors with active combat, player micro-commands, or active projectiles.
+    - *Tier 1 — Meso (`2–5 Hz`):* Squads/platoons and discrete interceptable logistics convoys moving across the coarse Cube-Sphere sector graph.
+    - *Tier 2 — Macro (`0.2–1 Hz`):* Steady-state planetary sectors running deterministic stock-and-flow equations derived from the exact same `EntityArchetype` recipes and local solar/seasonal curves.
+    - *Read-Only Visual Rehydration:* Zooming into a peaceful Tier 1/2 sector renders full surface detail by deterministically projecting entities from authoritative sector state without mutating `SimWorld` or breaking lockstep determinism.
 - **Manual RPG Micro vs. Macro RTS Management:**
   - *Resolution:* **Seamless Control-Mode Switching** + **Deterministic Delegation AI**. When you zoom into FPS/top-down personal mode, your standing RTS orders, workplace priorities, and automated logistics keep running deterministically. When you zoom out to RTS mode, your personal character becomes a selectable command unit.
 
@@ -44,6 +45,6 @@ Each inspiration contributes specific mechanical pillars while leaving out eleme
 
 ## 3. Refined Game Vision Statement (Economic RTS Pivot)
 
-> **A generic, deterministic, real-time open-world Economic RTS (`apps/econ-rts`) where you start with a single unit and modest starting supplies on a procedurally generated voxel world — gathering finite and replenishable physical resources, placing blueprints raised by autonomous workers, managing local-stock supply chains across day/night and seasonal cycles, and outpacing or conquering rival factions with physically simulated projectiles and area effects. Built on a theme-agnostic data-driven simulation core (`crates/sim-core`) with hybrid CPU/GPU SIMD camera-centric LOD, the same engine supports radically different settings (e.g., medieval human settlements or futuristic robotic empires) while scaling from a single outpost to entire cities and states.**
+> **A generic, deterministic, real-time planetary Economic RTS (`apps/econ-rts`) where you start with a single unit and modest starting supplies on a procedurally generated, fully destructible voxel world (scaling from bounded skirmishes to Earth-sized planets) — gathering finite and replenishable physical resources, placing blueprints raised by autonomous workers, managing local-stock supply chains across planetary day/night and seasonal cycles, and outpacing or conquering rival factions with physically simulated projectiles, orbital-scale terrain destruction, and area effects. Built on a theme-agnostic data-driven simulation core (`crates/sim-core`) with camera-independent 3-tier deterministic LOD and fixed-point/GPU-accelerated spatial fields, the same engine supports radically different settings (e.g., medieval human settlements or futuristic robotic empires) while scaling from a single outpost to millions of autonomous units across an entire planet.**
 
 *(Note: The earlier tile-grid prototype in `apps/strategy-rpg` is rebranded to `apps/turnbased-rpg` and paused as a secondary track. Personal FPS/roguelike mode and multi-planet expansion remain optional future extensions once the core economic RTS loop is proven.)*

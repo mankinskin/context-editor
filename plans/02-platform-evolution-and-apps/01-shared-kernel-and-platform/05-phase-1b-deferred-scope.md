@@ -12,24 +12,23 @@ To avoid over-engineering before each feature is needed, the following Phase 1 c
 
 ---
 
-## Active Priority: Pulled Forward for Phase 4 (`apps/econ-rts` R0–R5 & `apps/level-editor` Phase 2+)
+## Active Priority: Pulled Forward for Phase 4 (`apps/econ-rts` R0–R6 & `apps/level-editor` Phase 2+)
 
-1. **`crates/sim-core` (Headless Deterministic Simulation Kernel — R0+):**
-   - Fixed-tick deterministic lockstep simulation (`SimWorld`, `SimClock` with Day/Night + Year cycle & economic multipliers, seeded RNG, sorted iteration).
-   - Declarative data-driven `ThemeRegistry` (RON/JSON first; optional scripting/Rust hooks later), unified `EntityArchetype` (stationary structures + mobile units), physical `ItemStack` economy, custom lightweight ballistic/impulse physics integrator, and flow-field + area-effect spatial grids.
-2. **Region-Paged Open-World Terrain & Surface Queries (`crates/voxel-svo` — R0):**
-   - Stream a grid of `64³`/`128³` world regions around camera/active zones (plus bounded small-map mode) with configurable per-game voxel scale (`0.25m`–`0.5m` default for `econ-rts`).
-   - Fast walkability, surface height, placement-footprint, and ballistic ray/sphere-sweep occupancy queries.
+1. **`crates/sim-core` (Headless Deterministic Simulation Kernel — R0 / R0.5+):**
+   - Fixed-tick deterministic lockstep simulation (`SimWorld`, `i64` fixed-point `WorldPos`, `SurfaceTopology`/`SurfaceFrame` for `FlatPlane` + `CubeSpherePlanet`, `SectorId` + spatial hash, `TerrainEditOp` log, local planetary `SimClock::multipliers_at(normal)`, seeded RNG, sorted iteration).
+   - Declarative data-driven `ThemeRegistry` (RON/JSON first; optional scripting/Rust hooks later), unified `EntityArchetype` (stationary structures + mobile units), physical `ItemStack` economy, custom lightweight ballistic/impulse physics integrator, and 2-level flow-field + area-effect spatial grids.
+2. **Layered Destructible Open-World & Planetary Terrain (`crates/voxel-svo` — R0 / R0.5 / R5):**
+   - Region-paged procedural terrain (`0.25m–0.5m` configurable voxel scale) + layered `Base + TerrainEditOp + Fine Delta` evaluation supporting both surface craters and orbital-scale asteroid impacts.
+   - Fast walkability, `SurfaceFrame`, placement-footprint, and ballistic ray/sphere-sweep occupancy queries.
 3. **`ui-shell::DataTable`, `ui-shell::SplitPane` & `ui-shell::ProjectedOverlayLayer` (R1–R3):**
    - Tabular economy/stockpile/archetype ledgers (`DataTable`) and batched 3D-to-2D projected overlays for unit health bars, carried-item badges, construction progress, and stockpile labels.
-4. **`CameraRigMode::StrategicZoom` (R0/R3/R5):**
-   - Smooth, continuous zoom transition between close-up detail inspection and high-altitude strategic map/icon viewports, driving camera-centric calculation & rendering LOD.
-5. **Dynamic Day/Night Lighting & Spatial Field Heatmap Compositing (`crates/voxel-render` + `crates/diagram-render` — R0/R3):**
-   - Sun vector, sky/ambient tint, and local light-emitter fields driven by `SimClock`; toggleable heatmap/contour overlays for area-effect fields and flow-field reachability.
-6. **GPU Compute SIMD Simulation, Direct TLAS Buffer Updates, Dense Leaf Bricks (`4³`/`8³`), Fixed-VRAM LRU Streaming `BrickPool` & World HashDAG (R5):**
-   - Hybrid CPU/GPU simulation maximizing GPU SIMD parallelism for multi-mechanic updates (field diffusion, flow-field relaxation, crowd steering, projectile sweeps, direct GPU TLAS transform writes) with camera-centric LOD tiers and smooth transitions.
-   - Pre-allocated GPU `BrickPool` with LRU eviction + capped missing-brick queue (`256–1024/frame`) + delta overlay map + symmetry-aware World HashDAG (SSVDAG).
-   - Adaptive PID projected-size LOD budget dial + wider secondary-ray bias (`3–6 px`).
+4. **`CameraRigMode::PlanetaryZoom` & Camera-Relative Floating Origin (R0.5 / R3 / R5):**
+   - Logarithmic altitude zoom from `1m` surface detail to orbital space with Reverse-Z infinite projection and camera-relative `f32` GPU offsets (zero `f32` precision loss across an Earth-sized planet).
+5. **Dynamic Planetary Day/Night Lighting & Spatial Field Heatmap Compositing (`crates/voxel-render` + `crates/diagram-render` — R0/R3/R5):**
+   - Sun vector, hemisphere daylight/ambient tint, and local light-emitter fields driven by `SimClock`; toggleable heatmap/contour overlays for area-effect fields and flow-field reachability.
+6. **Fixed-VRAM LRU Streaming `BrickPool` (`64–96 MB`), World HashDAG & Fixed-Point GPU Compute SIMD (R5–R6):**
+   - Pre-allocated GPU `BrickPool` strictly under WebGPU's `128 MB` storage-buffer limit with LRU eviction + capped missing-brick queue (`256–1024/frame`) + `TerrainEditOp` BVH + fine delta bricks + World HashDAG (SSVDAG) + adaptive PID pixel-cone LOD.
+   - Fixed-point integer GPU compute SIMD passes (bit-exact across GPU vendors, no blocking `20 Hz` CPU↔GPU readbacks) for flow-field relaxation and spatial diffusion, paired with frustum-culled near-camera TLAS budgets (`16k–65k`) and mid/orbital impostors for 3-tier `100k–1M+` unit scale.
 7. **Headless `wgpu` Compute Readback Tests (R3/R5):**
    - Automated GPU compute & pixel/depth assertions without a browser.
 8. **Optional Later (Post-R5 / Polish):**

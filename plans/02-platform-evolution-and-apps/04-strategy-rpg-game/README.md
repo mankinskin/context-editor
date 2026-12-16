@@ -13,15 +13,15 @@ A generic, deterministic, real-time open-world **Economic RTS** built on a headl
 
 | Document | Focus |
 |---|---|
-| [01-inspirations-and-vision.md](./01-inspirations-and-vision.md) | Classification of the 8 inspiration games, design tensions, and the refined generic Economic RTS vision |
-| [02-gameplay-loops-and-mechanics.md](./02-gameplay-loops-and-mechanics.md) | Locked architectural decisions (1–7), unified entity lifecycle, physical economy, ballistics, spatial fields & flow-field reachability, theme packs, and the 8 canonical test scenarios |
-| [03-incremental-milestones.md](./03-incremental-milestones.md) | Phased incremental roadmap (**R0–R5**) co-evolving `crates/sim-core`, `apps/econ-rts`, and `apps/level-editor` |
-| [04-r0-task-breakdown.md](./04-r0-task-breakdown.md) | **Deepened R0 Execution Plan (`R0.1`–`R0.6`):** `turnbased-rpg` rebrand, headless deterministic `crates/sim-core`, region-paged open world, day/night lighting bridge, `level-editor` sim controls, and `apps/econ-rts` scaffold |
+| [01-inspirations-and-vision.md](./01-inspirations-and-vision.md) | Classification of the 8 inspiration games, design tensions, and the refined planetary Economic RTS vision |
+| [02-gameplay-loops-and-mechanics.md](./02-gameplay-loops-and-mechanics.md) | Locked architectural decisions (1–7: Earth-scale Cube-Sphere + `i64` fixed-point, layered `TerrainEditOp` destruction, camera-independent 3-tier LOD + visual rehydration), unified entity lifecycle, physical economy, ballistics, spatial fields & 2-level flow-field reachability, theme packs, and the 9 canonical test scenarios |
+| [03-incremental-milestones.md](./03-incremental-milestones.md) | Phased incremental roadmap (**R0, R0.5, R1–R6**) co-evolving `crates/sim-core`, `apps/econ-rts`, and `apps/level-editor` |
+| [04-r0-task-breakdown.md](./04-r0-task-breakdown.md) | **Completed R0 Execution Plan (`R0.1`–`R0.6`):** `turnbased-rpg` rebrand, headless deterministic `crates/sim-core`, region-paged open world, day/night lighting bridge, `level-editor` sim controls, and `apps/econ-rts` scaffold |
 
 ---
 
 ## Just-in-Time Deepening Note
 
-**R0** is deepened and ready for execution in [04-r0-task-breakdown.md](./04-r0-task-breakdown.md). Keep **R2–R5** at roadmap altitude until **R0** is verified; deepen **R1** (unified `EntityArchetype`, physical `ItemStack` economy, and blueprint construction) right after R0 L4 sign-off.
+**R0** (`R0.1`–`R0.6`) is implemented and L1-verified. Next up is deepening & executing **R0.5** (planetary & multi-scale structural foundations: `WorldPos` `i64` fixed-point, `SurfaceTopology`/`SurfaceFrame`, `SectorId` + spatial hash, `TerrainEditOp` log, local solar `SimClock`) before deepening **R1** (unified `EntityArchetype`, physical `ItemStack` economy, and blueprint construction). Keep **R2–R6** at roadmap altitude until **R1** is verified.
 
 See also: [Phase 2+ Level Editor Live Sim Debugger](../02-level-asset-editor-debugger/README.md) · [Phase 1B Deferred Scope](../01-shared-kernel-and-platform/05-phase-1b-deferred-scope.md) · [Verification Strategy](../VERIFICATION-STRATEGY.md).

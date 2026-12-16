@@ -8,25 +8,35 @@
 
 These 7 decisions are locked for `crates/sim-core`, `apps/econ-rts`, and `apps/level-editor` (Phase 2+):
 
-1. **Hybrid CPU/GPU Architecture with Camera-Centric LOD:**
-   - Deterministic CPU SoA / spatial-grid simulation owns authoritative economy, job allocation, recipes, and rule transitions.
-   - Maximize **GPU compute SIMD parallelism** across multiple mechanics (spatial field diffusion, flow-field relaxation, crowd steering, projectile sweeps, and direct GPU TLAS instance-buffer updates).
-   - Exploit camera-centric LOD: compute full micro-detail near the active camera viewport and smoothly reduce calculation LOD at greater distances, supporting seamless zoom transitions between small-scale and large-scale viewports.
+1. **Hybrid CPU/GPU Architecture with Strict Separation of Rendering LOD vs. Deterministic Simulation LOD:**
+   - **Camera-Independent Deterministic Simulation LOD (3-Tier Conservation Model):** Simulation accuracy and state transitions are **100% world-state-driven**, never camera-driven, so zooming in or out never alters simulation outcomes or lockstep hashes:
+     - **Tier 0 — Micro (`20 Hz`, `~1k–50k` active agents):** Full individual agent SoA simulation, spatial-hash steering, physical ballistics, individual `ItemStack` hauling, and fine terrain interaction in sectors with active combat, player micro-commands, or active projectiles.
+     - **Tier 1 — Meso (`2–5 Hz`, `~50k–500k` equivalent units):** Squads, platoons, and discrete interceptable logistics convoys routing across the coarse planetary sector graph.
+     - **Tier 2 — Macro (`0.2–1 Hz`, `1M–100M+` equivalent units):** Steady-state planetary sectors running deterministic stock-and-flow rate equations derived from the exact same `EntityArchetype` recipes, inventories, and local cycle multipliers—keeping WASM32 memory bounded (`< 15 MB` for global macro state).
+     - **Read-Only Deterministic Visual Rehydration:** When the camera zooms into a peaceful Tier 1/2 sector, the presentation layer deterministically synthesizes full-detail surface visuals (workers walking between actual building footprints and stockpiles matching live flow rates) as a *read-only projection* without mutating `SimWorld`. If a world-state event occurs there, Tier 0 promotion uses the same deterministic seed & layout for zero pop-in.
+   - **GPU Compute SIMD & WebGPU Safety Split:**
+     - Authoritative deterministic GPU compute passes (R6) are restricted to **integer / fixed-point (`i32`/`u32`) double-buffered gather passes** (bit-exact across GPU vendors; no blocking `20 Hz` CPU↔GPU readbacks).
+     - Camera-centric visual passes (`f32` ray-marching, frustum-culled TLAS instance budgets capped at `16k–65k` near-camera entities, impostors/icons at orbital zoom, particles/VFX) run freely on GPU within WebGPU's guaranteed `128 MB` storage-buffer limit.
 2. **Physics Split (Custom Fast Integrator vs. Rapier):**
-   - Mobile units and projectiles use a **custom lightweight deterministic physics integrator** (continuous ray/sphere-sweep against SVO occupancy, spatial-hash entity/projectile interception, and radial explosion knockback impulses).
+   - Mobile units and projectiles use a **custom lightweight deterministic physics integrator** (continuous ray/sphere-sweep against layered terrain occupancy, spatial-hash entity/projectile interception, and radial explosion knockback impulses).
    - `bevy_rapier3d` (`crates/voxel-svo/src/physics.rs`) is reserved for optional hero rigid bodies and fractured macro-debris.
-3. **Open-World Terrain Streaming & Configurable Voxel Scale:**
-   - For **R0–R2**, stream a grid of `64³`/`128³` world regions around camera/active zones (plus a bounded small-map mode for skirmishes and focused tests). Upgrade to World HashDAG + fixed-VRAM LRU `BrickPool` in **R5**.
-   - Voxel scale is configurable per game; for `apps/econ-rts` the target scale is **`0.25m–0.5m` per voxel**, with coarser LODs actively used at strategic zoom levels.
-4. **Unified Flow-Field Navigation & Reachability:**
-   - **Flow fields** (Dijkstra/Eikonal integration grids per resource category or destination) + local separation steering + hierarchical coarse sectors for open-world distances unify massive-scale RTS pathfinding and spatial reachability metrics (e.g., travel cost from any cell to the nearest food source or stockpile), and map cleanly to GPU SIMD.
+3. **Earth-Scale Planetary Topology, Fixed-Point Precision & Multi-Scale Destructible Terrain:**
+   - **Target Scale:** Design for **Earth-sized planets** (`R ≈ 6,371 km`, diameter `~12,742 km`, configurable down to small bounded skirmish maps) with configurable surface voxel scale (`0.25m–0.5m` default for `apps/econ-rts`).
+   - **Topology & Coordinates:** `SurfaceTopology` supports both **`FlatPlane`** (bounded/open-world skirmish & editor presets) and **`CubeSpherePlanet`** (6 pole-free quadtree faces). Authoritative positions use **`i64` fixed-point world coordinates** (`1 unit = 1/1024 m ≈ 1 mm`, range `±9×10¹² km`, bit-exact across CPUs) paired with **camera-relative floating-origin `f32` transforms** on the GPU so shaders always operate near `(0, 0, 0)` from `1m` surface detail to orbital altitude.
+   - **Multi-Scale Destructible Terrain (`Base + EditStack + Fine Deltas`):** Never materialize the whole planet at leaf voxel resolution. Terrain is evaluated lazily at any streaming LOD as:
+     1. **Base Procedural Planet** (deterministic seed: continents, elevation, crust layers, biomes), plus
+     2. **Compact Spatial `TerrainEditOp` Log** (parametric SDF/CSG primitives such as `CraterImpact`, `SphereCarve`, `TunnelSegment`, `FlattenPad` indexed in a spatial BVH—so an orbital asteroid appends one ~64-byte op and immediately carves both orbital coarse bricks and zoomed-in `0.25m` surface bricks without touching `10¹²` leaf voxels), plus
+     3. **Fine Sparse Delta Bricks** (`8³` bricks for fine voxel edits, deduplicated via HashDAG inside a fixed-VRAM `64–96 MB` LRU `BrickPool` in R5).
+4. **2-Level Hierarchical Flow-Field Navigation & Reachability:**
+   - **Global Coarse Sector Graph:** Cube-Sphere hierarchical sectors (`6 × 64×64 = 24,576` base sectors or quadtree subdivisions) store traversability edges dirtied only when craters/obstacles overlap them, serving Tier 1/2 planetary routing and macro reachability.
+   - **Local Pooled Fine Flow Fields:** Active Tier 0 Micro sectors lease `64×64` fine flow-field & area-effect tiles from a fixed-size **Tile Pool**, unifying massive-scale local steering, reachability overlays, and fixed-point GPU SIMD relaxation.
 5. **Theme-Agnostic Rules (Data-First, Scripting Later):**
    - **Phase 1 (R0–R4):** Pure declarative data (**RON/JSON**) defining resources, unified entity archetypes, recipes, utility-AI weights, state transitions, stat formulas, and win conditions—serializable, WASM-native, and live-inspectable in `apps/level-editor`.
    - **Phase 2 (Post-R4):** Optional embedded scripting (e.g., Rhai) or Rust trait hooks for exotic mechanics.
-6. **Day/Night & Year Cycle with Immediate Economic Multipliers:**
-   - `SimClock` drives both lighting/sky visuals **and** economic multipliers from R0/R1 onward (e.g., diurnal solar output / worker rest penalties mitigated by light emitters, and seasonal crop/forest regrowth multipliers).
+6. **Planetary Local Day/Night & Year Cycle with Immediate Economic Multipliers:**
+   - `SimClock` evaluates `multipliers_at(surface_normal)` so diurnal sunlight varies by longitude (noon on one hemisphere = midnight on the opposite side) and seasonal curves vary by latitude + axial tilt on `CubeSpherePlanet`, while degenerating cleanly to a uniform normal `(0, 1, 0)` on `FlatPlane`.
 7. **Deterministic Lockstep Simulation:**
-   - Strict deterministic fixed-tick simulation from R0: seeded RNG, deterministic sorted iteration order, fixed `dt`, and command-log replayability so identical seeds + inputs produce bit-identical world state hashes (unlocking reliable L1 tests, replays, and future multiplayer).
+   - Strict deterministic fixed-tick simulation from R0: `i64` fixed-point coordinates, seeded RNG (with deterministic per-sector sub-RNGs), deterministic sorted iteration order, fixed `dt`, deterministic `TerrainEditOp` log, and command-log replayability so identical seeds + inputs produce bit-identical world state hashes regardless of camera movement.
 
 ---
 
@@ -105,4 +115,5 @@ Each scenario serves both as an automated deterministic L1 test in `crates/sim-c
 5. **`05_raid_and_loot`:** Opposing factions; attackers destroy defender storage and carriers → physical items spill/expose → attacker workers haul loot back to their own stockpile.
 6. **`06_win_conditions`:** Deterministic sub-scenarios for unit-goal victory, enemy King elimination, and full faction annihilation.
 7. **`07_day_night_fields`:** Light & sound emitters across a 24h cycle → verify monotonic distance decay, night penalty mitigation inside light radius, and editor heatmap visualization.
-8. **`08_scale_open_world`:** Procedurally generated open-world map with multiple growing settlements (`1k → 10k → 100k+` entities) profiling tick time, flow-field updates, GPU TLAS uploads, and smooth camera-centric LOD transitions.
+8. **`08_scale_open_world`:** Procedurally generated open-world / planetary scenario with multiple growing settlements (`1k → 100k → 1M+` equivalent entities across Tier 0/1/2) verifying camera-independent deterministic state hashes, lossless promotion/demotion, visual rehydration, and GPU TLAS/BrickPool budgets.
+9. **`09_planetary_orbital_impact`:** Earth-scale `CubeSpherePlanet` with active settlements on opposite hemispheres (different local day/night phases) → battle with local surface explosions carving terrain → zoom out to orbit and drop an asteroid (`CraterImpact`) creating a giant planetary crater → zoom in to the opposite hemisphere and verify remaining units, unaffected local economy, and bit-identical replay hash.
