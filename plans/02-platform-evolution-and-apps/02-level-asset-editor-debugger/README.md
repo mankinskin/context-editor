@@ -27,3 +27,16 @@ See also: [Phase 1A Task Breakdown](../01-shared-kernel-and-platform/04-phase-1a
 - `c826b457` — Transform gizmo for selected entities
 - `95416cf9` — Generic voxel/entity selection and group-editing tooling
 - `76f0bfec` — Movable-entity physics and world-entity/camera collision
+
+---
+
+## Phase 2+ — Live Simulation Debugger & Scenario Workbench (Coupled with R0–R5)
+
+With the plan reprioritized to focus on the Open-World Economic RTS (`apps/econ-rts`) first, `apps/level-editor` serves as the **primary inspection, authoring, and debugging workbench** for `crates/sim-core`. Every RTS milestone (`R0`–`R5` in [03-incremental-milestones.md](../04-strategy-rpg-game/03-incremental-milestones.md)) must ship its coupled `level-editor` controls in the same milestone:
+
+- **R0 (Sim Clock & Procedural World):** Play / Pause / Single-Tick / Speed (`0.25x`–`10x`) toolbar, procedural seed & map-mode (`OpenWorld` vs. `BoundedMap`) generator, voxel-scale selector (`0.25m`–`0.5m`), and live Day/Night + Year-Cycle scrubber.
+- **R1 (Unified Entity & Economy Inspector):** Archetype & blueprint placement palette (free or grid-snapped), per-instance `PropertyGrid` inspection/editing (health/integrity, speed, productivity, faction, carried `ItemStack`s, storage buffers, active job), and resource-flow / haul-route `diagram-render` lines.
+- **R2 (Ballistics, Combat & Victory Debugger):** Ballistic trajectory preview & intercept arcs, explosion radial impulse vectors, faction/ownership switcher, and win-condition tracker/trigger controls.
+- **R3 (Spatial Fields & Flow-Field Reachability Overlays):** Toggleable 2D/3D heatmaps and contours for dissipating area effects (light, sound, auras) and flow-field reachability cost (e.g., distance/cost to nearest food source or stockpile), plus live emitter falloff editing.
+- **R4 (Data-Driven Theme Pack Workbench):** Declarative RON/JSON theme-pack switcher & hot-reload (`Medieval` ↔ `Futuristic`), live archetype/recipe table inspection.
+- **R5 (Camera-Centric LOD & GPU SIMD Profiler):** Simulation LOD tier heatmap, GPU compute pass & tick-budget counters in the Graphics Debugger HUD, and 10k–100k+ entity stress-test scenario presets.

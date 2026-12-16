@@ -42,6 +42,8 @@ Each inspiration contributes specific mechanical pillars while leaving out eleme
 
 ---
 
-## 3. Refined Game Vision Statement
+## 3. Refined Game Vision Statement (Economic RTS Pivot)
 
-> **A seamless, real-time voxel Strategy RPG where you begin as a single customizable character on a procedurally generated, destructible planet — fighting with physical ballistics and line-of-sight tension, gathering and crafting to survive, and scaling organically through local-stock colony building, automated supply chains, and multi-species faction leadership into a multi-planet empire where every citizen, creature, and projectile obeys real physical and economic rules.**
+> **A generic, deterministic, real-time open-world Economic RTS (`apps/econ-rts`) where you start with a single unit and modest starting supplies on a procedurally generated voxel world — gathering finite and replenishable physical resources, placing blueprints raised by autonomous workers, managing local-stock supply chains across day/night and seasonal cycles, and outpacing or conquering rival factions with physically simulated projectiles and area effects. Built on a theme-agnostic data-driven simulation core (`crates/sim-core`) with hybrid CPU/GPU SIMD camera-centric LOD, the same engine supports radically different settings (e.g., medieval human settlements or futuristic robotic empires) while scaling from a single outpost to entire cities and states.**
+
+*(Note: The earlier tile-grid prototype in `apps/strategy-rpg` is rebranded to `apps/turnbased-rpg` and paused as a secondary track. Personal FPS/roguelike mode and multi-planet expansion remain optional future extensions once the core economic RTS loop is proven.)*
