@@ -10,7 +10,14 @@ tools:
   - agent
   - 'peek-mcp/*'
   - 'ticket-mcp/*'
-  - 'spec-mcp/*'
+  - 'spec-mcp/spec_get'
+  - 'spec-mcp/spec_list'
+  - 'spec-mcp/spec_search'
+  - 'spec-mcp/spec_tree'
+  - 'spec-mcp/spec_health'
+  - 'spec-mcp/spec_refs_validate'
+  - 'spec-mcp/spec_section_get'
+  - 'spec-mcp/spec_section_list'
   - 'session-mcp/*'
 argument-hint: "Phase or milestone goal, ticket/spec anchor, and current status."
 user-invocable: true
@@ -36,17 +43,17 @@ Require a goal plus at least one durable anchor: phase document path (`plans/03-
 ## 5. Required Workflow (SOP)
 Follow [studio-workflow.instructions.md](../instructions/studio-workflow.instructions.md), [model-routing.instructions.md](../../../../workflow-tools/.agents/instructions/workflow/model-routing.instructions.md), and [orchestrator-delegation.instructions.md](../../../../workflow-tools/.agents/instructions/workflow/orchestrator-delegation.instructions.md):
 1. Resolve the active phase, ticket readiness, and spec state (fan out read-only probes to `explore.agent.md` at T3 if multiple subsystems need inspection).
-2. Decompose the next vertical slice into disjoint, non-overlapping specialist units with explicit done-criteria.
-3. Dispatch **self-contained** prompts (full repo-relative paths, inline contract excerpts, validation commands, expected output format) to the single owning specialist:
-   - Architecture/specs → `Engine & Systems Architect`
-   - Gameplay feel, controls & HUD/editor UX specs → `Gameplay & UX Designer`
-   - `sim-core` / `econ-rts` sim bridge → `Simulation & Gameplay Engineer`
-   - `voxel-svo` / `voxel-render` / `camera-rig` / `diagram-render` → `Voxel & Graphics Engineer`
-   - `ui-shell` / `editor-tools` / `kernel-input` / `kernel-introspect` / `level-editor` / `econ-rts` HUD → `Editor & UI Engineer`
-   - Theme packs / biome & economy balance / visual identity → `Creative & World Systems Designer`
-   - L1–L3 verification & benchmarks → `QA, Determinism & Perf Director`
-4. Reconcile returned handoffs, verify critical claims against ground truth, and route QA failures back to the owning engineer (max 1 same-tier self-fix retry before escalating).
-5. At phase boundaries, compile the L4 Human Checkpoint brief (metrics, screenshots, spec health, Native+Web test checklist) and pause for human sign-off.
+2. Decompose the next vertical slice into disjoint, non-overlapping specialist units with explicit `WRITE_SCOPE`, `ACCEPTANCE_IDS`, and dependency order. Never run concurrent `cargo` builds/tests in the same checkout; serialize shared integration files (`apps/econ-rts/src/{main.rs,interaction.rs}`, `Cargo.toml`) and delegate bulk `plans/` drafting to a T2/T3 worker when running above `X = 15`.
+3. Dispatch **self-contained** prompts (full repo-relative paths, inline contract excerpts, validation commands, `RETRY_COUNT`, expected output format) to the single owning specialist:
+   - Architecture, Cargo manifests & `.workflow-tools/spec/` mutations → `Engine & Systems Architect`
+   - Gameplay feel, controls & HUD/editor UX proposals → `Gameplay & UX Designer`
+   - `sim-core` / `econ-rts` integration & sim bridge → `Simulation & Gameplay Engineer`
+   - `voxel-svo` / `voxel-render` / `camera-rig` / `diagram-render` / `assets/blueprints/` → `Voxel & Graphics Engineer`
+   - `ui-shell` / `editor-tools` / `kernel-input` / `kernel-introspect*` / `level-editor` / `econ-rts` UI & `assets/scenes/` → `Editor & UI Engineer`
+   - `assets/themes/` RON/JSON packs, biome & economy balance, visual identity → `Creative & World Systems Designer`
+   - L1–L3 verification, runtime Native/WASM hash parity, benchmarks & `spec_health` → `QA, Determinism & Perf Director`
+4. Route any `SPEC_DELTA` proposals to `Engine & Systems Architect` for reconciliation before Stage 4 QA. Mediate all QA `REJECT`/`BLOCKED` bounces yourself (specialists never dispatch each other), persisting `RETRY_COUNT` on the ticket (max 1 post-QA repair dispatch before escalating to Architect or Human; never escalate T1 to T0). Verify critical claims via durable evidence pointers or a T3 read-only probe.
+5. After QA returns `PASS`, trigger a scoped commit (`commit.agent.md`), then compile the Stage 5 L4 Human Checkpoint brief (metrics, screenshots, `spec_health`, Native+Web playtest checklist) and pause for human sign-off.
 
 ## 6. Handoff Protocol & Output Format
 Return:

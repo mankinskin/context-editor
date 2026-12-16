@@ -10,7 +10,7 @@ description: "Use when coordinating multi-agent engineering studio sessions in c
 
 ## 1. Two Operating Modes
 
-1. **Focused Single-Role Session (Human ↔ 1 Specialist):** Invoke a single specialist directly when you want deep interactive design or problem-solving (e.g., reviewing `CubeSpherePlanet` layouts with `Engine & Systems Architect`, or tuning dual-theme packs with `Creative & World Systems Designer`).
+1. **Focused Single-Role Session (Human ↔ 1 Specialist):** Invoke a single specialist directly when you want deep interactive design or problem-solving (e.g., reviewing `CubeSpherePlanet` layouts with `Engine & Systems Architect`, or tuning dual-theme packs with `Creative & World Systems Designer`). In Mode 1, formal Producer handoff packets are relaxed; the specialist collaborates directly with the Human Project Owner, but any code change still reaches `QA_VERIFIED` before phase sign-off.
 2. **Orchestrated Phase Session (Human ↔ `Studio Producer` → Spokes):** Invoke `Studio Producer` to drive a phase (`P0`–`P6`) or multi-crate milestone end-to-end through bounded, self-contained subagent dispatches.
 
 ---
@@ -21,31 +21,37 @@ Every Plan 03 phase (`P0`–`P6`) progresses through five explicit stages:
 
 ### Stage 1 — Phase Kickoff & Just-in-Time Deepening
 - **Owners:** Human Project Owner ↔ `Studio Producer` (with `Engine & Systems Architect`, `Gameplay & UX Designer`, and `Creative & World Systems Designer` as needed).
-- **Action:** Deepen the upcoming phase document from milestone altitude into concrete tasks, acceptance criteria, and tickets (obeying the Just-in-Time Deepening Rule in [Plan 03](../../plans/03-planetary-economic-rts/README.md)).
-- **Human Gate A (Scope & Vision):** Human approves the deepened phase scope before implementation begins.
+- **Action:** Deepen the upcoming phase document from milestone altitude into concrete tasks, acceptance criteria, and tickets (obeying the Just-in-Time Deepening Rule in [Plan 03](../../plans/03-planetary-economic-rts/README.md)). When `Studio Producer` runs at T0 (`output_mtok > 15`), delegate bulk markdown drafting of deepened plan files to a T2/T3 worker rather than performing large file edits at T0.
+- **Human Gate A (Scope, Defaults & Vision):** Human approves the deepened phase scope, phase-specific acceptance matrix, and UX/creative defaults before implementation begins.
 
 ### Stage 2 — Architecture & Contract Gate
-- **Owners:** `Engine & Systems Architect` (+ `Gameplay & UX Designer` for HUD/interaction specs and `Creative & World Systems Designer` for schema/theme contracts).
-- **Action:** Lock exact Rust traits, ECS component/system-set layouts, `TerrainEditOp` / RON schemas, Native/WASM boundaries, and `.workflow-tools/spec/` contracts.
-- **Human Gate B (Contract Sign-off):** Required whenever a change crosses crate boundaries, alters a locked invariant, or trades off simulation accuracy vs. memory/frame budget.
+- **Owners:** `Engine & Systems Architect` (+ `Gameplay & UX Designer` for HUD/interaction proposals and `Creative & World Systems Designer` for schema/theme contracts).
+- **Action:** Lock exact Rust traits, ECS component/system-set layouts, crate dependency direction (preserving Cargo DAG acyclicity), `TerrainEditOp` / RON schemas, Native/WASM boundaries, explicit cross-owner integration order, and `.workflow-tools/spec/` contracts via `spec-mcp/*`.
+- **Human Gate B (Breaking Contract Sign-off):** Required **only** for *breaking* public cross-crate API changes, changes to a locked invariant, or fundamental memory/tick-budget tradeoffs. Additive cross-crate types approved by the Architect do not stall on Gate B.
 
-### Stage 3 — Parallel Slice Implementation
-- **Owners:** `Studio Producer` dispatches non-overlapping crate/app slices to `Simulation & Gameplay Engineer`, `Voxel & Graphics Engineer`, and `Editor & UI Engineer`.
-- **Action:** Each engineer implements strictly within its declared write scope, runs targeted **L1** unit tests + `wasm32` check, updates directly affected `.workflow-tools/spec/` entries, and returns a compact handoff.
-- **Parallelism Rule:** Only parallelize writes across **disjoint crate/app ownership**. Never assign overlapping files to concurrent subagents.
+### Stage 3 — Implementation, Serialized Integration & Spec Reconciliation
+- **Owners:** `Studio Producer` dispatches slices to `Simulation & Gameplay Engineer`, `Voxel & Graphics Engineer`, `Editor & UI Engineer`, and (for `assets/themes/` declarative content) `Creative & World Systems Designer`.
+- **Action:**
+  1. Each specialist implements strictly within its declared `WRITE_SCOPE`, runs targeted **L1** unit tests (including `--features bevy` for `sim-core`), and returns a `SPEC_DELTA` proposal (never mutating `.workflow-tools/spec/` directly).
+  2. **Concurrency & Cargo Lock Rule:** In the default main checkout, **never run concurrent `cargo` builds/tests** across parallel subagents (to avoid `./target/.cargo-lock` contention and sibling `--workspace` breakage). Sequence dependent cross-crate slices (e.g., `sim-core` API → `level-editor`/`econ-rts` consumer) and serialize edits to shared integration files (`apps/econ-rts/src/{main.rs,interaction.rs}`, `Cargo.toml`). Parallel Rust builds are allowed only in explicit human-approved git worktrees with distinct `CARGO_TARGET_DIR`s.
+  3. **Architect Spec Reconciliation:** Before Stage 4, `Engine & Systems Architect` applies any `SPEC_DELTA` proposals via `spec-mcp/*` and confirms `spec_health`.
 
 ### Stage 4 — Verification & Perf Gate
-- **Owner:** `QA, Determinism & Perf Director`.
-- **Action:** Executes the applicable layers from [VERIFICATION-STRATEGY.md](../../plans/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md):
-  - **L1:** `cargo test`, `sim-core` deterministic lockstep `state_hash()` parity, `cargo check --workspace --target wasm32-unknown-unknown`.
-  - **L2:** Targeted Playwright behavioral E2E (`verify-behavioral.mjs`), visual baselines (when rendering changes), and Criterion/tick-budget benchmarks.
-  - **L3:** Live browser sanity check (`trunk serve` → Playwright interaction, zero console/WASM/WebGPU errors, visual confirmation, clean server shutdown).
-- **Failure & Retry Rule:** On failure, QA returns exact command, exit code, and bounded logs to the owning engineer. Allow **at most 1 self-fix retry** at the same tier (per [retry-limit.instructions.md](../../../../workflow-tools/.agents/instructions/workflow/retry-limit.instructions.md)); a second failure escalates to `Engine & Systems Architect` or `Studio Producer` (and may step up one model tier with a recorded rationale).
+- **Owner:** `QA, Determinism & Perf Director` (dispatched and mediated by `Studio Producer`).
+- **Action:** Executes the active phase's mandatory exit criteria plus the applicable layers from [VERIFICATION-STRATEGY.md](../../plans/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md):
+  - **L1:** `cargo test -p sim-core --features bevy`, targeted crate tests, **runtime Native-vs-WASM `state_hash()` parity** (plus camera-perturbation check), `cargo check --workspace --target wasm32-unknown-unknown`, Native link check (`cargo test --workspace --no-run`), and `spec-mcp/spec_health`.
+  - **L2:** Targeted Playwright behavioral E2E (`verify-behavioral.mjs`), visual baselines (when rendering changes), and subsystem-specific benchmarks (frame time, `20 Hz` Micro tick time, WASM macro memory `< 15 MB`, `BrickPool` VRAM).
+  - **L3:** Live browser sanity check (`trunk serve` → Playwright/browser interaction on both affected apps, zero console/WASM/WebGPU errors, visual screenshot confirmation, clean server PID shutdown).
+- **Verdict & Failure Rule:** QA returns `PASS`, `REJECT`, or `BLOCKED` (used when a mandatory check cannot run due to missing harness/tooling—never silently skipped).
+  - `NEXT_OWNER` is advisory; **`Studio Producer` mediates all re-dispatches**.
+  - On `REJECT`, `Studio Producer` records `RETRY_COUNT` on the ticket/handoff and routes exact failure logs to the owning engineer for **at most 1 post-QA repair dispatch** (in addition to the engineer's 1 in-session self-fix under [retry-limit.instructions.md](../../../../workflow-tools/.agents/instructions/workflow/retry-limit.instructions.md)).
+  - A second QA `REJECT` on the same failure escalates to `Engine & Systems Architect` or Human Project Owner. Stepping up a model tier stops at **T1** (never escalate a T1 specialist to T0).
+- **Commit Checkpoint:** After QA returns `PASS` (`QA_VERIFIED`), commit the verified slice (via `commit.agent.md` or scoped git commit) before advancing.
 
 ### Stage 5 — Phase Sign-off & L4 Human Checkpoint
 - **Owners:** `Studio Producer` → Human Project Owner.
-- **Action:** Producer summarizes completed scenarios, benchmark metrics, L3 visual evidence, spec health, and a concise **L4 hands-on Native + Web test checklist**.
-- **Human Gate C (L4 Sign-off):** Human tests feel, ergonomics, visuals, and Native vs. Web parity, then approves advancing to `P(N+1)`.
+- **Action:** Producer summarizes completed scenarios, benchmark metrics, L3 visual evidence, `spec_health`, and a concise **L4 hands-on Native + Web test checklist** (incorporating `Gameplay & UX Designer`'s `L4_FEEL_CHECKS`).
+- **Human Gate C (L4 Sign-off):** Human tests feel, ergonomics, visuals, and Native vs. Web parity, transitioning the phase to `PHASE_APPROVED` and authorizing Stage 1 for `P(N+1)`.
 
 ---
 
@@ -53,20 +59,22 @@ Every Plan 03 phase (`P0`–`P6`) progresses through five explicit stages:
 
 Subagents inherit **zero** conversation history from the calling session. Every dispatch from `Studio Producer` MUST be self-contained:
 
-- **Anchors:** Phase doc path, ticket ID, relevant `.workflow-tools/spec/` IDs.
-- **Exact Scope:** Explicit write paths (workspace-relative), read-only references, and non-goals.
+- **Anchors:** Phase doc path, ticket ID, relevant `.workflow-tools/spec/` IDs, `CONTRACT_REVISION`.
+- **Exact Scope:** Explicit `WRITE_SCOPE` (workspace-relative paths), read-only references, dependencies, and non-goals.
 - **Contract Excerpt:** Inline architectural decisions, Rust trait/schema signatures, or prior specialist findings needed for the slice.
-- **Validation Command:** Exact L1/L2/L3 command(s) expected before return.
+- **Validation & Retry State:** Exact mandatory L1/L2/L3 commands, `ACCEPTANCE_IDS`, and current `RETRY_COUNT`.
 
-Every specialist returns a compact structured report:
+Every specialist returns a compact structured envelope (with optional role-specific fields):
 
 ```text
-ANCHORS:      <phase / ticket / spec IDs>
-CHANGES:      <repo-relative paths modified or created>
-VALIDATION:   <exact command(s), exit code, key metrics/hashes>
-SPEC_UPDATES: <updated spec IDs or "none">
+ANCHORS:      <phase / ticket / spec IDs / contract revision>
+WRITE_SCOPE:  <repo-relative paths modified or created>
+VALIDATION:   <exact command(s), exit codes, key metrics/hashes>
+SPEC_DELTA:   <proposed spec changes for Architect reconciliation, or "none">
+VERDICT:      SLICE_COMPLETE | PASS | REJECT | BLOCKED
+RETRY_COUNT:  <0 | 1 | escalated>
 BLOCKERS:     <concrete blocker or "none">
-NEXT_OWNER:   <recommended next studio role or "Human Checkpoint">
+NEXT_OWNER:   <advisory next studio role or "Human Checkpoint">
 ```
 
 ---
@@ -78,8 +86,9 @@ Follow [model-routing.instructions.md](../../../../workflow-tools/.agents/instru
 1. **Never hardcode prices.** Check table freshness periodically via `python sync_model_prices.py --check` in `workflow-tools/session/crates/model-prices/`.
 2. **Use declared template defaults:**
    - **T0 (`Gemini 4 Carbon` / `Claude Opus 5.5`):** `Studio Producer` only (exact pricing peers; choose either manually for interactive Producer sessions, and never delegate from T0 to another T0).
-   - **T1 (`Gemini 4 Neon`):** `Engine & Systems Architect`, `Gameplay & UX Designer`, `Voxel & Graphics Engineer` (default for WGSL/`BrickPool`/HashDAG), `Creative & World Systems Designer`, and escalation target for high-risk `P5`/`P6` simulation slices.
-   - **T2 (`Gemini 4 Hydrogen`, peers `Claude Sonnet 5.5` / `GPT-6.1 Sol`):** Default implementation workhorse for `Simulation & Gameplay Engineer`, `Editor & UI Engineer`, routine graphics slices, and complex QA test authoring.
+   - **T1 (`Gemini 4 Neon`):** `Engine & Systems Architect`, `Gameplay & UX Designer`, `Creative & World Systems Designer`, and escalation target for high-risk `P5`/`P6` simulation or WGSL/`BrickPool`/HashDAG slices.
+   - **T2 (`Gemini 4 Hydrogen`, long-context peers `Claude Sonnet 5.5` / `GPT-6.1 Terra` / `GPT-6.2 Sol`):** Default implementation workhorse for `Simulation & Gameplay Engineer`, `Voxel & Graphics Engineer`, and `Editor & UI Engineer`, plus complex QA E2E/visual-diff judgement. *(Use a long-context T2 peer like `Claude Sonnet 5.5` or `GPT-6.1 Terra` when a slice spans many large files exceeding `Gemini 4 Hydrogen`'s standard window.)*
    - **T3 (`GPT-6 Luna` / `Claude Haiku 5.5` / `MAI Code 2 Flash`):** `QA, Determinism & Perf Director` bulk test/log/browser runs and `meta-workspace` `explore.agent.md` read-only fan-out.
-3. **Override Audit:** Stepping **down** a tier (e.g. T2 → T3 for mechanical work) needs no note. Stepping **up** a tier (e.g. T2 → T1 for `P5`/`P6` HashDAG or after a T2 failure) requires a one-line rationale in the handoff record.
-4. **Verify Before Acting:** Treat every subagent summary as an unverified claim; confirm critical file states, hashes, or test results against ground truth before advancing a phase gate.
+3. **MCP `caller_model` Slugs:** When calling `mcp-toolmon`-fronted MCP tools, pass the lowercase price-table slug of the running model (e.g. `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `claude-sonnet-5.5`, `gpt-6-luna`), never a generic vendor label.
+4. **Override Audit:** Stepping **down** a tier (e.g. T2 → T3 for mechanical work) needs no note. Stepping **up** a tier (e.g. T2 → T1 for `P5`/`P6` HashDAG or after a T2 failure) requires a one-line rationale in the handoff record. Never step up from T1 to T0.
+5. **Verify Before Acting:** Treat every subagent summary as an unverified claim; confirm critical file states, hashes, or `spec_health` via durable evidence pointers or a T3 read-only check before advancing a phase gate.

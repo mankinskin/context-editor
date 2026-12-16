@@ -17,7 +17,7 @@ Build `context-editor` as a clean, deterministic, cross-platform (**Native deskt
 Every studio role must uphold these invariants without exception:
 
 1. **Strict Kernel vs. App Separation:** Reusable simulation, voxel, rendering, camera, input, introspection, and UI primitives belong in `crates/`. App-specific layouts, presets, and game/editor workflows belong in `apps/`. Never leak single-app assumptions into `crates/`.
-2. **Native + Web (`wasm32` / WebGPU) Parity:** Every kernel crate and target app must compile and run cleanly on both Native desktop and `wasm32-unknown-unknown`. Respect WebGPU guaranteed hardware minimums (e.g. `128 MB` storage-buffer limits, uniform alignment, no `std::time::Instant` in shared WASM code).
+2. **Native + Web (`wasm32` / WebGPU) Parity:** Every kernel crate and target app must compile and run cleanly on both Native desktop and `wasm32-unknown-unknown`. Respect WebGPU guaranteed hardware minimums: `maxStorageBufferBindingSize = 128 MB`, `maxBufferSize = 256 MB`, `maxStorageBuffersPerShaderStage = 8`, `maxComputeWorkgroupStorageSize = 16 KB` (e.g. `64×64` `i32` tiles require sub-tiling or global-buffer gather), strict WGSL alignment, and no `std::time::Instant` in shared WASM code.
 3. **The 7 Locked Plan 03 Invariants:** All RTS simulation, planetary terrain, navigation, theme, and LOD work must strictly obey [00-architecture-and-invariants.md](../plans/03-planetary-economic-rts/00-architecture-and-invariants.md):
    - Camera-independent 3-tier deterministic LOD (`Micro / Meso / Macro`) + read-only visual rehydration.
    - Custom lightweight deterministic physics integrator for units/projectiles (Rapier reserved for post-prototype hero debris).
@@ -25,39 +25,52 @@ Every studio role must uphold these invariants without exception:
    - 2-level hierarchical flow-field navigation & pooled local `64×64` tiles.
    - Theme-agnostic data-driven RON/JSON rules (zero hardcoded setting assumptions).
    - Planetary local Day/Night & Year cycle (`SimClock::multipliers_at(surface_normal)`).
-   - Strict deterministic lockstep (`state_hash()` bit-identical across Native and Web regardless of camera movement).
+   - Strict deterministic lockstep (`state_hash()` bit-identical across Native and Web at runtime regardless of camera movement; forbid host `std` float transcendentals such as `sin`/`cos`/`atan2`/`powf` in authoritative `SimWorld` state—use fixed-point LUTs or deterministic software math).
 4. **Compile-Time Safety Over Runtime Fallbacks:** Enforce UI single-owner validation (`const UiSceneSpec::validate()`), `const fn` keymap collision checks, and strongly typed boundaries.
 5. **Real-Time Memory & Frame Discipline:** Avoid `.unwrap()` in simulation/runtime paths, per-frame CPU revoxelization, unbounded allocations, or synchronous CPU↔GPU readbacks at simulation tick rate.
 
 ---
 
-## 3. Living Artifacts & Definition of Done
+## 3. Source-of-Truth Precedence, Living Artifacts & Definition of Done
+
+When documents disagree, resolve in this strict precedence order:
+1. **Locked Plan 03 Invariants:** [00-architecture-and-invariants.md](../plans/03-planetary-economic-rts/00-architecture-and-invariants.md)
+2. **Active Phase Exit Criteria:** the active `plans/03-planetary-economic-rts/0X-phase-*.md` document
+3. **Studio Charter & Workflow:** `.agents/STUDIO_CHARTER.md` and `.agents/instructions/studio-workflow.instructions.md`
+4. **Verification Mechanics:** [VERIFICATION-STRATEGY.md](../plans/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md) (4-layer methodology; Plan 03 phase exit criteria supersede legacy Plan 02 RTS rows)
 
 Do **not** create duplicate planning or architecture directories (no parallel `docs/plans/` or `docs/architecture/`). Bind all studio work to the repository's existing sources of truth:
 
 - **Roadmap & Phase Plans:** `plans/` (currently `plans/03-planetary-economic-rts/`).
-- **Subsystem Contracts:** `.workflow-tools/spec/` (read before editing; update whenever observable behavior changes).
+- **Subsystem Contracts:** `.workflow-tools/spec/` — **solely mutated via `spec-mcp/*` by `Engine & Systems Architect`** (never raw `edit` on `.workflow-tools/spec/specs/**`, which corrupts `entities.db`). Engineers and designers submit `SPEC_DELTA` proposals; the Architect applies them and validates `spec_health`.
 - **Work Tracking:** `.workflow-tools/ticket/`.
-- **Verification Strategy:** [VERIFICATION-STRATEGY.md](../plans/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md) (4-layer pyramid: **L1** Rust/WASM/determinism, **L2** automated E2E/visual/benchmarks, **L3** live browser sanity check, **L4** human hands-on checkpoint).
 
-A task is **not done** until its targeted L1–L3 checks pass, `.workflow-tools/spec/` stays healthy, and all helper processes (such as `trunk serve`) are cleanly stopped.
+**Completion States:**
+- `SLICE_COMPLETE` — Implementation finished and targeted L1 checks pass.
+- `QA_VERIFIED` — `QA, Determinism & Perf Director` returned `PASS` on all mandatory L1–L3 gates and `spec_health` is green.
+- `PHASE_APPROVED` — Human Project Owner completed L4 hands-on Native + Web verification and signed off.
+
+All helper processes (such as `trunk serve`) must be cleanly stopped by PID before returning.
 
 ---
 
 ## 4. Studio Roster & Boundary Discipline
 
-| Role | Agent File | Primary Domain |
+| Role | Agent File | Exclusive Primary Write Domain |
 |---|---|---|
-| **Studio Producer** *(Hub)* | [studio-producer.agent.md](./agents/studio-producer.agent.md) | Phase sequencing, Just-in-Time deepening, handoffs, human checkpoints |
-| **Engine & Systems Architect** | [engine-architect.agent.md](./agents/engine-architect.agent.md) | Invariants, crate/ECS/trait contracts, `.workflow-tools/spec/`, Native/WASM parity |
-| **Gameplay & UX Designer** | [gameplay-ux-designer.agent.md](./agents/gameplay-ux-designer.agent.md) | Core RTS gameplay feel, player onboarding, controls/keymaps, HUD & editor UX architecture |
-| **Simulation & Gameplay Engineer** | [sim-engineer.agent.md](./agents/sim-engineer.agent.md) | `crates/sim-core`, `apps/econ-rts` sim bridge, canonical scenarios `01`–`09` |
-| **Voxel & Graphics Engineer** | [graphics-engineer.agent.md](./agents/graphics-engineer.agent.md) | `voxel-svo`, `voxel-render`, `camera-rig`, `diagram-render`, WGSL & WebGPU budgets |
-| **Editor & UI Engineer** | [editor-ui-engineer.agent.md](./agents/editor-ui-engineer.agent.md) | `ui-shell`, `editor-tools`, `kernel-input`, `kernel-introspect`, `apps/level-editor`, `apps/econ-rts` HUD |
-| **Creative & World Systems Designer** | [world-creative-director.agent.md](./agents/world-creative-director.agent.md) | Medieval/Futuristic RON/JSON theme packs, visual direction, biome/economy math |
-| **QA, Determinism & Perf Director** | [qa-perf-director.agent.md](./agents/qa-perf-director.agent.md) | L1–L3 validation, lockstep hashes, E2E, visual baselines, tick benchmarks |
+| **Studio Producer** *(Hub)* | [studio-producer.agent.md](./agents/studio-producer.agent.md) | `plans/`, `.workflow-tools/ticket/` sequencing, handoffs, human checkpoints |
+| **Engine & Systems Architect** | [engine-architect.agent.md](./agents/engine-architect.agent.md) | `.workflow-tools/spec/` (sole writer via `spec-mcp`), `Cargo.toml` manifests, cross-crate trait stubs |
+| **Gameplay & UX Designer** | [gameplay-ux-designer.agent.md](./agents/gameplay-ux-designer.agent.md) | Gameplay feel, controls/keymaps, multi-scale HUD & editor UX proposals (`SPEC_DELTA`) |
+| **Simulation & Gameplay Engineer** | [sim-engineer.agent.md](./agents/sim-engineer.agent.md) | `crates/sim-core/`, `apps/econ-rts/` integration (`main.rs`, `interaction.rs`, sim bridge), canonical scenario data |
+| **Voxel & Graphics Engineer** | [graphics-engineer.agent.md](./agents/graphics-engineer.agent.md) | `crates/voxel-svo/`, `crates/voxel-render/`, `crates/camera-rig/`, `crates/diagram-render/`, `assets/blueprints/` |
+| **Editor & UI Engineer** | [editor-ui-engineer.agent.md](./agents/editor-ui-engineer.agent.md) | `crates/ui-shell/`, `crates/editor-tools/`, `crates/kernel-input/`, `crates/kernel-introspect*`, `apps/level-editor/` (excl. `e2e/`), `apps/econ-rts/src/{ui.rs,keymap.rs}`, `apps/*/{index.html,Trunk.toml}`, `assets/scenes/` |
+| **Creative & World Systems Designer** | [world-creative-director.agent.md](./agents/world-creative-director.agent.md) | `assets/themes/` (Medieval & Futuristic RON/JSON packs), visual/palette & biome/economy design specs |
+| **QA, Determinism & Perf Director** | [qa-perf-director.agent.md](./agents/qa-perf-director.agent.md) | `apps/*/e2e/`, `crates/*/benches/`, verification reports & validation ticket parts |
 
-Generic utility work (wide read-only codebase probes, git/worktree operations, live CLI checks) composes with the parent `meta-workspace` roster (`explore.agent.md`, `merge.agent.md`, `cleanup.agent.md`, `live-validation.agent.md`) rather than duplicating them here.
+**Shared-Boundary Rules:**
+- **Downstream Compatibility Exception:** `apps/turnbased-rpg`, `apps/graph-editor`, `apps/svo-demo`, and `crates/experimental` are active workspace members with deferred features. When an approved shared-kernel API change breaks compilation in those crates, `Studio Producer` grants the owning kernel engineer temporary write scope on the exact affected files strictly for minimal compile-only call-site updates (no deferred features).
+- **Canonical Scenario Pairing:** Every canonical scenario (`01`–`09`) is a paired deliverable: `Simulation & Gameplay Engineer` owns the authoritative scenario definition (seed, commands, expected hash), `Editor & UI Engineer` wires `apps/level-editor` to load that same definition (no drifting copies), and `QA, Determinism & Perf Director` verifies equivalence.
+- **Generic Utility Composition:** Wide read-only codebase probes, git/worktree operations, and commits compose with the parent `meta-workspace` roster (`explore.agent.md`, `commit.agent.md`, `merge.agent.md`, `cleanup.agent.md`) rather than duplicating them here.
 
 ---
 
