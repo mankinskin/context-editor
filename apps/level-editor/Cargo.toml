@@ -11,6 +11,7 @@ diagram-render = { path = "../../crates/diagram-render" }
 kernel-input = { path = "../../crates/kernel-input" }
 kernel-introspect = { path = "../../crates/kernel-introspect", features = ["bevy_light"] }
 editor-tools = { path = "../../crates/editor-tools" }
+sim-core = { path = "../../crates/sim-core", features = ["bevy"] }
 dioxus = { version = "0.7" }
 futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }
 log = "0.4"

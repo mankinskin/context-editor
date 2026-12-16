@@ -1,4 +1,4 @@
-//! `strategy-rpg` — 3D Tactical Strategy RPG (Phase 4 M0).
+//! `turnbased-rpg` — 3D Tile-Grid Turn-Based Tactical RPG (rebranded from `strategy-rpg`).
 //!
 //! Built on the shared kernel:
 //! - `voxel-render` (`VoxelRenderPlugin`) for mutable SVO ray-marched terrain
@@ -54,7 +54,7 @@ fn main() {
 
     launch_app(
         AppShellConfig {
-            title: "Context Editor — Real-Time Strategy RPG".to_string(),
+            title: "Context Editor — Turn-Based Tactical RPG".to_string(),
             ..Default::default()
         },
         StrategyRpgHud,

@@ -44,6 +44,11 @@ pub use svo::{
     raycast_volume_instance,
 };
 pub use world::{
+    region_pager::{
+        RegionPager,
+        WorldGenConfig,
+        WorldMapMode,
+    },
     svo_lod,
     theme,
     world_gen,

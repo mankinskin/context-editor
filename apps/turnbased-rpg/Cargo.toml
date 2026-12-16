@@ -1,8 +1,8 @@
 [package]
-name = "strategy-rpg"
+name = "turnbased-rpg"
 version = "0.1.0"
 edition = "2021"
-description = "3D tactical Strategy RPG on voxel-render SVO terrain + VoxelVolumeInstance TLAS units + ui-shell HudOverlayLayout"
+description = "3D tile-grid Turn-Based Tactical RPG on voxel-render SVO terrain + VoxelVolumeInstance TLAS units + ui-shell HudOverlayLayout"
 
 [dependencies]
 ui-shell = { path = "../../crates/ui-shell" }

@@ -298,7 +298,7 @@ pub(super) fn sandbox_root_ui() -> Element {
                         div { class: "flex flex-wrap gap-1 pt-1",
                             ActionButton {
                                 label: "Export .ctxscene",
-                                description: "Download/write scene.ctxscene file for cross-app loading (e.g. strategy-rpg)",
+                                description: "Download/write scene.ctxscene file for cross-app loading (e.g. econ-rts, turnbased-rpg)",
                                 onclick: move |_| send(LevelEditorCommand::ExportSceneFile),
                             }
                             ActionButton {
@@ -352,6 +352,103 @@ pub(super) fn sandbox_root_ui() -> Element {
                                         },
                                         "{ent.name}"
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // Simulation (R0) — Live Deterministic Clock, Tick & World Generator
+                    TreeSection {
+                        label: "Simulation (R0)".to_string(),
+                        default_open: s.sim_active,
+                        div { class: "space-y-2 pt-1",
+                            div { class: "flex flex-wrap items-center gap-1 text-[11px] font-mono text-slate-300",
+                                span { id: "sim-tick-badge", "Tick: {s.sim_tick}" }
+                                span { class: "text-slate-500", "·" }
+                                span { "Y{s.sim_year} D{s.sim_day_of_year + 1} ({s.sim_season})" }
+                                span { class: "text-slate-500", "·" }
+                                span { "Ents: {s.sim_entity_count}" }
+                            }
+                            div { class: "flex flex-wrap gap-1",
+                                ActionButton {
+                                    id: Some("btn-sim-play".to_string()),
+                                    label: if s.sim_paused { "Play Sim" } else { "Pause Sim" },
+                                    description: "Play or pause the deterministic sim-core tick loop",
+                                    active: s.sim_active && !s.sim_paused,
+                                    onclick: move |_| send(LevelEditorCommand::SimTogglePlay),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-step".to_string()),
+                                    label: "Step +1",
+                                    description: "Advance sim-core by exactly one deterministic fixed tick",
+                                    onclick: move |_| send(LevelEditorCommand::SimStepOnce),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-speed-1x".to_string()),
+                                    label: "1x",
+                                    description: "Set simulation speed to 1.0x",
+                                    active: (s.sim_speed - 1.0).abs() < 0.05,
+                                    onclick: move |_| send(LevelEditorCommand::SimSetSpeed(1.0)),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-speed-4x".to_string()),
+                                    label: "4x",
+                                    description: "Set simulation speed to 4.0x",
+                                    active: (s.sim_speed - 4.0).abs() < 0.05,
+                                    onclick: move |_| send(LevelEditorCommand::SimSetSpeed(4.0)),
+                                }
+                            }
+                            div { class: "space-y-1",
+                                label { class: "block text-[10px] font-mono text-slate-400",
+                                    {format!("Time of Day: {:02.0}:{:02.0} (Solar {:.2} · Work {:.2} · Growth {:.2})",
+                                        (s.sim_time_of_day * 24.0).floor(),
+                                        ((s.sim_time_of_day * 24.0).fract() * 60.0).floor(),
+                                        s.sim_solar_mult,
+                                        s.sim_work_mult,
+                                        s.sim_growth_mult)}
+                                }
+                                input {
+                                    id: "sim-tod-slider",
+                                    r#type: "range",
+                                    min: "0",
+                                    max: "1",
+                                    step: "0.01",
+                                    value: "{s.sim_time_of_day}",
+                                    class: "w-full accent-cyan-400",
+                                    oninput: move |evt| {
+                                        if let Ok(v) = evt.value().parse::<f32>() {
+                                            send(LevelEditorCommand::SimSetTimeOfDay(v));
+                                        }
+                                    },
+                                }
+                            }
+                            div { class: "flex flex-wrap gap-1",
+                                ActionButton {
+                                    id: Some("btn-sim-map-mode".to_string()),
+                                    label: if s.sim_open_world { "Map: OpenWorld" } else { "Map: Bounded" },
+                                    description: "Toggle between streamed OpenWorld regions and BoundedMap skirmish terrain",
+                                    onclick: move |_| send(LevelEditorCommand::SimToggleMapMode),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-scale".to_string()),
+                                    label: if (s.sim_voxel_scale - 0.25).abs() < 0.05 { "Scale: 0.25m" } else { "Scale: 0.50m" },
+                                    description: "Toggle voxel scale between 0.25m and 0.50m per voxel",
+                                    onclick: move |_| {
+                                        let next_scale = if (s.sim_voxel_scale - 0.25).abs() < 0.05 { 0.5 } else { 0.25 };
+                                        send(LevelEditorCommand::SimSetVoxelScale(next_scale));
+                                    },
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-next-season".to_string()),
+                                    label: "Next Season",
+                                    description: "Advance calendar by 4 days to inspect the next season's economic multipliers",
+                                    onclick: move |_| send(LevelEditorCommand::SimSetDayOfYear((s.sim_day_of_year + 4) % 16)),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-regen".to_string()),
+                                    label: "Next Seed",
+                                    description: "Regenerate procedural terrain with the next deterministic seed",
+                                    onclick: move |_| send(LevelEditorCommand::SimRegenerateWorld(s.sim_seed.wrapping_add(1))),
                                 }
                             }
                         }

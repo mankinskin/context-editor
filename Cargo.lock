@@ -3307,6 +3307,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "econ-rts"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "camera-rig",
+ "diagram-render",
+ "dioxus",
+ "futures-timer",
+ "getrandom 0.3.4",
+ "kernel-input",
+ "kernel-introspect",
+ "sim-core",
+ "ui-shell",
+ "voxel-render",
+ "voxel-svo",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ecow"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5181,6 +5200,7 @@ dependencies = [
  "kernel-introspect",
  "log",
  "serde",
+ "sim-core",
  "ui-shell",
  "voxel-render",
  "voxel-svo",
@@ -7428,6 +7448,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim-core"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "glam 0.30.10",
+ "kernel-introspect",
+ "ron",
+ "serde",
+ "thiserror 2.0.21",
+ "voxel-render",
+ "voxel-svo",
+]
+
+[[package]]
 name = "simba"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7903,24 +7937,6 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
-
-[[package]]
-name = "strategy-rpg"
-version = "0.1.0"
-dependencies = [
- "bevy",
- "camera-rig",
- "diagram-render",
- "dioxus",
- "futures-timer",
- "getrandom 0.3.4",
- "kernel-input",
- "kernel-introspect",
- "ui-shell",
- "voxel-render",
- "voxel-svo",
- "wasm-bindgen",
-]
 
 [[package]]
 name = "strict-num"
@@ -8809,6 +8825,24 @@ dependencies = [
  "sha1",
  "thiserror 2.0.21",
  "utf-8",
+]
+
+[[package]]
+name = "turnbased-rpg"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "camera-rig",
+ "diagram-render",
+ "dioxus",
+ "futures-timer",
+ "getrandom 0.3.4",
+ "kernel-input",
+ "kernel-introspect",
+ "ui-shell",
+ "voxel-render",
+ "voxel-svo",
+ "wasm-bindgen",
 ]
 
 [[package]]

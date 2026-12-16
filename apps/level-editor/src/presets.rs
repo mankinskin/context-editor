@@ -665,6 +665,123 @@ pub fn paint_lod_showcase(world: &mut World) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Preset 9 — R0 Open-World RTS Sandbox
+// ---------------------------------------------------------------------------
+
+/// Procedural open-world / bounded terrain driven by `RegionPager` + `sim-core`
+/// deterministic units, stationary structures, and live Day/Night + Year clock.
+pub fn paint_r0_rts_sandbox(world: &mut World) {
+    let cfg = voxel_svo::WorldGenConfig {
+        seed: voxel_svo::world_gen::DEFAULT_SEED,
+        mode: voxel_svo::WorldMapMode::OpenWorld {
+            region_size: 32,
+            active_radius_regions: 2,
+        },
+        voxel_scale: 0.5,
+        svo_origin: IVec3::new(SCENE_X as i32, SVO_GROUND_Y as i32, SCENE_Z as i32),
+        ..Default::default()
+    };
+
+    world.insert_resource(cfg);
+    {
+        let mut pager = world
+            .remove_resource::<voxel_svo::RegionPager>()
+            .unwrap_or_default();
+        let mut vw = world.resource_mut::<VoxelWorld>();
+        pager.reset(&mut vw);
+        pager.stream_around_focus(&mut vw, &cfg, Vec2::ZERO, 32);
+        world.insert_resource(pager);
+    }
+
+    let mut sim = sim_core::SimWorld::new(cfg.seed, sim_core::SimConfig::default());
+    sim.enqueue_command(
+        0,
+        sim_core::FactionId(1),
+        sim_core::SimCommand::SpawnEntity {
+            archetype_id: sim_core::ArchetypeId::COMMAND_UNIT,
+            pos: Vec3::new(-4.0, 0.0, -2.0),
+            yaw: 0.0,
+            is_stationary: false,
+            max_speed: 5.5,
+            radius: 0.5,
+        },
+    );
+    sim.enqueue_command(
+        0,
+        sim_core::FactionId(1),
+        sim_core::SimCommand::SpawnEntity {
+            archetype_id: sim_core::ArchetypeId::WORKER_UNIT,
+            pos: Vec3::new(-2.0, 0.0, 1.5),
+            yaw: 0.0,
+            is_stationary: false,
+            max_speed: 4.5,
+            radius: 0.45,
+        },
+    );
+    sim.enqueue_command(
+        0,
+        sim_core::FactionId(1),
+        sim_core::SimCommand::PlaceStructure {
+            archetype_id: sim_core::ArchetypeId::STRUCTURE_STOCKPILE,
+            pos: Vec3::new(4.3, 0.0, -1.7),
+            yaw: 0.0,
+            snap_grid: Some(1.0),
+        },
+    );
+    sim.enqueue_command(
+        0,
+        sim_core::FactionId(1),
+        sim_core::SimCommand::PlaceStructure {
+            archetype_id: sim_core::ArchetypeId::STRUCTURE_HOUSE,
+            pos: Vec3::new(8.35, 0.0, 3.65),
+            yaw: 0.4,
+            snap_grid: None,
+        },
+    );
+    sim.enqueue_command(
+        1,
+        sim_core::FactionId(1),
+        sim_core::SimCommand::MoveUnits {
+            entity_ids: vec![
+                sim_core::SimEntityId {
+                    index: 0,
+                    generation: 0,
+                },
+                sim_core::SimEntityId {
+                    index: 1,
+                    generation: 0,
+                },
+            ],
+            target: Vec3::new(6.0, 0.0, 2.0),
+        },
+    );
+
+    // Step 1 initial tick so entities are spawned immediately for inspection.
+    let terrain = sim_core::VoxelTerrainQuery { config: &cfg };
+    sim.step(&terrain);
+
+    let telemetry = sim_core::SimTelemetry {
+        tick: sim.clock.tick,
+        time_of_day: sim.clock.time_of_day(),
+        day_of_year: sim.clock.day_of_year(),
+        year: sim.clock.year(),
+        season: Some(sim.clock.season()),
+        multipliers: sim.multipliers,
+        entity_count: sim.entities.active_count(),
+        state_hash: sim.state_hash(),
+    };
+    world.insert_resource(sim_core::SimWorldRes(sim));
+    world.insert_resource(telemetry);
+    world.insert_resource(sim_core::SimControl {
+        active: true,
+        paused: true,
+        speed_multiplier: 1.0,
+        step_once_requested: false,
+        accumulator_secs: 0.0,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

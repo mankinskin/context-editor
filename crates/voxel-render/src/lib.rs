@@ -196,6 +196,30 @@ pub enum VoxelRenderLabel {
 // Plugin
 // ---------------------------------------------------------------------------
 
+/// Dynamic directional lighting settings consumed by the SVO ray-marcher.
+///
+/// Defaults match the legacy hardcoded sun direction/color so existing static
+/// scenes and visual baselines are unchanged until a simulation clock overrides them.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct VoxelLightingSettings {
+    /// Normalized world-space direction **toward** the primary sun/moon light.
+    pub light_dir: Vec3,
+    /// Linear RGB sun/moon color (multiplied by intensity).
+    pub light_color: [f32; 3],
+    /// Ambient brightness scale in `[0.0, 2.0]`.
+    pub ambient_intensity: f32,
+}
+
+impl Default for VoxelLightingSettings {
+    fn default() -> Self {
+        Self {
+            light_dir: Vec3::new(0.267, 0.802, 0.534).normalize(),
+            light_color: [1.0, 0.98, 0.95],
+            ambient_intensity: 1.0,
+        }
+    }
+}
+
 /// Registers SVO GPU upload, ray-march compute + blit, and hardware depth
 /// bridge inside Bevy's `Core3d` sub-graph (`EndMainPass → SvoRayMarch → DepthBridge → Tonemapping`).
 pub struct VoxelRenderPlugin;
@@ -206,6 +230,7 @@ impl Plugin for VoxelRenderPlugin {
         app: &mut App,
     ) {
         app.init_resource::<VoxelRenderSettings>();
+        app.init_resource::<VoxelLightingSettings>();
         app.init_asset::<voxel_svo::VoxelVolumeAsset>();
         app.init_resource::<gpu::InstanceNodePool>();
         app.init_resource::<gpu::TlasStats>();

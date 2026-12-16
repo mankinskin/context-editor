@@ -520,6 +520,11 @@ pub fn run() {
             crate::presets::paint_lod_showcase
                 as fn(&mut bevy::prelude::World),
         ),
+        (
+            "R0 Open-World RTS Sandbox",
+            crate::presets::paint_r0_rts_sandbox
+                as fn(&mut bevy::prelude::World),
+        ),
     ]);
 
     let (ui_state, state_handle) =
@@ -550,6 +555,7 @@ pub fn run() {
         app.init_resource::<BlueprintAssetCache>();
         app.init_resource::<EditModeCameraMemory>();
         app.init_resource::<TelemetryThrottle>();
+        app.init_resource::<voxel_svo::RegionPager>();
         app.insert_resource(starter_blueprints);
         app.add_plugins((
             KernelInputPlugin::new(
@@ -561,6 +567,7 @@ pub fn run() {
             KernelIntrospectPlugin,
             PhysicsPlugin,
             EditorToolsPlugin,
+            sim_core::SimBevyPlugin::default(),
             crate::bootstrap::BootstrapPlugin,
         ));
         #[cfg(target_arch = "wasm32")]

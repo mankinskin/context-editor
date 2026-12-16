@@ -909,6 +909,123 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
             LevelEditorCommand::ClearLogs => {
                 world.resource::<LogRingBuffer>().clear();
             },
+            LevelEditorCommand::SimTogglePlay => {
+                if let Some(mut ctrl) =
+                    world.get_resource_mut::<sim_core::SimControl>()
+                {
+                    ctrl.active = true;
+                    ctrl.paused = !ctrl.paused;
+                }
+            },
+            LevelEditorCommand::SimStepOnce => {
+                if let Some(mut ctrl) =
+                    world.get_resource_mut::<sim_core::SimControl>()
+                {
+                    ctrl.active = true;
+                    ctrl.paused = true;
+                    ctrl.step_once_requested = true;
+                }
+            },
+            LevelEditorCommand::SimSetSpeed(speed) => {
+                if let Some(mut ctrl) =
+                    world.get_resource_mut::<sim_core::SimControl>()
+                {
+                    ctrl.speed_multiplier = speed.clamp(0.25, 10.0);
+                }
+            },
+            LevelEditorCommand::SimSetTimeOfDay(tod) => {
+                let mut active_sim = world.resource_mut::<sim_core::SimWorldRes>();
+                active_sim.0.clock.set_calendar(Some(tod), None);
+                active_sim.0.multipliers = active_sim.0.clock.multipliers();
+                let clock = active_sim.0.clock;
+                let mult = active_sim.0.multipliers;
+                let count = active_sim.0.entities.active_count();
+                let hash = active_sim.0.state_hash();
+                if let Some(mut ctrl) =
+                    world.get_resource_mut::<sim_core::SimControl>()
+                {
+                    ctrl.active = true;
+                }
+                if let Some(mut tel) =
+                    world.get_resource_mut::<sim_core::SimTelemetry>()
+                {
+                    tel.tick = clock.tick;
+                    tel.time_of_day = clock.time_of_day();
+                    tel.day_of_year = clock.day_of_year();
+                    tel.year = clock.year();
+                    tel.season = Some(clock.season());
+                    tel.multipliers = mult;
+                    tel.entity_count = count;
+                    tel.state_hash = hash;
+                }
+            },
+            LevelEditorCommand::SimSetDayOfYear(day) => {
+                let mut active_sim = world.resource_mut::<sim_core::SimWorldRes>();
+                active_sim.0.clock.set_calendar(None, Some(day));
+                active_sim.0.multipliers = active_sim.0.clock.multipliers();
+                let clock = active_sim.0.clock;
+                let mult = active_sim.0.multipliers;
+                if let Some(mut tel) =
+                    world.get_resource_mut::<sim_core::SimTelemetry>()
+                {
+                    tel.day_of_year = clock.day_of_year();
+                    tel.year = clock.year();
+                    tel.season = Some(clock.season());
+                    tel.multipliers = mult;
+                }
+            },
+            LevelEditorCommand::SimToggleMapMode => {
+                let cfg = {
+                    let mut cfg =
+                        world.resource_mut::<voxel_svo::WorldGenConfig>();
+                    cfg.mode = match cfg.mode {
+                        voxel_svo::WorldMapMode::OpenWorld { .. } => {
+                            voxel_svo::WorldMapMode::BoundedMap {
+                                size_x: 64,
+                                size_z: 64,
+                            }
+                        },
+                        voxel_svo::WorldMapMode::BoundedMap { .. } => {
+                            voxel_svo::WorldMapMode::OpenWorld {
+                                region_size: 32,
+                                active_radius_regions: 2,
+                            }
+                        },
+                    };
+                    *cfg
+                };
+                if let Some(mut pager) =
+                    world.remove_resource::<voxel_svo::RegionPager>()
+                {
+                    let mut vw = world.resource_mut::<VoxelWorld>();
+                    pager.reset(&mut vw);
+                    pager.stream_around_focus(&mut vw, &cfg, Vec2::ZERO, 32);
+                    world.insert_resource(pager);
+                }
+            },
+            LevelEditorCommand::SimSetVoxelScale(scale) => {
+                if let Some(mut cfg) =
+                    world.get_resource_mut::<voxel_svo::WorldGenConfig>()
+                {
+                    cfg.voxel_scale = scale.clamp(0.25, 1.0);
+                }
+            },
+            LevelEditorCommand::SimRegenerateWorld(seed) => {
+                let cfg = {
+                    let mut cfg =
+                        world.resource_mut::<voxel_svo::WorldGenConfig>();
+                    cfg.seed = seed;
+                    *cfg
+                };
+                if let Some(mut pager) =
+                    world.remove_resource::<voxel_svo::RegionPager>()
+                {
+                    let mut vw = world.resource_mut::<VoxelWorld>();
+                    pager.reset(&mut vw);
+                    pager.stream_around_focus(&mut vw, &cfg, Vec2::ZERO, 32);
+                    world.insert_resource(pager);
+                }
+            },
         }
     }
 }
@@ -1152,6 +1269,60 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         blueprint_spawn_as_entity: slot.blueprint_spawn_as_entity,
         inspector_sections,
         logs,
+        sim_active: world
+            .get_resource::<sim_core::SimControl>()
+            .map_or(false, |c| c.active),
+        sim_paused: world
+            .get_resource::<sim_core::SimControl>()
+            .map_or(true, |c| c.paused),
+        sim_speed: world
+            .get_resource::<sim_core::SimControl>()
+            .map_or(1.0, |c| c.speed_multiplier),
+        sim_tick: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .map_or(0, |t| t.tick),
+        sim_time_of_day: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .map_or(0.30, |t| (t.time_of_day * 1000.0).round() / 1000.0),
+        sim_day_of_year: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .map_or(0, |t| t.day_of_year),
+        sim_year: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .map_or(1, |t| t.year),
+        sim_season: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .and_then(|t| t.season)
+            .map_or_else(|| "Spring".to_string(), |s| s.label().to_string()),
+        sim_solar_mult: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .map_or(0.5, |t| {
+                (t.multipliers.diurnal_solar_mult * 100.0).round() / 100.0
+            }),
+        sim_work_mult: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .map_or(1.0, |t| {
+                (t.multipliers.diurnal_work_mult * 100.0).round() / 100.0
+            }),
+        sim_growth_mult: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .map_or(1.0, |t| {
+                (t.multipliers.seasonal_growth_mult * 100.0).round() / 100.0
+            }),
+        sim_entity_count: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .map_or(0, |t| t.entity_count),
+        sim_seed: world
+            .get_resource::<voxel_svo::WorldGenConfig>()
+            .map_or(voxel_svo::world_gen::DEFAULT_SEED, |c| c.seed),
+        sim_open_world: world
+            .get_resource::<voxel_svo::WorldGenConfig>()
+            .map_or(true, |c| {
+                matches!(c.mode, voxel_svo::WorldMapMode::OpenWorld { .. })
+            }),
+        sim_voxel_scale: world
+            .get_resource::<voxel_svo::WorldGenConfig>()
+            .map_or(0.5, |c| c.voxel_scale),
     };
 
     if editor_bridge().state.snapshot() != next {

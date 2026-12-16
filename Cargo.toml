@@ -10,10 +10,12 @@ members = [
   "crates/kernel-input",
   "crates/camera-rig",
   "crates/editor-tools",
+  "crates/sim-core",
   "crates/experimental",
   "apps/svo-demo",
   "apps/graph-editor",
-  "apps/strategy-rpg",
+  "apps/turnbased-rpg",
+  "apps/econ-rts",
   "apps/level-editor",
 ]
 

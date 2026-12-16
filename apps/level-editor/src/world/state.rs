@@ -76,6 +76,21 @@ pub(super) struct LevelEditorSnapshot {
     pub(super) blueprint_spawn_as_entity: bool,
     pub(super) inspector_sections: Vec<InspectorSection>,
     pub(super) logs: Vec<LogEntry>,
+    pub(super) sim_active: bool,
+    pub(super) sim_paused: bool,
+    pub(super) sim_speed: f32,
+    pub(super) sim_tick: u64,
+    pub(super) sim_time_of_day: f32,
+    pub(super) sim_day_of_year: u32,
+    pub(super) sim_year: u32,
+    pub(super) sim_season: String,
+    pub(super) sim_solar_mult: f32,
+    pub(super) sim_work_mult: f32,
+    pub(super) sim_growth_mult: f32,
+    pub(super) sim_entity_count: usize,
+    pub(super) sim_seed: u64,
+    pub(super) sim_open_world: bool,
+    pub(super) sim_voxel_scale: f32,
 }
 
 impl Default for LevelEditorSnapshot {
@@ -103,6 +118,21 @@ impl Default for LevelEditorSnapshot {
             blueprint_spawn_as_entity: false,
             inspector_sections: Vec::new(),
             logs: Vec::new(),
+            sim_active: false,
+            sim_paused: true,
+            sim_speed: 1.0,
+            sim_tick: 0,
+            sim_time_of_day: 0.30,
+            sim_day_of_year: 0,
+            sim_year: 1,
+            sim_season: "Spring".to_string(),
+            sim_solar_mult: 0.5,
+            sim_work_mult: 1.0,
+            sim_growth_mult: 1.0,
+            sim_entity_count: 0,
+            sim_seed: voxel_svo::world_gen::DEFAULT_SEED,
+            sim_open_world: true,
+            sim_voxel_scale: 0.5,
         }
     }
 }
@@ -154,6 +184,14 @@ pub(super) enum LevelEditorCommand {
     ApplyPreset(usize),
     SetPaletteOpen(bool),
     ClearLogs,
+    SimTogglePlay,
+    SimStepOnce,
+    SimSetSpeed(f32),
+    SimSetTimeOfDay(f32),
+    SimSetDayOfYear(u32),
+    SimToggleMapMode,
+    SimSetVoxelScale(f32),
+    SimRegenerateWorld(u64),
 }
 
 #[derive(Resource, Default)]

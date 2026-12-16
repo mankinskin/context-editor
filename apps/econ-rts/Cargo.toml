@@ -1,0 +1,38 @@
+[package]
+name = "econ-rts"
+version = "0.1.0"
+edition = "2021"
+description = "Open-World Real-Time Economic RTS built on sim-core, voxel-render, and ui-shell"
+
+[dependencies]
+sim-core = { path = "../../crates/sim-core", features = ["bevy"] }
+ui-shell = { path = "../../crates/ui-shell" }
+voxel-svo = { path = "../../crates/voxel-svo", default-features = false }
+voxel-render = { path = "../../crates/voxel-render" }
+diagram-render = { path = "../../crates/diagram-render" }
+camera-rig = { path = "../../crates/camera-rig" }
+kernel-input = { path = "../../crates/kernel-input" }
+kernel-introspect = { path = "../../crates/kernel-introspect" }
+bevy = { version = "0.18", default-features = false, features = [
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_winit",
+    "bevy_window",
+    "bevy_asset",
+] }
+dioxus = { version = "0.7" }
+futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ui-shell = { path = "../../crates/ui-shell", features = ["native-ui"] }
+bevy = { version = "0.18", default-features = false, features = [
+    "x11",
+    "wayland",
+    "bevy_log",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dioxus = { version = "0.7", features = ["web"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+wasm-bindgen = "0.2"

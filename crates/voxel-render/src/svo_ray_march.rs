@@ -298,6 +298,7 @@ pub fn update_ray_march_uniforms(
     render_queue: Option<Res<RenderQueue>>,
     uniform_buf: Option<Res<SvoRayMarchUniformBuffer>>,
     settings: Option<Res<VoxelRenderSettings>>,
+    lighting: Option<Res<crate::VoxelLightingSettings>>,
     instance_tlas: Option<Res<InstanceTlasGpuBuffers>>,
 ) {
     let Some(render_queue) = render_queue else {
@@ -339,6 +340,14 @@ pub fn update_ray_march_uniforms(
         feature_flags |= 0x20; // FEAT_ORTHO
     }
 
+    let lighting = lighting.map(|l| *l).unwrap_or_default();
+    let light_dir = lighting.light_dir.normalize_or_zero();
+    let light_dir_arr = if light_dir.length_squared() > 1e-4 {
+        [light_dir.x, light_dir.y, light_dir.z]
+    } else {
+        [0.267, 0.802, 0.534]
+    };
+
     let data = RayMarchUniformData {
         inv_view_proj: inv_vp.to_cols_array(),
         view_proj: vp_mat.to_cols_array(),
@@ -348,9 +357,9 @@ pub fn update_ray_march_uniforms(
         screen_width: scaled_w,
         frame_index: FRAME_COUNTER
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        light_dir: [0.267, 0.802, 0.534], // normalize(0.3, 0.9, 0.6)
+        light_dir: light_dir_arr,
         split_screen_ratio: settings.split_screen_ratio.clamp(0.0, 1.0),
-        light_color: [1.0, 0.98, 0.95],
+        light_color: lighting.light_color,
         max_bounces: 2,
         max_shadow_dist: 200.0,
         feature_flags,

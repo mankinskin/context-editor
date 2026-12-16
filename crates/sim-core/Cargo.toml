@@ -1,0 +1,25 @@
+[package]
+name = "sim-core"
+version = "0.1.0"
+edition = "2021"
+description = "Headless deterministic lockstep simulation kernel for real-time economic RTS and live editor debugging"
+
+[features]
+default = []
+bevy = [
+    "dep:bevy",
+    "dep:kernel-introspect",
+    "dep:voxel-svo",
+    "dep:voxel-render",
+]
+
+[dependencies]
+glam = { version = "0.30", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
+thiserror = "2"
+
+bevy = { version = "0.18", default-features = false, features = ["bevy_pbr", "bevy_asset"], optional = true }
+kernel-introspect = { path = "../kernel-introspect", optional = true }
+voxel-svo = { path = "../voxel-svo", default-features = false, optional = true }
+voxel-render = { path = "../voxel-render", optional = true }
