@@ -2,6 +2,7 @@ id = "27b456d3-10b9-4635-9ec7-500c18f6c826"
 created_at = "2026-12-13T04:27:29.443779879+00:00"
 title = "crates/ui-shell — Unified Functional UI Kit"
 state = "draft"
+code_refs = [{ kind = "fn", file = "crates/ui-shell/src/lib.rs", symbol = "launch_app", line_start = 124, line_end = 175 }, { kind = "struct", file = "crates/ui-shell/src/native_ui.rs", symbol = "NativeUi", line_start = 120, line_end = 133 }, { kind = "fn", file = "crates/ui-shell/src/native_ui.rs", symbol = "paint", line_start = 495, line_end = 565 }, { kind = "fn", file = "crates/ui-shell/src/perf.rs", symbol = "update_frame_metrics", line_start = 15, line_end = 35 }]
 component = "ui-shell"
 parent = "485b8943-101e-4a5d-a5ba-4e42252991c7"
 slug = "context-editor/kernel/ui-shell"

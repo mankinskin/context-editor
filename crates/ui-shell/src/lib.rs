@@ -14,6 +14,8 @@ pub mod file_io;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
 pub mod native_ui;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod perf;
 
 pub use asset_store::{
     is_valid_relative_uri,
@@ -147,13 +149,26 @@ pub fn launch_app(
     {
         let mut app = App::new();
         app.add_plugins(
-            DefaultPlugins.set(window_plugin_from_config(&config)),
+            DefaultPlugins
+                .set(window_plugin_from_config(&config))
+                .set(bevy::render::RenderPlugin {
+                    render_creation:
+                        bevy::render::settings::RenderCreation::Automatic(
+                            bevy::render::settings::WgpuSettings {
+                                power_preference:
+                                    bevy::render::settings::PowerPreference::HighPerformance,
+                                ..default()
+                            },
+                        ),
+                    ..default()
+                }),
         );
         app.init_resource::<UiInputState>();
         app.add_plugins(
             NativeUiPlugin::new(root_ui)
                 .with_stylesheet(config.native_stylesheet),
         );
+        app.add_systems(Update, perf::update_frame_metrics);
         configure_bevy(&mut app);
         app.run();
     }

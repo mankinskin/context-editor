@@ -213,7 +213,20 @@ pub fn queue_ray_march_pipelines(
     }
 }
 
-/// Rebuild both bind groups each frame (buffers may be recreated on resize).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ComputeBindGroupKey {
+    svo: BufferId,
+    uniforms: BufferId,
+    svo_tf: BufferId,
+    depth: BufferId,
+    color_view: TextureViewId,
+    page_table: BufferId,
+    instance_node_pool: BufferId,
+    instances: BufferId,
+    tlas_nodes: BufferId,
+}
+
+/// Rebuild both bind groups only when bound buffer/texture view IDs change.
 pub fn rebuild_ray_march_bind_groups(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -224,6 +237,10 @@ pub fn rebuild_ray_march_bind_groups(
     svo_tf: Option<Res<SvoTransformBuffer>>,
     page_table_buf: Option<Res<SvoPageTableBuffer>>,
     instance_tlas: Option<Res<InstanceTlasGpuBuffers>>,
+    existing_compute: Option<Res<SvoRayMarchComputeBindGroup>>,
+    existing_blit: Option<Res<SvoRayMarchBlitBindGroup>>,
+    mut cached_compute_key: Local<Option<ComputeBindGroupKey>>,
+    mut cached_blit_view: Local<Option<TextureViewId>>,
 ) {
     let Some(rm_buffers) = rm_buffers else { return };
     let Some(rm_uniforms) = rm_uniforms else {
@@ -235,12 +252,24 @@ pub fn rebuild_ray_march_bind_groups(
         return;
     };
 
-    let page_table_binding = page_table_buf
+    let page_table_buffer = page_table_buf
         .as_ref()
-        .map(|page_table| page_table.buffer.as_entire_binding())
-        .unwrap_or_else(|| svo.read_source().as_entire_binding());
+        .map(|page_table| &page_table.buffer)
+        .unwrap_or_else(|| svo.read_source());
 
-    {
+    let compute_key = ComputeBindGroupKey {
+        svo: svo.read_source().id(),
+        uniforms: rm_uniforms.0.id(),
+        svo_tf: svo_tf.0.id(),
+        depth: rm_buffers.depth.id(),
+        color_view: rm_buffers.color_view.id(),
+        page_table: page_table_buffer.id(),
+        instance_node_pool: instance_tlas.node_pool.id(),
+        instances: instance_tlas.instances.id(),
+        tlas_nodes: instance_tlas.tlas_nodes.id(),
+    };
+
+    if existing_compute.is_none() || *cached_compute_key != Some(compute_key) {
         let layout =
             pipeline_cache.get_bind_group_layout(&compute_bind_group_layout());
         let bind_group = device.create_bind_group(
@@ -271,7 +300,7 @@ pub fn rebuild_ray_march_bind_groups(
                 },
                 BindGroupEntry {
                     binding: 5,
-                    resource: page_table_binding,
+                    resource: page_table_buffer.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 6,
@@ -288,9 +317,11 @@ pub fn rebuild_ray_march_bind_groups(
             ],
         );
         commands.insert_resource(SvoRayMarchComputeBindGroup(bind_group));
+        *cached_compute_key = Some(compute_key);
     }
 
-    {
+    let blit_view_id = rm_buffers.color_view.id();
+    if existing_blit.is_none() || *cached_blit_view != Some(blit_view_id) {
         let layout =
             pipeline_cache.get_bind_group_layout(&blit_bind_group_layout());
         let bind_group = device.create_bind_group(
@@ -301,16 +332,21 @@ pub fn rebuild_ray_march_bind_groups(
                 resource: BindingResource::TextureView(&rm_buffers.color_view),
             }],
         );
-        let empty_layout =
-            pipeline_cache.get_bind_group_layout(&blit_dummy_group0_layout());
-        let empty_group = device.create_bind_group(
-            "bg_svo_blit_group0_empty",
-            &empty_layout,
-            &[],
-        );
+        let empty_group = if let Some(existing) = existing_blit.as_ref() {
+            existing.1.clone()
+        } else {
+            let empty_layout = pipeline_cache
+                .get_bind_group_layout(&blit_dummy_group0_layout());
+            device.create_bind_group(
+                "bg_svo_blit_group0_empty",
+                &empty_layout,
+                &[],
+            )
+        };
         commands.insert_resource(SvoRayMarchBlitBindGroup(
             bind_group,
             empty_group,
         ));
+        *cached_blit_view = Some(blit_view_id);
     }
 }

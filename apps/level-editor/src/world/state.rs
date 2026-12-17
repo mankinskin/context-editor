@@ -258,6 +258,7 @@ pub(super) struct TelemetryThrottle {
     pub(super) timer: Timer,
     pub(super) last_dag_node_count: usize,
     pub(super) cached_world_dag_ratio: f32,
+    pub(super) last_terrain_edits_len: usize,
 }
 
 impl Default for TelemetryThrottle {
@@ -266,6 +267,7 @@ impl Default for TelemetryThrottle {
             timer: Timer::from_seconds(0.2, TimerMode::Repeating),
             last_dag_node_count: 0,
             cached_world_dag_ratio: 1.0,
+            last_terrain_edits_len: 0,
         }
     }
 }

@@ -54,6 +54,7 @@ use bevy::{
             Buffer,
             BufferBindingType,
             BufferDescriptor,
+            BufferId,
             BufferUsages,
             CachedComputePipelineId,
             CachedRenderPipelineId,
@@ -79,6 +80,7 @@ use bevy::{
             TextureView,
             TextureViewDescriptor,
             TextureViewDimension,
+            TextureViewId,
             VertexState,
         },
         renderer::{

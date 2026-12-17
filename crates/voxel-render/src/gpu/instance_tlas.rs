@@ -556,6 +556,7 @@ pub fn sync_instance_tlas_system(
     mut stats: ResMut<TlasStats>,
     gpu_bufs: Option<ResMut<InstanceTlasGpuBuffers>>,
     query: Query<(&GlobalTransform, &VoxelVolumeInstance)>,
+    mut last_uploaded: Local<Option<Vec<GpuVoxelInstance>>>,
 ) {
     let Some(device) = device else { return };
     let Some(queue) = queue else { return };
@@ -570,6 +571,7 @@ pub fn sync_instance_tlas_system(
     let Some(assets) = assets else {
         gpu_bufs.instance_count = 0;
         *stats = TlasStats::default();
+        *last_uploaded = None;
         return;
     };
 
@@ -656,7 +658,7 @@ pub fn sync_instance_tlas_system(
     let grew = gpu_bufs.node_pool_capacity != old_cap;
 
     if !grew {
-        for (node_base, asset_id) in dirty_uploads {
+        for &(node_base, asset_id) in &dirty_uploads {
             if let Some(asset) = assets.get(asset_id) {
                 let start = node_base as usize;
                 let byte_offset =
@@ -668,6 +670,19 @@ pub fn sync_instance_tlas_system(
                 );
             }
         }
+    }
+
+    let unchanged = dirty_uploads.is_empty()
+        && last_uploaded.as_ref().is_some_and(|prev| {
+            prev.len() == build_items.len()
+                && prev.iter().zip(build_items.iter()).all(|(a, b)| {
+                    bytemuck::bytes_of(a) == bytemuck::bytes_of(&b.instance)
+                })
+        });
+
+    if unchanged {
+        stats.tlas_build_us = 0.0;
+        return;
     }
 
     let build_start = bevy::platform::time::Instant::now();
@@ -690,6 +705,8 @@ pub fn sync_instance_tlas_system(
             bytemuck::cast_slice(&tlas_nodes),
         );
     }
+
+    *last_uploaded = Some(build_items.iter().map(|it| it.instance).collect());
 
     *stats = TlasStats {
         instance_count: inst_count,

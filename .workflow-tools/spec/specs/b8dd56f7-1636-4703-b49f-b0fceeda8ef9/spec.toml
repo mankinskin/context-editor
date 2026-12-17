@@ -2,7 +2,7 @@ id = "b8dd56f7-1636-4703-b49f-b0fceeda8ef9"
 created_at = "2026-09-18T19:41:19.537857100+00:00"
 title = "crates/voxel-render — Single-Pass SVO Compute Ray-Marcher & DepthBridge"
 state = "draft"
-code_refs = [{ kind = "struct", file = "crates/voxel-render/src/svo_ray_march.rs", symbol = "RayMarchUniformData", line_start = 135, line_end = 159 }]
+code_refs = [{ kind = "struct", file = "crates/voxel-render/src/svo_ray_march.rs", symbol = "RayMarchUniformData", line_start = 135, line_end = 159 }, { kind = "struct", file = "crates/voxel-render/src/lib.rs", symbol = "VoxelRenderAdapterProfile", line_start = 169, line_end = 171 }, { kind = "fn", file = "crates/voxel-render/src/lib.rs", symbol = "check_render_adapter_system", line_start = 371, line_end = 405 }, { kind = "fn", file = "crates/voxel-render/src/svo_ray_march/pipeline.rs", symbol = "rebuild_ray_march_bind_groups", line_start = 230, line_end = 352 }, { kind = "fn", file = "crates/voxel-render/src/gpu/instance_tlas.rs", symbol = "sync_instance_tlas_system", line_start = 551, line_end = 719 }]
 component = "context-editor"
 parent = "485b8943-101e-4a5d-a5ba-4e42252991c7"
 slug = "context-editor/sandbox/render"

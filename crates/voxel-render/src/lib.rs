@@ -142,6 +142,33 @@ impl Default for VoxelRenderSettings {
     }
 }
 
+impl VoxelRenderSettings {
+    /// Returns default settings tuned for software CPU rasterizers/ray-marchers
+    /// (`DeviceType::Cpu`), or [`VoxelRenderSettings::default`] on hardware GPUs.
+    pub fn default_for_adapter(is_software_cpu: bool) -> Self {
+        if is_software_cpu {
+            Self {
+                render_scale: 0.45,
+                shadow_rays: false,
+                reflection_rays: false,
+                lod_threshold: 3.0,
+                ..Default::default()
+            }
+        } else {
+            Self::default()
+        }
+    }
+}
+
+/// Hardware/software adapter profile detected at startup.
+///
+/// Inserted by [`VoxelRenderPlugin`] and updated once `RenderAdapterInfo`
+/// becomes available on native targets.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VoxelRenderAdapterProfile {
+    pub is_software_cpu: bool,
+}
+
 /// Compute clamped internal ray-march buffer dimensions `(width, height) >= (1, 1)`
 /// from physical window dimensions and a `render_scale` clamped to `[0.25, 1.0]`.
 pub fn scaled_render_dimensions(
@@ -235,6 +262,7 @@ impl Plugin for VoxelRenderPlugin {
         &self,
         app: &mut App,
     ) {
+        app.init_resource::<VoxelRenderAdapterProfile>();
         app.init_resource::<VoxelRenderSettings>();
         app.init_resource::<VoxelLightingSettings>();
         app.init_asset::<voxel_svo::VoxelVolumeAsset>();
@@ -286,6 +314,9 @@ impl Plugin for VoxelRenderPlugin {
             .add_plugins(ExtractResourcePlugin::<depth_bridge::SvoDepthTexture>::default())
             .add_plugins(ExtractResourcePlugin::<depth_bridge::DepthBridgeUniformBuffer>::default());
 
+        #[cfg(not(target_arch = "wasm32"))]
+        app.add_systems(Update, check_render_adapter_system);
+
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -332,6 +363,43 @@ impl Plugin for VoxelRenderPlugin {
         core3d.add_node_edge(
             VoxelRenderLabel::DepthBridge,
             Node3d::Tonemapping,
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_render_adapter_system(
+    mut checked_adapter: Local<bool>,
+    adapter_info: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    mut profile: ResMut<VoxelRenderAdapterProfile>,
+    mut settings: ResMut<VoxelRenderSettings>,
+) {
+    if *checked_adapter {
+        return;
+    }
+    let Some(info) = adapter_info else {
+        return;
+    };
+    *checked_adapter = true;
+
+    if info.device_type == wgpu::DeviceType::Cpu {
+        profile.is_software_cpu = true;
+        bevy::log::warn!(
+            "Software GPU adapter detected ({} / {:?}). Stepping down initial VoxelRenderSettings (render_scale=0.45, reflection_rays=false, shadow_rays=false) for interactive CPU ray-marching.",
+            info.name,
+            info.backend,
+        );
+        settings.render_scale = settings.render_scale.min(0.45);
+        settings.reflection_rays = false;
+        settings.shadow_rays = false;
+        settings.lod_threshold = settings.lod_threshold.max(3.0);
+    } else {
+        profile.is_software_cpu = false;
+        bevy::log::info!(
+            "Hardware GPU adapter active: {} ({:?}, {:?})",
+            info.name,
+            info.device_type,
+            info.backend,
         );
     }
 }

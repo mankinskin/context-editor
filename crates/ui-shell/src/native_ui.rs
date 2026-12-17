@@ -120,11 +120,13 @@ impl Plugin for NativeUiPlugin {
 struct NativeUi {
     document: DioxusDocument,
     painter: VelloCpuImageRenderer,
+    pixel_buf: Vec<u8>,
     size: UVec2,
     scale: f32,
     dirty: bool,
     buttons: MouseEventButtons,
     cursor: Option<Vec2>,
+    was_over_panel: bool,
     mouse_captured: bool,
     keyboard: ButtonInput<KeyCode>,
     epoch: Instant,
@@ -182,11 +184,13 @@ fn setup(world: &mut World) -> Result {
     world.insert_non_send_resource(NativeUi {
         document,
         painter: VelloCpuImageRenderer::new(size.x, size.y),
+        pixel_buf: Vec::new(),
         size,
         scale: window.scale_factor(),
         dirty: true,
         buttons: MouseEventButtons::None,
         cursor: None,
+        was_over_panel: false,
         mouse_captured: false,
         keyboard: ButtonInput::default(),
         epoch: Instant::now(),
@@ -330,11 +334,14 @@ fn handle_input(
             mods,
         };
         if ui.cursor != Some(position) {
-            ui.document
-                .handle_ui_event(UiEvent::MouseMove(event.clone()));
+            if over_panel || ui.was_over_panel || ui.mouse_captured {
+                ui.document
+                    .handle_ui_event(UiEvent::MouseMove(event.clone()));
+                ui.dirty = true;
+            }
             ui.cursor = Some(position);
-            ui.dirty = true;
         }
+        ui.was_over_panel = over_panel;
         for input in mouse_events.read() {
             let button = match input.button {
                 MouseButton::Left => MouseEventButton::Main,
@@ -347,8 +354,10 @@ fn handle_input(
             let mask = MouseEventButtons::from(button);
             let pressed = input.state == ButtonState::Pressed;
             if pressed && !over_panel && !ui.mouse_captured {
-                ui.document.clear_focus();
-                ui.dirty = true;
+                if ui.document.get_focussed_node_id().is_some() {
+                    ui.document.clear_focus();
+                    ui.dirty = true;
+                }
                 continue;
             }
             if pressed && over_panel {
@@ -513,10 +522,10 @@ fn paint(
         document,
         painter,
         scale,
+        pixel_buf,
         ..
     } = &mut *ui;
     painter.reset();
-    let mut pixels = Vec::new();
     painter.render_to_vec(
         |scene| {
             blitz_paint::paint_scene(
@@ -527,22 +536,30 @@ fn paint(
                 size.y,
             )
         },
-        &mut pixels,
+        pixel_buf,
     );
     // Vello produces premultiplied RGBA; Bevy's sprite material expects straight alpha.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixel_buf.chunks_exact_mut(4) {
         let alpha = u32::from(pixel[3]);
-        if alpha > 0 && alpha < 255 {
-            for channel in &mut pixel[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha)
-                    .min(255) as u8;
-            }
+        if alpha == 255 {
+            continue;
+        }
+        if alpha == 0 {
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
+            continue;
+        }
+        for channel in &mut pixel[..3] {
+            *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha)
+                .min(255) as u8;
         }
     }
-    images
+    let image = images
         .get_mut(&texture.0)
-        .ok_or("native UI image is missing")?
-        .data = Some(pixels);
+        .ok_or("native UI image is missing")?;
+    let dst = image.data.get_or_insert_with(Vec::new);
+    std::mem::swap(dst, pixel_buf);
     ui.dirty = false;
     Ok(())
 }

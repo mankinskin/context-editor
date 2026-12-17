@@ -1231,21 +1231,30 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
     };
     scene_entities.sort_by(|a, b| a.name.cmp(&b.name));
 
-    let editor = world.resource::<EditorState>();
-    let gizmo = world.resource::<GizmoSettings>();
-    let rig = world.resource::<CameraRigSettings>();
-    let undo = world.resource::<VoxelUndoStack>();
-    let t_undo = world.resource::<TransformUndoStack>();
-    let slot = world.resource::<SavedSvoSlot>();
-    let selected = world.resource::<SelectedEntities>();
-    let registry = world.resource::<InspectableRegistry>();
-    let log_ring = world.resource::<LogRingBuffer>();
-
-    let mut inspector_sections = registry.snapshot_for_slot(
-        world,
-        &LEVEL_EDITOR_EDIT_SCENE,
-        "right_inspector",
-    );
+    let mut inspector_sections = {
+        let registry = world.resource::<InspectableRegistry>();
+        let mut sections = registry.snapshot_for_slot(
+            world,
+            &LEVEL_EDITOR_EDIT_SCENE,
+            "right_inspector",
+        );
+        // Append selected entity foreign component sections (Transform / DirectionalLight / VoxelVolumeInstance / PlayerPawn).
+        for extra_id in [
+            "selected_transform",
+            "selected_directional_light",
+            "selected_voxel_volume",
+            "selected_player_character",
+        ] {
+            if let Some(sec) = registry
+                .snapshot(world)
+                .into_iter()
+                .find(|s| s.id == extra_id)
+            {
+                sections.push(sec);
+            }
+        }
+        sections
+    };
 
     // Avoid 60 FPS PropertyGrid churn from FrameMetrics & TlasStats: keep
     // previous values between 200ms telemetry ticks.
@@ -1270,36 +1279,24 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         }
     }
 
-    // Append selected entity foreign component sections (Transform / DirectionalLight / VoxelVolumeInstance / PlayerPawn).
-    for extra_id in [
-        "selected_transform",
-        "selected_directional_light",
-        "selected_voxel_volume",
-        "selected_player_character",
-    ] {
-        if let Some(sec) = registry
-            .snapshot(world)
-            .into_iter()
-            .find(|s| s.id == extra_id)
-        {
-            inspector_sections.push(sec);
-        }
-    }
+    let (selected_is_voxel_volume, selected_volume_sockets) = {
+        let selected = world.resource::<SelectedEntities>();
+        selected
+            .primary()
+            .and_then(|e| world.get::<voxel_svo::VoxelVolumeInstance>(e))
+            .map(|inst| {
+                let sockets = world
+                    .get_resource::<Assets<voxel_svo::VoxelVolumeAsset>>()
+                    .and_then(|a| a.get(&inst.asset))
+                    .map(|a| a.sockets.iter().map(|s| s.name.clone()).collect())
+                    .unwrap_or_default();
+                (true, sockets)
+            })
+            .unwrap_or((false, Vec::new()))
+    };
 
-    let (selected_is_voxel_volume, selected_volume_sockets) = selected
-        .primary()
-        .and_then(|e| world.get::<voxel_svo::VoxelVolumeInstance>(e))
-        .map(|inst| {
-            let sockets = world
-                .get_resource::<Assets<voxel_svo::VoxelVolumeAsset>>()
-                .and_then(|a| a.get(&inst.asset))
-                .map(|a| a.sockets.iter().map(|s| s.name.clone()).collect())
-                .unwrap_or_default();
-            (true, sockets)
-        })
-        .unwrap_or((false, Vec::new()));
-
-    let logs = log_ring
+    let logs = world
+        .resource::<LogRingBuffer>()
         .snapshot()
         .into_iter()
         .map(|r| LogEntry {
@@ -1313,6 +1310,90 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
             timestamp: r.timestamp,
         })
         .collect();
+
+    let prev_snap = editor_bridge().state.snapshot();
+    let sim_active = world
+        .get_resource::<sim_core::SimControl>()
+        .map_or(false, |c| c.active);
+    let sim_paused = world
+        .get_resource::<sim_core::SimControl>()
+        .map_or(true, |c| c.paused);
+    let sim_speed = world
+        .get_resource::<sim_core::SimControl>()
+        .map_or(1.0, |c| c.speed_multiplier);
+    let sim_tick_now = world
+        .get_resource::<sim_core::SimTelemetry>()
+        .map_or(0, |t| t.tick);
+    let terrain_edits_len = world
+        .get_resource::<sim_core::SimWorldRes>()
+        .map_or(0, |s| s.0.terrain_edits.ops().len());
+
+    let flush_sim_now = {
+        let mut throttle = world.resource_mut::<TelemetryThrottle>();
+        let edits_changed = terrain_edits_len != throttle.last_terrain_edits_len;
+        throttle.last_terrain_edits_len = terrain_edits_len;
+        telemetry_tick
+            || edits_changed
+            || (sim_tick_now == 0 && prev_snap.sim_tick != 0)
+            || prev_snap.sim_active != sim_active
+            || prev_snap.sim_paused != sim_paused
+            || prev_snap.sim_speed != sim_speed
+    };
+
+    let (
+        sim_tick,
+        sim_time_of_day,
+        sim_day_of_year,
+        sim_year,
+        sim_season,
+        sim_solar_mult,
+        sim_work_mult,
+        sim_growth_mult,
+        sim_state_hash,
+        sim_surface_readout,
+    ) = if flush_sim_now {
+        let tel = world.get_resource::<sim_core::SimTelemetry>();
+        (
+            tel.map_or(0, |t| t.tick),
+            tel.map_or(0.30, |t| (t.time_of_day * 1000.0).round() / 1000.0),
+            tel.map_or(0, |t| t.day_of_year),
+            tel.map_or(1, |t| t.year),
+            tel.and_then(|t| t.season)
+                .map_or_else(|| "Spring".to_string(), |s| s.label().to_string()),
+            tel.map_or(0.5, |t| {
+                (t.multipliers.diurnal_solar_mult * 100.0).round() / 100.0
+            }),
+            tel.map_or(1.0, |t| {
+                (t.multipliers.diurnal_work_mult * 100.0).round() / 100.0
+            }),
+            tel.map_or(1.0, |t| {
+                (t.multipliers.seasonal_growth_mult * 100.0).round() / 100.0
+            }),
+            tel.map_or(0, |t| t.state_hash),
+            compute_surface_readout(world),
+        )
+    } else {
+        (
+            prev_snap.sim_tick,
+            prev_snap.sim_time_of_day,
+            prev_snap.sim_day_of_year,
+            prev_snap.sim_year,
+            prev_snap.sim_season.clone(),
+            prev_snap.sim_solar_mult,
+            prev_snap.sim_work_mult,
+            prev_snap.sim_growth_mult,
+            prev_snap.sim_state_hash,
+            prev_snap.sim_surface_readout.clone(),
+        )
+    };
+
+    let editor = world.resource::<EditorState>();
+    let gizmo = world.resource::<GizmoSettings>();
+    let rig = world.resource::<CameraRigSettings>();
+    let undo = world.resource::<VoxelUndoStack>();
+    let t_undo = world.resource::<TransformUndoStack>();
+    let slot = world.resource::<SavedSvoSlot>();
+    let selected = world.resource::<SelectedEntities>();
 
     let next = LevelEditorSnapshot {
         editor_enabled: editor.enabled,
@@ -1365,46 +1446,17 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         blueprint_spawn_as_entity: slot.blueprint_spawn_as_entity,
         inspector_sections,
         logs,
-        sim_active: world
-            .get_resource::<sim_core::SimControl>()
-            .map_or(false, |c| c.active),
-        sim_paused: world
-            .get_resource::<sim_core::SimControl>()
-            .map_or(true, |c| c.paused),
-        sim_speed: world
-            .get_resource::<sim_core::SimControl>()
-            .map_or(1.0, |c| c.speed_multiplier),
-        sim_tick: world
-            .get_resource::<sim_core::SimTelemetry>()
-            .map_or(0, |t| t.tick),
-        sim_time_of_day: world
-            .get_resource::<sim_core::SimTelemetry>()
-            .map_or(0.30, |t| (t.time_of_day * 1000.0).round() / 1000.0),
-        sim_day_of_year: world
-            .get_resource::<sim_core::SimTelemetry>()
-            .map_or(0, |t| t.day_of_year),
-        sim_year: world
-            .get_resource::<sim_core::SimTelemetry>()
-            .map_or(1, |t| t.year),
-        sim_season: world
-            .get_resource::<sim_core::SimTelemetry>()
-            .and_then(|t| t.season)
-            .map_or_else(|| "Spring".to_string(), |s| s.label().to_string()),
-        sim_solar_mult: world
-            .get_resource::<sim_core::SimTelemetry>()
-            .map_or(0.5, |t| {
-                (t.multipliers.diurnal_solar_mult * 100.0).round() / 100.0
-            }),
-        sim_work_mult: world
-            .get_resource::<sim_core::SimTelemetry>()
-            .map_or(1.0, |t| {
-                (t.multipliers.diurnal_work_mult * 100.0).round() / 100.0
-            }),
-        sim_growth_mult: world
-            .get_resource::<sim_core::SimTelemetry>()
-            .map_or(1.0, |t| {
-                (t.multipliers.seasonal_growth_mult * 100.0).round() / 100.0
-            }),
+        sim_active,
+        sim_paused,
+        sim_speed,
+        sim_tick,
+        sim_time_of_day,
+        sim_day_of_year,
+        sim_year,
+        sim_season,
+        sim_solar_mult,
+        sim_work_mult,
+        sim_growth_mult,
         sim_entity_count: world
             .get_resource::<sim_core::SimTelemetry>()
             .map_or(0, |t| t.entity_count),
@@ -1419,14 +1471,12 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         sim_voxel_scale: world
             .get_resource::<voxel_svo::WorldGenConfig>()
             .map_or(0.5, |c| c.voxel_scale),
-        sim_state_hash: world
-            .get_resource::<sim_core::SimTelemetry>()
-            .map_or(0, |t| t.state_hash),
+        sim_state_hash,
         sim_show_sector_grid: slot.sim_show_sector_grid,
-        sim_surface_readout: compute_surface_readout(world),
+        sim_surface_readout,
     };
 
-    if editor_bridge().state.snapshot() != next {
+    if prev_snap != next {
         world.resource::<UiState<LevelEditorSnapshot>>().set(next);
     }
 }

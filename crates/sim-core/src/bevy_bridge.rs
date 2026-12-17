@@ -427,17 +427,17 @@ fn step_sim_world_system(
     mut control: ResMut<SimControl>,
     world_cfg: Res<WorldGenConfig>,
 ) {
-    if !control.active {
+    if !control.active || (control.paused && !control.step_once_requested) {
         return;
     }
 
-    let geology = world_cfg.geology();
-    let edits_snapshot = sim.0.terrain_edits.clone();
-    let terrain = GeologyTerrainQuery::new(&geology, &edits_snapshot);
     let dt_tick = sim.0.clock.dt_secs();
 
     if control.step_once_requested {
         control.step_once_requested = false;
+        let geology = world_cfg.geology();
+        let edits_snapshot = sim.0.terrain_edits.clone();
+        let terrain = GeologyTerrainQuery::new(&geology, &edits_snapshot);
         sim.0.step(&terrain);
         if control
             .pause_at_tick
@@ -452,6 +452,14 @@ fn step_sim_world_system(
         // Clamp frame delta to avoid spiral of death when returning from background tabs.
         let frame_dt = time.delta_secs().min(0.1) * speed;
         control.accumulator_secs += frame_dt;
+
+        if control.accumulator_secs < dt_tick {
+            return;
+        }
+
+        let geology = world_cfg.geology();
+        let edits_snapshot = sim.0.terrain_edits.clone();
+        let terrain = GeologyTerrainQuery::new(&geology, &edits_snapshot);
 
         let mut steps = 0u32;
         while control.accumulator_secs >= dt_tick && steps < 8 {

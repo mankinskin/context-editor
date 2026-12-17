@@ -195,6 +195,15 @@ impl PlacementSuitability {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RaycastCacheKey {
+    cursor_bits: [u32; 2],
+    cam_matrix_bits: [u32; 16],
+    tick: u64,
+    terrain_ops_len: usize,
+    entities_len: usize,
+}
+
 #[derive(Resource)]
 pub struct RtsSelectionState {
     pub selected_units: Vec<SimEntityId>,
@@ -207,6 +216,7 @@ pub struct RtsSelectionState {
     pub build_drawer_open: bool,
     pub hover_pick: PickTarget,
     pub hover_world_pos: Option<Vec3>,
+    pub hover_raycast_cache: Option<(RaycastCacheKey, PickTarget, Option<Vec3>)>,
     pub marquee_start: Option<Vec2>,
     pub marquee_current: Option<Vec2>,
     pub prev_camera_mode: Option<CameraModeKind>,
@@ -226,6 +236,7 @@ impl Default for RtsSelectionState {
             build_drawer_open: false,
             hover_pick: PickTarget::None,
             hover_world_pos: None,
+            hover_raycast_cache: None,
             marquee_start: None,
             marquee_current: None,
             prev_camera_mode: None,
@@ -759,18 +770,38 @@ pub fn update_econ_rts(
         *stream_pending = generated > 0 || evicted > 0;
     }
 
-    // 5. True 3D `PickTarget` raycast under cursor.
+    // 5. True 3D `PickTarget` raycast under cursor (cached across unchanged frames).
     sel.hover_pick = PickTarget::None;
     sel.hover_world_pos = None;
     let cursor_pos = windows.single().ok().and_then(|w| w.cursor_position());
+    let mouse_edge = mouse.get_just_pressed().len() > 0 || mouse.get_just_released().len() > 0;
     if !gate.pointer_over_ui {
         if let (Some(cursor), Ok((cam, cam_tf, _))) = (cursor_pos, camera_q.single()) {
-            if let Ok(ray) = cam.viewport_to_world(cam_tf, cursor) {
-                let pick = raycast_pick_target_bevy(ray, 512.0, origin, cfg, &sim.0);
-                sel.hover_pick = pick;
-                if let Some(wp) = pick.world_pos() {
-                    let [wx, wy, wz] = wp.to_meters_f64();
-                    sel.hover_world_pos = Some(Vec3::new(wx as f32, wy as f32, wz as f32));
+            let key = RaycastCacheKey {
+                cursor_bits: [cursor.x.to_bits(), cursor.y.to_bits()],
+                cam_matrix_bits: cam_tf.to_matrix().to_cols_array().map(f32::to_bits),
+                tick: sim.0.clock.tick,
+                terrain_ops_len: sim.0.terrain_edits.ops().len(),
+                entities_len: sim.0.entities.active_count(),
+            };
+            if !mouse_edge {
+                if let Some((cached_key, cached_pick, cached_wp)) = sel.hover_raycast_cache {
+                    if cached_key == key {
+                        sel.hover_pick = cached_pick;
+                        sel.hover_world_pos = cached_wp;
+                    }
+                }
+            }
+            if sel.hover_raycast_cache.as_ref().map(|(k, _, _)| *k) != Some(key) || mouse_edge {
+                if let Ok(ray) = cam.viewport_to_world(cam_tf, cursor) {
+                    let pick = raycast_pick_target_bevy(ray, 512.0, origin, cfg, &sim.0);
+                    let world_pos = pick.world_pos().map(|wp| {
+                        let [wx, wy, wz] = wp.to_meters_f64();
+                        Vec3::new(wx as f32, wy as f32, wz as f32)
+                    });
+                    sel.hover_pick = pick;
+                    sel.hover_world_pos = world_pos;
+                    sel.hover_raycast_cache = Some((key, pick, world_pos));
                 }
             }
         }
@@ -1059,6 +1090,7 @@ pub fn update_econ_rts(
 }
 
 pub fn push_rts_snapshot(
+    time: Res<Time>,
     sim: Res<SimWorldRes>,
     control: Res<SimControl>,
     telemetry: Res<SimTelemetry>,
@@ -1069,6 +1101,7 @@ pub fn push_rts_snapshot(
     rig: Res<CameraRigSettings>,
     sel: Res<RtsSelectionState>,
     ui_state: Res<UiState<RtsSnapshot>>,
+    mut accum: Local<f32>,
 ) {
     let mut retinue_used = 0usize;
     for i in 0..sim.0.entities.capacity_len() {
@@ -1182,7 +1215,43 @@ pub fn push_rts_snapshot(
         is_possessed: rig.mode == CameraModeKind::ThirdPersonFollow,
         is_first_person: rig.first_person,
     };
-    if bridge().state.snapshot() != next {
+    let prev = bridge().state.snapshot();
+    if prev == next {
+        return;
+    }
+    let interactive_changed = prev.paused != next.paused
+        || prev.speed != next.speed
+        || prev.day_of_year != next.day_of_year
+        || prev.year != next.year
+        || prev.season != next.season
+        || prev.solar_mult != next.solar_mult
+        || prev.work_mult != next.work_mult
+        || prev.growth_mult != next.growth_mult
+        || prev.entity_count != next.entity_count
+        || prev.selected_count != next.selected_count
+        || prev.grid_snap != next.grid_snap
+        || prev.open_world != next.open_world
+        || prev.placement_label != next.placement_label
+        || prev.loaded_regions != next.loaded_regions
+        || prev.protagonist_id != next.protagonist_id
+        || prev.protagonist_mode != next.protagonist_mode
+        || prev.protagonist_stance != next.protagonist_stance
+        || prev.retinue_used != next.retinue_used
+        || prev.retinue_cap != next.retinue_cap
+        || prev.selected_summary != next.selected_summary
+        || prev.build_drawer_open != next.build_drawer_open
+        || prev.placing_archetype != next.placing_archetype
+        || prev.placement_yaw_deg != next.placement_yaw_deg
+        || prev.placement_suitability != next.placement_suitability
+        || prev.marquee_rect != next.marquee_rect
+        || prev.palette_open != next.palette_open
+        || prev.is_possessed != next.is_possessed
+        || prev.is_first_person != next.is_first_person
+        || next.tick == 0;
+
+    *accum += time.delta_secs();
+    if interactive_changed || *accum >= 0.125 {
+        *accum = 0.0;
         ui_state.set(next);
     }
 }
