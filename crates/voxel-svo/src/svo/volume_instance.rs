@@ -37,6 +37,10 @@ pub const VOLUME_FLAG_CAST_SHADOWS: u32 = 1 << 0;
 pub const VOLUME_FLAG_ENABLE_RAY_BEND: u32 = 1 << 1;
 /// Entity participates in Rapier compound collider generation.
 pub const VOLUME_FLAG_COLLIDABLE: u32 = 1 << 2;
+/// Blueprint / placement preview ghost tint & grid overlay.
+pub const VOLUME_FLAG_GHOST: u32 = 1 << 3;
+/// Selection / hover highlight rim & emissive accent.
+pub const VOLUME_FLAG_HIGHLIGHT: u32 = 1 << 4;
 
 /// Default instance flags: casts shadows and generates colliders.
 pub const VOLUME_FLAGS_DEFAULT: u32 =

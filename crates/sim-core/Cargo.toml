@@ -14,6 +14,7 @@ bevy = [
 ]
 
 [dependencies]
+world-geo = { workspace = true }
 glam = { version = "0.30", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
@@ -23,3 +24,10 @@ bevy = { version = "0.18", default-features = false, features = ["bevy_pbr", "be
 kernel-introspect = { path = "../kernel-introspect", optional = true }
 voxel-svo = { path = "../voxel-svo", default-features = false, optional = true }
 voxel-render = { path = "../voxel-render", optional = true }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "sim_tick"
+harness = false

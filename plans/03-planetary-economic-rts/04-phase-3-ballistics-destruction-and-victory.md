@@ -25,7 +25,7 @@ Introduce physically plausible real-time melee/ranged combat, **live surface ter
   - Morale shock & `Surrendered` state (connecting directly into `P2`'s prisoner persuasion/assimilation pipeline) + settlement vassalage/conquest keeping civilian populations intact (with post-conquest resentment vs. garrison/prosperity pacification).
   - Destroying or breaching a carrier, chest, or storage structure spills/exposes its physical `ItemStack`s (including coins) on the ground so raiding haulers can carry loot back to their own stockpiles.
 - **Configurable Ambition & Win Conditions:**
-  - Target Goal / Prosperity (population, wealth, structure, or assimilated-settlement threshold), Regicide / Leader Defeat (with configurable protagonist succession vs. permadeath), and Dominion / Annihilation.
+  - Target Goal / Prosperity (population, wealth, structure, or assimilated-settlement threshold), Regicide / Leader Defeat (protagonist defeat defaults to **knockout / capture / ransom / debt-labor** loops rather than instant permadeath, with optional permadeath/succession toggle), and Dominion / Annihilation (respecting settlement `Legitimacy / Consent`).
 - **Canonical Scenarios:** `04_ballistics_and_knockback`, `05_raid_and_loot`, and `06_win_conditions`.
 
 ### 2. `apps/econ-rts` & `apps/level-editor`

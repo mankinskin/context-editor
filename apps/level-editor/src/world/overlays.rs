@@ -267,3 +267,110 @@ pub(super) fn draw_svo_wireframe_overlay(
         }
     }
 }
+
+/// Draw `64m × 64m` [`sim_core::SectorId`] boundaries around the camera focus
+/// onto the 3D terrain via [`DiagramDrawBuffer`] when toggled in the Simulation
+/// debugger panel.
+pub(super) fn draw_sim_sector_grid(
+    slot: Res<SavedSvoSlot>,
+    rig: Res<editor_tools::camera_rig::CameraRigSettings>,
+    origin: Option<Res<sim_core::FloatingOrigin>>,
+    world_cfg: Option<Res<voxel_svo::WorldGenConfig>>,
+    sim: Option<Res<sim_core::SimWorldRes>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    diagram: Option<ResMut<DiagramDrawBuffer>>,
+) {
+    if !slot.sim_show_sector_grid {
+        return;
+    }
+    let (Some(origin), Some(world_cfg), Some(sim), Some(mut diagram)) =
+        (origin, world_cfg, sim, diagram)
+    else {
+        return;
+    };
+
+    let focus_render = if rig.mode
+        == editor_tools::camera_rig::CameraModeKind::OrbitFocus
+    {
+        rig.orbit_target
+    } else if let Some(cam_tf) = cameras.iter().next() {
+        cam_tf.translation() + cam_tf.forward() * 16.0
+    } else {
+        rig.orbit_target
+    };
+
+    let focus_wp =
+        sim_core::render_vec3_to_world_pos(focus_render, &origin, &world_cfg);
+    let geology = world_cfg.geology();
+    let sector_size_fp =
+        sim_core::DEFAULT_SECTOR_SIZE_M * sim_core::fixed_math::FIXED_SCALE;
+    let center_sector = geology
+        .config
+        .topology
+        .sector_id_of(focus_wp, sector_size_fp);
+
+    let sample_render = |x_fp: i64, z_fp: i64| -> Vec3 {
+        let wp = sim_core::WorldPos::new(x_fp, 0, z_fp);
+        let y_fp = geology
+            .sample_surface(wp, &sim.0.terrain_edits)
+            .map(|s| s.ground_y.max(s.water_surface_y))
+            .unwrap_or(0);
+        let mut r = sim_core::world_pos_to_render_vec3(
+            sim_core::WorldPos::new(x_fp, y_fp, z_fp),
+            &origin,
+            &world_cfg,
+        );
+        r.y += 0.25;
+        r
+    };
+
+    const SEGMENTS: i64 = 8;
+    for dz in -2..=2 {
+        for dx in -2..=2 {
+            let gx = center_sector.gx + dx;
+            let gz = center_sector.gz + dz;
+            let is_center = dx == 0 && dz == 0;
+            let color = if is_center {
+                LinearRgba::new(0.25, 0.95, 1.0, 0.95)
+            } else {
+                LinearRgba::new(0.35, 0.72, 0.95, 0.45)
+            };
+            let x0 = (gx as i64) * sector_size_fp;
+            let z0 = (gz as i64) * sector_size_fp;
+            let x1 = x0 + sector_size_fp;
+            let z1 = z0 + sector_size_fp;
+            let step = sector_size_fp / SEGMENTS;
+
+            for i in 0..SEGMENTS {
+                let s0 = i * step;
+                let s1 = (i + 1) * step;
+                // North/South edges
+                diagram.line(
+                    sample_render(x0 + s0, z0),
+                    sample_render(x0 + s1, z0),
+                    color,
+                    false,
+                );
+                diagram.line(
+                    sample_render(x0 + s0, z1),
+                    sample_render(x0 + s1, z1),
+                    color,
+                    false,
+                );
+                // West/East edges
+                diagram.line(
+                    sample_render(x0, z0 + s0),
+                    sample_render(x0, z0 + s1),
+                    color,
+                    false,
+                );
+                diagram.line(
+                    sample_render(x1, z0 + s0),
+                    sample_render(x1, z0 + s1),
+                    color,
+                    false,
+                );
+            }
+        }
+    }
+}

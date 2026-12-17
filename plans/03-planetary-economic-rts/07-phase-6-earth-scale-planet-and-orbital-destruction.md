@@ -13,8 +13,8 @@ Unlock the full **Earth-scale (`R ≈ 6,371 km`) destructible voxel planet**—e
 
 ## Deliverables
 
-### 1. Planetary Topology & Floating-Origin Rendering (`crates/sim-core`, `crates/camera-rig`, `crates/voxel-render`)
-- **Active `CubeSpherePlanet` Topology:** 6 pole-free quadtree faces (`R ≈ 6,371 km` default, configurable) driving `SurfaceFrame` normals, local gravity `-normal_up`, and per-hemisphere `SimClock::multipliers_at(normal)` daylight/seasons.
+### 1. Planetary Topology & Floating-Origin Rendering (`crates/world-geo`, `crates/sim-core`, `crates/camera-rig`, `crates/voxel-render`)
+- **Active `CubeSpherePlanet` Topology (`crates/world-geo`):** 6 pole-free quadtree faces (`R ≈ 6,371 km` default, configurable) driving `SurfaceFrame` normals, local gravity `-normal_up`, and per-hemisphere `SimClock::multipliers_at(normal)` daylight/seasons—shared acyclically by `crates/voxel-svo` (`BrickPool` / `TerrainEditOp` BVH) and `crates/sim-core`.
 - **Camera-Relative Floating-Origin GPU Pipeline:** Subtract `camera_world_pos` in `i64`/`f64` before GPU upload so ray-marching and instanced transforms always run in high-precision camera-local `f32` space.
 - **Logarithmic `CameraRigMode::PlanetaryZoom`:** Exponential altitude scaling from `1m` surface detail to `50,000+ km` orbit with Reverse-Z infinite projection (zero Z-fighting).
 

@@ -1,0 +1,10 @@
+id = "be8ceab5-52e6-4442-bec1-71b848314f2c"
+created_at = "2026-12-16T22:43:46.119543011+00:00"
+title = "crates/camera-rig — Multi-Mode 3D Camera Rig (Possession ↔ Strategic Orbit)"
+state = "draft"
+code_refs = [{ kind = "enum_variant", file = "crates/camera-rig/src/lib.rs", symbol = "CameraModeKind::ThirdPersonFollow", line_start = 78, line_end = 85 }, { kind = "field", file = "crates/camera-rig/src/lib.rs", symbol = "CameraRigSettings::orbit_allow_rmb", line_start = 153, line_end = 188 }, { kind = "field", file = "crates/camera-rig/src/lib.rs", symbol = "CameraRigSettings::orbit_allow_mmb", line_start = 155, line_end = 188 }, { kind = "field", file = "crates/camera-rig/src/lib.rs", symbol = "CameraRigSettings::max_orbit_distance", line_start = 150, line_end = 151 }, { kind = "fn", file = "crates/camera-rig/src/lib.rs", symbol = "handoff_third_person_to_orbit", line_start = 280, line_end = 287 }, { kind = "fn", file = "crates/camera-rig/src/lib.rs", symbol = "handoff_orbit_to_third_person", line_start = 290, line_end = 297 }]
+component = "camera-rig"
+parent = "485b8943-101e-4a5d-a5ba-4e42252991c7"
+scope = "public"
+slug = "context-editor/kernel/camera-rig"
+type = "specification"

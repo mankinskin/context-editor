@@ -46,7 +46,9 @@ struct RayMarchUniforms {
     instance_count:     u32,      //  4 bytes — active dynamic VoxelVolumeInstance count
     secondary_lod_bias: f32,      //  4 bytes — cone-widening multiplier for secondary rays
     _pad3c:             u32,      //  4 bytes (explicit alignment to 16-byte boundary)
-}                              // Total: 224 bytes
+    env_wind_time:      vec4f,    // 16 bytes — [wind_x, wind_z, time_secs, fog_density]
+    env_weather:        vec4f,    // 16 bytes — [rain_intensity, water_caustics_strength, pad0, pad1]
+}                              // Total: 256 bytes
 
 // SVO coordinate transform (matches Rust `SvoTransformData`, Phase 4a: page_depth added)
 struct SvoTransform {
@@ -129,6 +131,20 @@ const OPAQUE_THRESHOLD: f32 = 0.99;
 const BACKGROUND_R: f32 = 0.12;
 const BACKGROUND_G: f32 = 0.14;
 const BACKGROUND_B: f32 = 0.18;
+
+fn eval_sky_color(rd_world: vec3f) -> vec3f {
+    if uniforms.env_weather.y <= 0.01 {
+        return vec3f(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B);
+    }
+    let up_t = clamp(rd_world.y * 0.85 + 0.15, 0.0, 1.0);
+    let sun_scale = clamp(uniforms.light_color / 2.4, vec3f(0.15), vec3f(1.15));
+    let horizon = vec3f(0.58, 0.75, 0.92) * sun_scale;
+    let zenith  = vec3f(0.20, 0.46, 0.84) * sun_scale;
+    var sky = mix(horizon, zenith, pow(up_t, 0.7));
+    let sun_dot = max(dot(normalize(rd_world), normalize(uniforms.light_dir)), 0.0);
+    sky += vec3f(1.0, 0.92, 0.76) * pow(sun_dot, 32.0) * 0.35 * sun_scale;
+    return sky;
+}
 
 // Phase 2b/4 feature flag bit positions (must match `VoxelRenderSettings::feature_flags()`).
 const FEAT_SHADOW_RAYS:    u32 = 2u;   // Phase 2b: shadow ray per primary hit
@@ -917,6 +933,29 @@ fn svo_trace_occlusion(
 // ---------------------------------------------------------------------------
 
 const INST_FLAG_CAST_SHADOWS: u32 = 1u;
+const INST_FLAG_GHOST:        u32 = 8u;
+const INST_FLAG_HIGHLIGHT:    u32 = 16u;
+
+fn shade_instance_flags(
+    base_col:   vec3f,
+    p_svo:      vec3f,
+    local_nrm:  vec3f,
+    rd_svo_u:   vec3f,
+    inst:       GpuVoxelInstance,
+) -> vec3f {
+    var col = base_col;
+    if (inst.flags & INST_FLAG_GHOST) != 0u {
+        let p_vox = p_svo * f32(1u << min(inst.max_depth, 10u));
+        let grid  = abs(fract(p_vox) - vec3f(0.5));
+        let edge  = select(0.0, 1.0, max(max(grid.x, grid.y), grid.z) > 0.43);
+        col = mix(col * vec3f(0.35, 0.78, 1.0), vec3f(0.55, 0.95, 1.0), 0.35 + edge * 0.45);
+    }
+    if (inst.flags & INST_FLAG_HIGHLIGHT) != 0u {
+        let rim = pow(1.0 - max(dot(local_nrm, -rd_svo_u), 0.0), 2.0);
+        col = mix(col, vec3f(1.0, 0.85, 0.25), 0.18 + rim * 0.55);
+    }
+    return col;
+}
 
 fn tlas_ray_aabb(
     ro:     vec3f,
@@ -1031,7 +1070,14 @@ fn traverse_svo_local(
             if leaf_hit {
                 let nrm_mat = mat3x3f(inst.nrm_col0.xyz, inst.nrm_col1.xyz, inst.nrm_col2.xyz);
                 let w_nrm   = normalize(nrm_mat * local_nrm);
-                let col     = unpack_base_color(cd) * inst.tint.rgb;
+                let p_hit   = ro_svo + rd_svo_u * t_entry;
+                let col     = shade_instance_flags(
+                    unpack_base_color(cd) * inst.tint.rgb,
+                    p_hit,
+                    local_nrm,
+                    rd_svo_u,
+                    inst,
+                );
                 return TraversalResult(
                     true,
                     col,
@@ -1073,7 +1119,14 @@ fn traverse_svo_local(
                 let nrm_mat = mat3x3f(inst.nrm_col0.xyz, inst.nrm_col1.xyz, inst.nrm_col2.xyz);
                 let local_n = box_entry_normal(ro_svo, inv_rd, entry.aabb_min, entry.aabb_min + vec3f(entry.aabb_size));
                 let w_nrm   = normalize(nrm_mat * local_n);
-                let col     = unpack_base_color(cd) * inst.tint.rgb;
+                let p_hit   = ro_svo + rd_svo_u * t_enter;
+                let col     = shade_instance_flags(
+                    unpack_base_color(cd) * inst.tint.rgb,
+                    p_hit,
+                    local_n,
+                    rd_svo_u,
+                    inst,
+                );
                 return TraversalResult(
                     true,
                     col,
@@ -1405,7 +1458,8 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     if !result.hit {
-        textureStore(color_texture, pixel_coord, vec4f(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B, 1.0));
+        let sky_col = eval_sky_color(rd_world);
+        textureStore(color_texture, pixel_coord, vec4f(sky_col, 1.0));
         depth_buffer[pixel_idx] = 0.0;  // far plane in infinite reverse-Z
         return;
     }
@@ -1492,7 +1546,32 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
         }
 
         // ---- PBR shading (Phase 3a — Cook-Torrance/GGX) ----
-        let pbr_mat  = Material(base_col, bounce_result.roughness, bounce_result.metallic);
+        // Analytical wind-rippled groundcover & water shimmer (only active when RTS env is active).
+        var shaded_col = base_col;
+        let wind_vec   = uniforms.env_wind_time.xy;
+        if (abs(wind_vec.x) + abs(wind_vec.y)) > 0.001
+            && normal.y > 0.85
+            && base_col.g > base_col.r
+            && base_col.g > base_col.b
+        {
+            let t_raw_w = bounce_result.t_hit * svo_tf.world_size;
+            let hit_w   = bounce_ro_world + bounce_rd_world * t_raw_w;
+            let wave    = sin(dot(hit_w.xz, wind_vec) * 0.45 - uniforms.env_wind_time.z * 2.5);
+            shaded_col  = clamp(base_col * (1.0 + wave * 0.06), vec3f(0.0), vec3f(1.0));
+        } else if uniforms.env_weather.y > 0.01
+            && normal.y > 0.85
+            && base_col.b > base_col.r * 1.4
+            && base_col.b > base_col.g * 1.1
+        {
+            let t_raw_w = bounce_result.t_hit * svo_tf.world_size;
+            let hit_w   = bounce_ro_world + bounce_rd_world * t_raw_w;
+            let t_anim  = uniforms.env_wind_time.z * 2.2;
+            let ripple  = sin(hit_w.x * 1.3 + t_anim) * cos(hit_w.z * 1.1 - t_anim * 0.8);
+            let caustic = max(ripple, 0.0) * 0.14 * uniforms.env_weather.y;
+            shaded_col  = clamp(base_col + vec3f(0.08, 0.18, 0.24) * caustic, vec3f(0.0), vec3f(1.0));
+        }
+
+        let pbr_mat  = Material(shaded_col, bounce_result.roughness, bounce_result.metallic);
         let view_dir = -normalize(bounce_rd);  // surface → ray origin direction
         let pbr_lit  = evaluate_pbr(
             pbr_mat,
@@ -1501,14 +1580,19 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             normalize(uniforms.light_dir),
             uniforms.light_color,
         ) * shadow;
-        // Small ambient term: non-metallic diffuse fill light.
-        let ambient = base_col * 0.03 * (1.0 - bounce_result.metallic);
+        // Ambient term: hemisphere sky/ground bounce when RTS lighting is active, 3% fill otherwise.
+        var ambient = shaded_col * 0.03 * (1.0 - bounce_result.metallic);
+        if uniforms.env_weather.y > 0.01 {
+            let sun_scale = clamp(uniforms.light_color / 2.4, vec3f(0.18), vec3f(1.15));
+            let sky_fill  = mix(vec3f(0.24, 0.22, 0.19), vec3f(0.48, 0.62, 0.84), normal.y * 0.5 + 0.5);
+            ambient       = shaded_col * sky_fill * 0.34 * sun_scale * (1.0 - bounce_result.metallic);
+        }
         let lit = pbr_lit + ambient;
 
         // Blend with background for semi-transparent SDF fringe pixels.
         let inv_a   = 1.0 - bounce_result.alpha;
-        let blended = lit * bounce_result.alpha
-                    + vec3f(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B) * inv_a;
+        let bg_col  = eval_sky_color(bounce_rd_world);
+        let blended = lit * bounce_result.alpha + bg_col * inv_a;
 
         // ---- Check for reflection / refraction (Phase 2b) ----
         let can_reflect = reflect_en
@@ -1554,8 +1638,7 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
                 }
             }
             if !next.hit {
-                final_color += throughput
-                             * vec3f(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B);
+                final_color += throughput * eval_sky_color(refl_rd_world);
                 break;
             }
             bounce_ro       = refl_orig;
@@ -1587,8 +1670,7 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             if abs(refr_inv.z) > 1e15 { refr_inv.z = 1e15 * sign(refr_inv.z + 1e-30); }
             let next = traverse_svo(refr_orig, refr_rd, refr_inv, t_scale, fw_coeff, gid.xy);
             if !next.hit {
-                final_color += throughput
-                             * vec3f(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B);
+                final_color += throughput * eval_sky_color(bounce_rd_world);
                 break;
             }
             bounce_ro     = refr_orig;
@@ -1599,6 +1681,14 @@ fn ray_march_main(@builtin(global_invocation_id) gid: vec3u) {
             final_color += throughput * blended;
             break;
         }
+    }
+
+    let fog_density = max(uniforms.env_wind_time.w, 0.0);
+    if fog_density > 0.0 {
+        let t_world_fog = first_t * svo_tf.world_size;
+        let fog_amount  = clamp(1.0 - exp(-t_world_fog * fog_density), 0.0, 0.92);
+        let fog_color   = eval_sky_color(rd_world);
+        final_color     = mix(final_color, fog_color, fog_amount);
     }
 
     textureStore(color_texture, pixel_coord, vec4f(final_color, 1.0));

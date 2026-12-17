@@ -36,7 +36,15 @@ use voxel_svo::{
     OctreeNode,
     VoxelVolumeAsset,
     VoxelVolumeInstance,
+    VOLUME_FLAG_CAST_SHADOWS,
+    VOLUME_FLAG_GHOST,
+    VOLUME_FLAG_HIGHLIGHT,
 };
+
+/// Re-exported instance flag bits shared with `svo_ray_march.wgsl`.
+pub const INST_FLAG_CAST_SHADOWS: u32 = VOLUME_FLAG_CAST_SHADOWS;
+pub const INST_FLAG_GHOST: u32 = VOLUME_FLAG_GHOST;
+pub const INST_FLAG_HIGHLIGHT: u32 = VOLUME_FLAG_HIGHLIGHT;
 
 /// Number of frames a freed slab waits in the ring buffer before reuse so
 /// in-flight GPU frames never read overwritten node data.

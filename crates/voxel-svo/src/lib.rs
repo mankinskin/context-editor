@@ -40,6 +40,8 @@ pub use svo::{
     VOLUME_FLAG_CAST_SHADOWS,
     VOLUME_FLAG_COLLIDABLE,
     VOLUME_FLAG_ENABLE_RAY_BEND,
+    VOLUME_FLAG_GHOST,
+    VOLUME_FLAG_HIGHLIGHT,
     fork_volume_asset_for_edit,
     raycast_volume_instance,
 };

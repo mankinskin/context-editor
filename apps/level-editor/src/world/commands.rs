@@ -62,6 +62,7 @@ use super::state::{
     LevelEditorSnapshot,
     SavedSvoSlot,
     SceneEntityEntry,
+    SurfaceReadoutSnapshot,
     TelemetrySnapshot,
     TelemetryThrottle,
 };
@@ -997,9 +998,15 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                 if let Some(mut pager) =
                     world.remove_resource::<voxel_svo::RegionPager>()
                 {
+                    let edits = world
+                        .get_resource::<sim_core::SimWorldRes>()
+                        .map(|s| s.0.terrain_edits.clone())
+                        .unwrap_or_default();
                     let mut vw = world.resource_mut::<VoxelWorld>();
                     pager.reset(&mut vw);
-                    pager.stream_around_focus(&mut vw, &cfg, Vec2::ZERO, 32);
+                    pager.stream_around_focus_with_edits(
+                        &mut vw, &cfg, Vec2::ZERO, 32, &edits,
+                    );
                     world.insert_resource(pager);
                 }
             },
@@ -1017,13 +1024,102 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                     cfg.seed = seed;
                     *cfg
                 };
+                if let Some(mut sim) =
+                    world.get_resource_mut::<sim_core::SimWorldRes>()
+                {
+                    sim.0.seed = seed;
+                }
                 if let Some(mut pager) =
                     world.remove_resource::<voxel_svo::RegionPager>()
                 {
+                    let edits = world
+                        .get_resource::<sim_core::SimWorldRes>()
+                        .map(|s| s.0.terrain_edits.clone())
+                        .unwrap_or_default();
                     let mut vw = world.resource_mut::<VoxelWorld>();
                     pager.reset(&mut vw);
-                    pager.stream_around_focus(&mut vw, &cfg, Vec2::ZERO, 32);
+                    pager.stream_around_focus_with_edits(
+                        &mut vw, &cfg, Vec2::ZERO, 32, &edits,
+                    );
                     world.insert_resource(pager);
+                }
+            },
+            LevelEditorCommand::SimToggleSectorGrid => {
+                let show = {
+                    let mut slot = world.resource_mut::<SavedSvoSlot>();
+                    slot.sim_show_sector_grid = !slot.sim_show_sector_grid;
+                    slot.sim_show_sector_grid
+                };
+                if let Some(logs) = world.get_resource::<LogRingBuffer>() {
+                    logs.push(
+                        CapturedLogLevel::Info,
+                        "sim",
+                        if show {
+                            "Enabled 64m SectorId grid overlay"
+                        } else {
+                            "Disabled 64m SectorId grid overlay"
+                        },
+                    );
+                }
+            },
+            LevelEditorCommand::SimSpawnCrater => {
+                let base = focus_ground_world_pos(world);
+                let scale = sim_core::fixed_math::FIXED_SCALE;
+                let mut center = sim_core::WorldPos::new(
+                    base.x + 9 * scale,
+                    base.y,
+                    base.z + 4 * scale,
+                );
+                let cfg = world
+                    .get_resource::<voxel_svo::WorldGenConfig>()
+                    .copied()
+                    .unwrap_or_default();
+                let geology = cfg.geology();
+                if let Some(sample) = world
+                    .get_resource::<sim_core::SimWorldRes>()
+                    .and_then(|sim| geology.sample_surface(center, &sim.0.terrain_edits))
+                {
+                    center.y = sample.ground_y;
+                }
+                let op = sim_core::TerrainEditOp::CraterImpact {
+                    center,
+                    radius_fp: 6 * scale,
+                    depth_fp: 4 * scale,
+                    rim_height_fp: (3 * scale) / 2,
+                };
+                enqueue_sim_terrain_edit(world, op, "Spawned test CraterImpact");
+                if let Some(mut rig) = world.get_resource_mut::<CameraRigSettings>() {
+                    rig.orbit_distance = rig.orbit_distance.max(72.0);
+                }
+            },
+            LevelEditorCommand::SimFlattenPad => {
+                let base = focus_ground_world_pos(world);
+                let scale = sim_core::fixed_math::FIXED_SCALE;
+                let mut center = sim_core::WorldPos::new(
+                    base.x - 9 * scale,
+                    base.y,
+                    base.z + 4 * scale,
+                );
+                let cfg = world
+                    .get_resource::<voxel_svo::WorldGenConfig>()
+                    .copied()
+                    .unwrap_or_default();
+                let geology = cfg.geology();
+                if let Some(sample) = world
+                    .get_resource::<sim_core::SimWorldRes>()
+                    .and_then(|sim| geology.sample_surface(center, &sim.0.terrain_edits))
+                {
+                    center.y = sample.ground_y;
+                }
+                let op = sim_core::TerrainEditOp::FlattenPad {
+                    center,
+                    half_extents_fp: [5 * scale, 5 * scale],
+                    target_y: center.y,
+                    yaw: sim_core::Bam16::ZERO,
+                };
+                enqueue_sim_terrain_edit(world, op, "Flattened test FlattenPad");
+                if let Some(mut rig) = world.get_resource_mut::<CameraRigSettings>() {
+                    rig.orbit_distance = rig.orbit_distance.max(72.0);
                 }
             },
         }
@@ -1323,6 +1419,11 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         sim_voxel_scale: world
             .get_resource::<voxel_svo::WorldGenConfig>()
             .map_or(0.5, |c| c.voxel_scale),
+        sim_state_hash: world
+            .get_resource::<sim_core::SimTelemetry>()
+            .map_or(0, |t| t.state_hash),
+        sim_show_sector_grid: slot.sim_show_sector_grid,
+        sim_surface_readout: compute_surface_readout(world),
     };
 
     if editor_bridge().state.snapshot() != next {
@@ -1630,5 +1731,237 @@ fn get_or_cache_blueprint_asset(
         .handles
         .insert(bp.id.clone(), handle.clone());
     handle
+}
+
+fn camera_or_cursor_world_pos(
+    world: &mut World,
+    prefer_cursor_hit: bool,
+) -> sim_core::WorldPos {
+    let origin = world
+        .get_resource::<sim_core::FloatingOrigin>()
+        .copied()
+        .unwrap_or_default();
+    let cfg = world
+        .get_resource::<voxel_svo::WorldGenConfig>()
+        .copied()
+        .unwrap_or_default();
+
+    if prefer_cursor_hit {
+        if let Some(hit) = world
+            .get_resource::<VoxelHit>()
+            .and_then(|h| h.hit.as_ref())
+        {
+            return sim_core::render_vec3_to_world_pos(
+                hit.position,
+                &origin,
+                &cfg,
+            );
+        }
+    }
+
+    let rig = world
+        .get_resource::<CameraRigSettings>()
+        .cloned()
+        .unwrap_or_default();
+    let render_pos = if rig.mode == CameraModeKind::OrbitFocus {
+        rig.orbit_target
+    } else {
+        let mut q = world.query_filtered::<&GlobalTransform, With<Camera3d>>();
+        if let Some(tf) = q.iter(world).next() {
+            tf.translation() + tf.forward() * 16.0
+        } else {
+            rig.orbit_target
+        }
+    };
+    sim_core::render_vec3_to_world_pos(render_pos, &origin, &cfg)
+}
+
+fn focus_ground_world_pos(world: &mut World) -> sim_core::WorldPos {
+    let wp = camera_or_cursor_world_pos(world, false);
+    let cfg = world
+        .get_resource::<voxel_svo::WorldGenConfig>()
+        .copied()
+        .unwrap_or_default();
+    let geology = cfg.geology();
+    let ground_y = world
+        .get_resource::<sim_core::SimWorldRes>()
+        .and_then(|sim| geology.sample_surface(wp, &sim.0.terrain_edits))
+        .map(|s| s.ground_y)
+        .unwrap_or(wp.y);
+    sim_core::WorldPos::new(wp.x, ground_y, wp.z)
+}
+
+fn enqueue_sim_terrain_edit(
+    world: &mut World,
+    op: sim_core::TerrainEditOp,
+    label: &str,
+) {
+    let mut exec_tick = 0u64;
+    if let Some(mut sim) = world.get_resource_mut::<sim_core::SimWorldRes>() {
+        exec_tick = sim.0.clock.tick;
+        sim.0.enqueue_command(
+            exec_tick,
+            sim_core::FactionId(1),
+            sim_core::SimCommand::ApplyTerrainEdit(op),
+        );
+    }
+    if let Some(mut ctrl) = world.get_resource_mut::<sim_core::SimControl>() {
+        ctrl.active = true;
+        if ctrl.paused {
+            ctrl.step_once_requested = true;
+        }
+    }
+    let [mx, my, mz] = match op {
+        sim_core::TerrainEditOp::CraterImpact { center, .. }
+        | sim_core::TerrainEditOp::FlattenPad { center, .. }
+        | sim_core::TerrainEditOp::SphereCarve { center, .. }
+        | sim_core::TerrainEditOp::VoxelDelta { pos: center, .. } => {
+            center.to_meters_f64()
+        },
+    };
+    let msg = format!("{label} @ ({mx:.1}, {my:.1}, {mz:.1})m [tick {exec_tick}]");
+    if let Some(mut slot) = world.get_resource_mut::<SavedSvoSlot>() {
+        slot.status = msg.clone();
+    }
+    if let Some(logs) = world.get_resource::<LogRingBuffer>() {
+        logs.push(CapturedLogLevel::Info, "sim", msg);
+    }
+}
+
+fn substrate_label(substrate: sim_core::SubstrateKind) -> &'static str {
+    match substrate {
+        sim_core::SubstrateKind::Topsoil => "Topsoil",
+        sim_core::SubstrateKind::AlluvialSilt => "AlluvialSilt",
+        sim_core::SubstrateKind::Clay => "Clay",
+        sim_core::SubstrateKind::Limestone => "Limestone",
+        sim_core::SubstrateKind::Granite => "Granite",
+        sim_core::SubstrateKind::IronVein => "IronVein",
+        sim_core::SubstrateKind::CopperCoalVein => "CopperCoalVein",
+    }
+}
+
+fn compute_surface_readout(world: &mut World) -> SurfaceReadoutSnapshot {
+    let sim_active = world
+        .get_resource::<sim_core::SimControl>()
+        .is_some_and(|c| c.active);
+    if !sim_active {
+        return SurfaceReadoutSnapshot::default();
+    }
+    let wp = camera_or_cursor_world_pos(world, true);
+    let cfg = world
+        .get_resource::<voxel_svo::WorldGenConfig>()
+        .copied()
+        .unwrap_or_default();
+    let Some(sim) = world.get_resource::<sim_core::SimWorldRes>() else {
+        return SurfaceReadoutSnapshot::default();
+    };
+    let geology = cfg.geology();
+    let Some(sample) = geology.sample_surface(wp, &sim.0.terrain_edits) else {
+        return SurfaceReadoutSnapshot::default();
+    };
+    let sector_size_fp =
+        sim_core::DEFAULT_SECTOR_SIZE_M * sim_core::fixed_math::FIXED_SCALE;
+    let sector = geology.config.topology.sector_id_of(wp, sector_size_fp);
+    let weather = sim_core::world_geo::compute_sector_weather(
+        sim.0.seed,
+        sim.0.clock.tick,
+        sector,
+        sim.0.multipliers.diurnal_solar_q15,
+        sim.0.multipliers.ambient_temp_c_q8,
+    );
+    let [wx, wy, wz] = sample.frame.pos.to_meters_f64();
+    let scale_f = sim_core::fixed_math::FIXED_SCALE as f32;
+    SurfaceReadoutSnapshot {
+        valid: true,
+        world_pos_m: [wx as f32, wy as f32, wz as f32],
+        sector_face: sector.face,
+        sector_gx: sector.gx,
+        sector_gz: sector.gz,
+        substrate: substrate_label(sample.substrate).to_string(),
+        water_depth_m: (sample.water_depth() as f32) / scale_f,
+        water_table_depth_q8: sample.water_table_depth_q8,
+        soil_fertility_q8: sample.soil_fertility_q8,
+        wind_dir_deg: weather.wind_dir_bam.to_radians_f32().to_degrees(),
+        wind_speed_mps: (weather.wind_speed_q8 as f32) / 256.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_world_with_sim() -> World {
+        let mut world = World::new();
+        world.insert_resource(VoxelWorld::new(12));
+        world.insert_resource(voxel_svo::RegionPager::default());
+        world.insert_resource(CameraRigSettings::default());
+        world.insert_resource(VoxelHit::default());
+        world.insert_resource(SavedSvoSlot::default());
+        world.insert_resource(LogRingBuffer::default());
+        let (_ui_cmds, _sender) =
+            ui_shell::ui_command_channel::<LevelEditorCommand>();
+        crate::presets::paint_r0_rts_sandbox(&mut world);
+        world
+    }
+
+    #[test]
+    fn sim_crater_and_flatten_pad_enqueue_terrain_edits_and_update_hash() {
+        let mut world = test_world_with_sim();
+        let initial_hash = world.resource::<sim_core::SimWorldRes>().0.state_hash();
+
+        let (cmds, sender) =
+            ui_shell::ui_command_channel::<LevelEditorCommand>();
+        world.insert_resource(cmds);
+        sender.send(LevelEditorCommand::SimToggleSectorGrid);
+        sender.send(LevelEditorCommand::SimSpawnCrater);
+        process_editor_hud_commands(&mut world);
+
+        assert!(world.resource::<SavedSvoSlot>().sim_show_sector_grid);
+        assert!(world.resource::<sim_core::SimControl>().step_once_requested);
+
+        // Step the sim to execute the enqueued CraterImpact.
+        let cfg = *world.resource::<voxel_svo::WorldGenConfig>();
+        let geology = cfg.geology();
+        world.resource_scope(|_w, mut sim: Mut<sim_core::SimWorldRes>| {
+            let edits = sim.0.terrain_edits.clone();
+            let terrain = sim_core::GeologyTerrainQuery::new(&geology, &edits);
+            sim.0.step(&terrain);
+        });
+
+        let sim = world.resource::<sim_core::SimWorldRes>();
+        assert_eq!(sim.0.terrain_edits.ops().len(), 1);
+        assert!(matches!(
+            sim.0.terrain_edits.ops()[0],
+            sim_core::TerrainEditOp::CraterImpact { .. }
+        ));
+        let crater_hash = sim.0.state_hash();
+        assert_ne!(crater_hash, initial_hash);
+
+        // Now enqueue FlattenPad and step again.
+        sender.send(LevelEditorCommand::SimFlattenPad);
+        process_editor_hud_commands(&mut world);
+        world.resource_scope(|_w, mut sim: Mut<sim_core::SimWorldRes>| {
+            let edits = sim.0.terrain_edits.clone();
+            let terrain = sim_core::GeologyTerrainQuery::new(&geology, &edits);
+            sim.0.step(&terrain);
+        });
+
+        let sim = world.resource::<sim_core::SimWorldRes>();
+        assert_eq!(sim.0.terrain_edits.ops().len(), 2);
+        assert!(matches!(
+            sim.0.terrain_edits.ops()[1],
+            sim_core::TerrainEditOp::FlattenPad { .. }
+        ));
+        assert_ne!(sim.0.state_hash(), crater_hash);
+    }
+
+    #[test]
+    fn compute_surface_readout_populates_sample_and_weather() {
+        let mut world = test_world_with_sim();
+        let readout = compute_surface_readout(&mut world);
+        assert!(readout.valid);
+        assert!(!readout.substrate.is_empty());
+        assert!(readout.wind_speed_mps >= 1.0);
+    }
 }
 

@@ -1,0 +1,10 @@
+id = "1daba916-0e4f-4677-89b7-062c4f37c565"
+created_at = "2026-12-16T22:43:46.018592745+00:00"
+title = "apps/econ-rts — Planetary Economic RTS App (Controls, Picking, HUD & Telemetry)"
+state = "draft"
+code_refs = [{ file = "apps/econ-rts/src/main.rs", symbol = "econ_rts::main", kind = "function", line_start = 58, line_end = 105 }, { file = "apps/econ-rts/src/keymap.rs", symbol = "PROFILE_POSSESSED", kind = "const", line_start = 288, line_end = 291 }, { file = "apps/econ-rts/src/keymap.rs", symbol = "PROFILE_STRATEGIC_RTS", kind = "const", line_start = 293, line_end = 296 }, { file = "apps/econ-rts/src/keymap.rs", symbol = "PROFILE_RTS_MODAL", kind = "const", line_start = 298, line_end = 301 }, { file = "apps/econ-rts/src/interaction.rs", symbol = "econ_rts.marquee", kind = "const", line_start = 83, line_end = 83 }, { file = "apps/econ-rts/src/ui.rs", symbol = "EconRtsHud::#pill-protagonist", kind = "block", line_start = 79, line_end = 89 }, { file = "apps/econ-rts/src/ui.rs", symbol = "EconRtsHud::#card-selection", kind = "block", line_start = 220, line_end = 249 }, { file = "apps/econ-rts/src/ui.rs", symbol = "EconRtsHud::#drawer-commands", kind = "block", line_start = 182, line_end = 215 }, { file = "apps/econ-rts/src/ui.rs", symbol = "EconRtsHud::#drawer-build", kind = "block", line_start = 256, line_end = 270 }, { file = "apps/econ-rts/src/ui.rs", symbol = "EconRtsHud::#rts-state-hash", kind = "block", line_start = 163, line_end = 168 }, { file = "apps/econ-rts/src/ui.rs", symbol = "EconRtsHud::#btn-rts-lockstep-p0", kind = "block", line_start = 148, line_end = 153 }]
+component = "econ-rts"
+parent = "485b8943-101e-4a5d-a5ba-4e42252991c7"
+scope = "public"
+slug = "context-editor/apps/econ-rts"
+type = "specification"

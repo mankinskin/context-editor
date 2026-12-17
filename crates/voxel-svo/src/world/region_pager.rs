@@ -1,5 +1,6 @@
 //! Region-paged open-world and bounded-map procedural terrain streaming
-//! with configurable voxel scale (`0.25m–0.5m`) and fast surface/placement queries.
+//! with deterministic `world-geo` geology, upland rivers, and incremental
+//! `TerrainEditLog` synchronization (`0.25m–0.5m` voxel scale).
 
 use std::collections::{
     HashMap,
@@ -7,6 +8,17 @@ use std::collections::{
 };
 
 use bevy::prelude::*;
+use world_geo::fixed_math::FIXED_SCALE;
+use world_geo::{
+    GeologyConfig,
+    ProceduralGeology,
+    SubstrateKind,
+    SurfaceSample,
+    TerrainEditLog,
+    TerrainEditOp,
+    WorldPos,
+    DEFAULT_SURFACE_VOXEL_SCALE_M,
+};
 
 use crate::{
     svo::{
@@ -14,10 +26,11 @@ use crate::{
         VoxelWorld,
     },
     world::world_gen::{
-        fbm,
         noise2d,
         Biome,
         DEFAULT_SEED,
+        MATERIAL_DIRT,
+        MATERIAL_STONE,
     },
 };
 
@@ -55,8 +68,10 @@ pub struct WorldGenConfig {
     pub height_amplitude_voxels: f32,
     /// Maximum height delta (in meters) across a unit's radius still considered walkable.
     pub max_walkable_step: f32,
-    /// SVO voxel coordinate corresponding to world `(0, 0, 0)`.
+    /// SVO voxel coordinate corresponding to `world_origin`.
     pub svo_origin: IVec3,
+    /// Fixed-point world coordinate corresponding to `svo_origin` (`WorldPos::ZERO` by default).
+    pub world_origin: WorldPos,
 }
 
 impl Default for WorldGenConfig {
@@ -64,16 +79,34 @@ impl Default for WorldGenConfig {
         Self {
             seed: DEFAULT_SEED,
             mode: WorldMapMode::default(),
-            voxel_scale: 0.5,
+            voxel_scale: DEFAULT_SURFACE_VOXEL_SCALE_M,
             base_height_voxels: 10.0,
             height_amplitude_voxels: 8.0,
             max_walkable_step: 1.5,
             svo_origin: IVec3::new(128, 4, 128),
+            world_origin: WorldPos::ZERO,
         }
     }
 }
 
 impl WorldGenConfig {
+    /// Fixed-point size of 1 voxel in `world_geo` units (`1/1024 m`).
+    #[inline]
+    pub fn voxel_fp(&self) -> i64 {
+        ((self.voxel_scale.max(0.05) as f64) * (FIXED_SCALE as f64))
+            .round()
+            .max(1.0) as i64
+    }
+
+    /// Construct the deterministic [`ProceduralGeology`] sampler for this world seed.
+    #[inline]
+    pub fn geology(&self) -> ProceduralGeology {
+        ProceduralGeology::new(GeologyConfig {
+            world_seed: self.seed,
+            ..GeologyConfig::default()
+        })
+    }
+
     /// Convert world meters `(x, z)` into continuous voxel coordinates relative to `svo_origin`.
     #[inline]
     pub fn world_to_rel_voxel_xz(
@@ -85,6 +118,29 @@ impl WorldGenConfig {
         Vec2::new(x * inv, z * inv)
     }
 
+    /// Convert an authoritative [`WorldPos`] into integer voxel coordinates relative to `svo_origin`.
+    #[inline]
+    pub fn world_pos_to_rel_voxel(&self, pos: WorldPos) -> IVec3 {
+        let vfp = self.voxel_fp();
+        IVec3::new(
+            (pos.x - self.world_origin.x).div_euclid(vfp) as i32,
+            (pos.y - self.world_origin.y).div_euclid(vfp) as i32,
+            (pos.z - self.world_origin.z).div_euclid(vfp) as i32,
+        )
+    }
+
+    /// Convert relative voxel `(rx, ry, rz)` into an authoritative [`WorldPos`] (column center in XZ).
+    #[inline]
+    pub fn rel_voxel_to_world_pos(&self, rel: IVec3) -> WorldPos {
+        let vfp = self.voxel_fp();
+        let half = vfp / 2;
+        WorldPos::new(
+            self.world_origin.x + (rel.x as i64) * vfp + half,
+            self.world_origin.y + (rel.y as i64) * vfp,
+            self.world_origin.z + (rel.z as i64) * vfp + half,
+        )
+    }
+
     /// Convert relative voxel `(vx, vy, vz)` into SVO grid coordinates.
     #[inline]
     pub fn rel_to_svo(
@@ -94,20 +150,45 @@ impl WorldGenConfig {
         self.svo_origin + rel
     }
 
+    /// Convert an authoritative [`WorldPos`] directly into SVO grid coordinates.
+    #[inline]
+    pub fn world_pos_to_svo(&self, pos: WorldPos) -> IVec3 {
+        self.rel_to_svo(self.world_pos_to_rel_voxel(pos))
+    }
+
+    /// Convert SVO grid coordinates into an authoritative [`WorldPos`].
+    #[inline]
+    pub fn svo_to_world_pos(&self, svo: IVec3) -> WorldPos {
+        self.rel_voxel_to_world_pos(svo - self.svo_origin)
+    }
+
+    /// Sample deterministic geology + `TerrainEditLog` at an authoritative [`WorldPos`],
+    /// returning `None` if `(pos.x, pos.z)` is outside a `BoundedMap`.
+    pub fn sample_surface_world(
+        &self,
+        pos: WorldPos,
+        edits: &TerrainEditLog,
+    ) -> Option<SurfaceSample> {
+        let rel = self.world_pos_to_rel_voxel(pos);
+        if !self.in_map_bounds_rel(rel.x, rel.z) {
+            return None;
+        }
+        self.geology().sample_surface(pos, edits)
+    }
+
     /// Deterministic surface height in relative voxels at relative voxel `(rx, rz)`.
     pub fn sample_surface_voxel_y(
         &self,
         rx: i32,
         rz: i32,
     ) -> i32 {
-        let fx = rx as f32;
-        let fz = rz as f32;
-        let macro_hills =
-            fbm(self.seed.wrapping_add(11), fx * 0.015, 0.0, fz * 0.015, 3);
-        let micro_detail =
-            noise2d(self.seed.wrapping_add(29), fx * 0.06, fz * 0.06) * 0.25;
-        let h = self.base_height_voxels + (macro_hills + micro_detail) * self.height_amplitude_voxels;
-        h.round().max(1.0) as i32
+        let pos = self.rel_voxel_to_world_pos(IVec3::new(rx, 0, rz));
+        let empty = TerrainEditLog::new();
+        let Some(sample) = self.geology().sample_surface(pos, &empty) else {
+            return 1;
+        };
+        let vfp = self.voxel_fp();
+        ((sample.ground_y - self.world_origin.y).div_euclid(vfp) as i32).max(1)
     }
 
     /// Deterministic biome at relative voxel `(rx, rz)`.
@@ -147,14 +228,12 @@ impl WorldGenConfig {
         x: f32,
         z: f32,
     ) -> Option<f32> {
-        let rel = self.world_to_rel_voxel_xz(x, z);
-        let rx = rel.x.floor() as i32;
-        let rz = rel.y.floor() as i32;
-        if !self.in_map_bounds_rel(rx, rz) {
-            return None;
-        }
-        let vy = self.sample_surface_voxel_y(rx, rz);
-        Some((vy as f32) * self.voxel_scale)
+        let pos = WorldPos::from_meters(x as f64, 0.0, z as f64) + self.world_origin;
+        let empty = TerrainEditLog::new();
+        let sample = self.sample_surface_world(pos, &empty)?;
+        let [_, y_m, _] = sample.frame.pos.to_meters_f64();
+        let _ = y_m;
+        Some((sample.ground_y as f64 / FIXED_SCALE as f64) as f32)
     }
 
     /// Return `true` if a mobile unit of `radius` meters can stand at `(x, z)`.
@@ -208,11 +287,87 @@ impl WorldGenConfig {
     }
 }
 
+/// Vivid river-blue/teal water material for streamed river channels.
+const RIVER_WATER_MATERIAL: VoxelMaterial = VoxelMaterial::new(34, 132, 216, 4);
+
+/// Map a [`SurfaceSample`] to `(surface_material, subsurface_material)` using
+/// substrate, fertility, moisture, and desire-path trample wear.
+#[inline]
+pub fn surface_sample_materials(sample: &SurfaceSample) -> (VoxelMaterial, VoxelMaterial) {
+    let dirt = VoxelMaterial::unpack(MATERIAL_DIRT);
+    let stone = VoxelMaterial::unpack(MATERIAL_STONE);
+    let is_wet_shoreline = sample.water_depth() > 0 || sample.water_table_depth_q8 <= 195;
+
+    let meadow_grass = |fert_q8: u8, moist_q8: u8, wear_q8: u8| -> VoxelMaterial {
+        let fert = (fert_q8 as f32) / 255.0;
+        let moist = (moist_q8 as f32) / 255.0;
+        let wear = (wear_q8 as f32) / 255.0;
+        let lush = (fert * 0.65 + moist * 0.35).clamp(0.0, 1.0);
+        let grass_r = 92.0 + (48.0 - 92.0) * lush;
+        let grass_g = 156.0 + (188.0 - 156.0) * lush;
+        let grass_b = 50.0 + (42.0 - 50.0) * lush;
+        // Desire-path wear blends grass toward compacted dirt.
+        let r = (grass_r + (124.0 - grass_r) * wear).round() as u8;
+        let g = (grass_g + (90.0 - grass_g) * wear).round() as u8;
+        let b = (grass_b + (56.0 - grass_b) * wear).round() as u8;
+        VoxelMaterial::new(r, g, b, 19)
+    };
+
+    match sample.substrate {
+        SubstrateKind::AlluvialSilt => {
+            if !is_wet_shoreline && sample.soil_fertility_q8 > 90 {
+                (
+                    meadow_grass(
+                        sample.soil_fertility_q8,
+                        sample.moisture_q8,
+                        sample.trample_wear_q8,
+                    ),
+                    dirt,
+                )
+            } else {
+                let wet = (sample.moisture_q8 as f32) / 255.0;
+                let r = (182.0 - wet * 26.0).round() as u8;
+                let g = (154.0 - wet * 22.0).round() as u8;
+                let b = (104.0 - wet * 16.0).round() as u8;
+                (VoxelMaterial::new(r, g, b, 24), dirt)
+            }
+        }
+        SubstrateKind::Topsoil => (
+            meadow_grass(
+                sample.soil_fertility_q8,
+                sample.moisture_q8,
+                sample.trample_wear_q8,
+            ),
+            dirt,
+        ),
+        SubstrateKind::Clay => {
+            if !is_wet_shoreline && sample.soil_fertility_q8 > 90 {
+                (
+                    meadow_grass(
+                        sample.soil_fertility_q8,
+                        sample.moisture_q8,
+                        sample.trample_wear_q8,
+                    ),
+                    dirt,
+                )
+            } else {
+                (VoxelMaterial::new(164, 118, 84, 22), dirt)
+            }
+        }
+        SubstrateKind::Limestone => (VoxelMaterial::new(204, 198, 180, 26), stone),
+        SubstrateKind::Granite => (VoxelMaterial::new(68, 66, 72, 28), stone),
+        SubstrateKind::IronVein => (VoxelMaterial::new_metallic(158, 98, 76, 16, true), stone),
+        SubstrateKind::CopperCoalVein => (VoxelMaterial::new(78, 118, 102, 20), stone),
+    }
+}
+
 /// Tracks streamed `(rx, rz)` horizontal terrain regions inside a [`VoxelWorld`].
 #[derive(Resource, Clone, Debug, Default)]
 pub struct RegionPager {
     loaded_regions: HashMap<IVec2, Vec<IVec3>>,
     bounded_generated: bool,
+    applied_edit_count: usize,
+    dirty_regions: HashSet<IVec2>,
 }
 
 impl RegionPager {
@@ -227,6 +382,14 @@ impl RegionPager {
         self.loaded_regions.contains_key(&region_key)
     }
 
+    pub fn applied_edit_count(&self) -> usize {
+        self.applied_edit_count
+    }
+
+    pub fn has_dirty_regions(&self) -> bool {
+        !self.dirty_regions.is_empty()
+    }
+
     /// Clear all tracked regions and reset the [`VoxelWorld`] before regenerating.
     pub fn reset(
         &mut self,
@@ -236,6 +399,122 @@ impl RegionPager {
         *world = VoxelWorld::new(depth);
         self.loaded_regions.clear();
         self.bounded_generated = false;
+        self.applied_edit_count = 0;
+        self.dirty_regions.clear();
+    }
+
+    /// Incrementally detect new [`TerrainEditOp`] entries in `edits`, mark only
+    /// overlapping loaded regions dirty, and re-stream them into `world`.
+    ///
+    /// Returns the number of dirty regions re-streamed.
+    pub fn sync_terrain_edits(
+        &mut self,
+        world: &mut VoxelWorld,
+        config: &WorldGenConfig,
+        edits: &TerrainEditLog,
+    ) -> usize {
+        let ops = edits.ops();
+        if ops.len() < self.applied_edit_count {
+            self.applied_edit_count = 0;
+            for &key in self.loaded_regions.keys() {
+                self.dirty_regions.insert(key);
+            }
+        }
+
+        for op in &ops[self.applied_edit_count..] {
+            self.mark_regions_dirty_for_op(config, op);
+        }
+        self.applied_edit_count = ops.len();
+
+        if self.dirty_regions.is_empty() {
+            return 0;
+        }
+
+        let side = 1i32 << world.max_depth;
+        let geology = config.geology();
+        let dirty: Vec<IVec2> = self.dirty_regions.drain().collect();
+        let mut restreamed = 0usize;
+
+        for key in dirty {
+            let Some(old_voxels) = self.loaded_regions.remove(&key) else {
+                continue;
+            };
+            for v in old_voxels {
+                world.remove_voxel(v);
+            }
+            let mut new_voxels = Vec::new();
+            match config.mode {
+                WorldMapMode::BoundedMap { size_x, size_z } => {
+                    let half_x = (size_x as i32) / 2;
+                    let half_z = (size_z as i32) / 2;
+                    for rz in -half_z..half_z {
+                        for rx in -half_x..half_x {
+                            Self::fill_column_geology(
+                                world,
+                                config,
+                                &geology,
+                                edits,
+                                rx,
+                                rz,
+                                side,
+                                &mut new_voxels,
+                            );
+                        }
+                    }
+                }
+                WorldMapMode::OpenWorld { region_size, .. } => {
+                    let rs = region_size.max(8) as i32;
+                    let rx0 = key.x * rs;
+                    let rz0 = key.y * rs;
+                    for rz in rz0..(rz0 + rs) {
+                        for rx in rx0..(rx0 + rs) {
+                            Self::fill_column_geology(
+                                world,
+                                config,
+                                &geology,
+                                edits,
+                                rx,
+                                rz,
+                                side,
+                                &mut new_voxels,
+                            );
+                        }
+                    }
+                }
+            }
+            self.loaded_regions.insert(key, new_voxels);
+            restreamed += 1;
+        }
+
+        restreamed
+    }
+
+    fn mark_regions_dirty_for_op(&mut self, config: &WorldGenConfig, op: &TerrainEditOp) {
+        match config.mode {
+            WorldMapMode::BoundedMap { .. } => {
+                if self.bounded_generated {
+                    self.dirty_regions.insert(IVec2::ZERO);
+                }
+            }
+            WorldMapMode::OpenWorld { region_size, .. } => {
+                let rs = region_size.max(8) as i32;
+                let (min_x, min_z, max_x, max_z) = op.bounds_xz();
+                let min_rel = config.world_pos_to_rel_voxel(WorldPos::new(min_x, 0, min_z));
+                let max_rel = config.world_pos_to_rel_voxel(WorldPos::new(max_x, 0, max_z));
+                let r_min_x = min_rel.x.div_euclid(rs);
+                let r_max_x = max_rel.x.div_euclid(rs);
+                let r_min_z = min_rel.z.div_euclid(rs);
+                let r_max_z = max_rel.z.div_euclid(rs);
+                for rz in r_min_z..=r_max_z {
+                    for rx in r_min_x..=r_max_x {
+                        let key = IVec2::new(rx, rz);
+                        if self.loaded_regions.contains_key(&key) {
+                            self.dirty_regions.insert(key);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Stream terrain regions around `focus_world_xz` (in world meters), generating at
@@ -248,7 +527,30 @@ impl RegionPager {
         focus_world_xz: Vec2,
         max_regions_per_step: usize,
     ) -> (usize, usize) {
+        let empty = TerrainEditLog::new();
+        self.stream_around_focus_with_edits(
+            world,
+            config,
+            focus_world_xz,
+            max_regions_per_step,
+            &empty,
+        )
+    }
+
+    /// Stream terrain regions around `focus_world_xz` while evaluating
+    /// [`ProceduralGeology`] + [`TerrainEditLog`] and incrementally re-streaming any
+    /// dirty regions overlapping new terrain edits.
+    pub fn stream_around_focus_with_edits(
+        &mut self,
+        world: &mut VoxelWorld,
+        config: &WorldGenConfig,
+        focus_world_xz: Vec2,
+        max_regions_per_step: usize,
+        edits: &TerrainEditLog,
+    ) -> (usize, usize) {
+        self.sync_terrain_edits(world, config, edits);
         let side = 1i32 << world.max_depth;
+        let geology = config.geology();
         match config.mode {
             WorldMapMode::BoundedMap { size_x, size_z } => {
                 if self.bounded_generated {
@@ -259,7 +561,16 @@ impl RegionPager {
                 let mut voxels = Vec::new();
                 for rz in -half_z..half_z {
                     for rx in -half_x..half_x {
-                        Self::fill_column(world, config, rx, rz, side, &mut voxels);
+                        Self::fill_column_geology(
+                            world,
+                            config,
+                            &geology,
+                            edits,
+                            rx,
+                            rz,
+                            side,
+                            &mut voxels,
+                        );
                     }
                 }
                 self.loaded_regions.insert(IVec2::ZERO, voxels);
@@ -316,7 +627,16 @@ impl RegionPager {
                     let rz0 = key.y * rs;
                     for rz in rz0..(rz0 + rs) {
                         for rx in rx0..(rx0 + rs) {
-                            Self::fill_column(world, config, rx, rz, side, &mut voxels);
+                            Self::fill_column_geology(
+                                world,
+                                config,
+                                &geology,
+                                edits,
+                                rx,
+                                rz,
+                                side,
+                                &mut voxels,
+                            );
                         }
                     }
                     self.loaded_regions.insert(key, voxels);
@@ -328,21 +648,26 @@ impl RegionPager {
         }
     }
 
-    fn fill_column(
+    fn fill_column_geology(
         world: &mut VoxelWorld,
         config: &WorldGenConfig,
+        geology: &ProceduralGeology,
+        edits: &TerrainEditLog,
         rx: i32,
         rz: i32,
         svo_side: i32,
         out_voxels: &mut Vec<IVec3>,
     ) {
-        let top_y = config.sample_surface_voxel_y(rx, rz);
-        let biome = config.sample_biome_rel(rx, rz);
-        let surface_mat = VoxelMaterial::unpack(biome.surface_material());
-        let sub_mat = VoxelMaterial::unpack(biome.subsurface_material());
+        let col_pos = config.rel_voxel_to_world_pos(IVec3::new(rx, 0, rz));
+        let Some(sample) = geology.sample_surface(col_pos, edits) else {
+            return;
+        };
+        let vfp = config.voxel_fp();
+        let top_y = (sample.ground_y - config.world_origin.y).div_euclid(vfp) as i32;
+        let (surface_mat, sub_mat) = surface_sample_materials(&sample);
 
-        // Fill a 3-voxel thick crust at the surface for fast streaming and crisp SVO rays.
-        let min_y = (top_y - 2).max(0);
+        // Fill an 8-voxel solid subsurface column so CraterImpact carves and steep hills never punch into void.
+        let min_y = top_y - 7;
         for ry in min_y..=top_y {
             let svo = config.rel_to_svo(IVec3::new(rx, ry, rz));
             if svo.x < 0
@@ -357,6 +682,27 @@ impl RegionPager {
             let mat = if ry == top_y { surface_mat } else { sub_mat };
             world.set_voxel(svo, mat);
             out_voxels.push(svo);
+        }
+
+        // Fill water voxels from ground_y up to water_surface_y whenever open water is present.
+        if sample.water_surface_y > sample.ground_y {
+            let water_vy_raw = (sample.water_surface_y - config.world_origin.y).div_euclid(vfp) as i32;
+            let water_top_y = water_vy_raw.max(top_y + 1);
+            let water_mat = RIVER_WATER_MATERIAL;
+            for ry in (top_y + 1)..=water_top_y {
+                let svo = config.rel_to_svo(IVec3::new(rx, ry, rz));
+                if svo.x < 0
+                    || svo.y < 0
+                    || svo.z < 0
+                    || svo.x >= svo_side
+                    || svo.y >= svo_side
+                    || svo.z >= svo_side
+                {
+                    continue;
+                }
+                world.set_voxel(svo, water_mat);
+                out_voxels.push(svo);
+            }
         }
     }
 }
@@ -412,11 +758,123 @@ mod tests {
 
         let h_half = cfg_half.surface_height_world(0.0, 0.0).unwrap();
         let h_quarter = cfg_quarter.surface_height_world(0.0, 0.0).unwrap();
-        assert!((h_half - h_quarter * 2.0).abs() < 1e-4);
+        assert!((h_half - h_quarter).abs() < 1e-4);
 
         // Outside 32×32 at 0.5m/voxel (half-extent = 8m) must return None / false.
         assert!(cfg_half.surface_height_world(20.0, 0.0).is_none());
         assert!(!cfg_half.can_place_footprint_world(Vec3::new(20.0, 0.0, 0.0), Vec3::ONE));
         assert!(cfg_half.can_place_footprint_world(Vec3::ZERO, Vec3::ONE));
+    }
+
+    #[test]
+    fn region_pager_streams_upland_river_water_and_re_streams_crater_edits() {
+        let config = WorldGenConfig {
+            seed: 0x5EED_0003,
+            mode: WorldMapMode::OpenWorld {
+                region_size: 16,
+                active_radius_regions: 2,
+            },
+            voxel_scale: DEFAULT_SURFACE_VOXEL_SCALE_M,
+            svo_origin: IVec3::new(128, 16, 128),
+            ..Default::default()
+        };
+        let mut world = VoxelWorld::new(8);
+        let mut pager = RegionPager::default();
+        let mut edits = TerrainEditLog::new();
+
+        pager.stream_around_focus_with_edits(&mut world, &config, Vec2::ZERO, 32, &edits);
+
+        // Verify river centerline at z = 0m has MATERIAL_WATER voxels above ground_y.
+        let geology = config.geology();
+        let cx_fp = geology.river_center_x_fp(0);
+        let river_pos = WorldPos::new(cx_fp, 0, 0);
+        let river_sample = config.sample_surface_world(river_pos, &edits).unwrap();
+        assert!(river_sample.water_surface_y > river_sample.ground_y);
+
+        let vfp = config.voxel_fp();
+        let rel_xz = config.world_pos_to_rel_voxel(river_pos);
+        let ground_vy = (river_sample.ground_y - config.world_origin.y).div_euclid(vfp) as i32;
+        let water_svo = config.rel_to_svo(IVec3::new(rel_xz.x, ground_vy + 1, rel_xz.z));
+        let water_mat = world.get_voxel(water_svo).expect("river channel must have water voxel");
+        assert_eq!(water_mat, RIVER_WATER_MATERIAL);
+
+        // Append a CraterImpact away from the river and verify incremental dirty re-stream.
+        let crater_pos = WorldPos::from_whole_meters(16, 0, 0);
+        let before_sample = config.sample_surface_world(crater_pos, &edits).unwrap();
+        let before_rel = config.world_pos_to_rel_voxel(crater_pos);
+        let before_vy = (before_sample.ground_y - config.world_origin.y).div_euclid(vfp) as i32;
+        let before_svo = config.rel_to_svo(IVec3::new(before_rel.x, before_vy, before_rel.z));
+        assert!(world.get_voxel(before_svo).is_some());
+
+        edits.push(TerrainEditOp::CraterImpact {
+            center: crater_pos,
+            radius_fp: 6 * FIXED_SCALE,
+            depth_fp: 4 * FIXED_SCALE,
+            rim_height_fp: 1 * FIXED_SCALE,
+        });
+        let restreamed = pager.sync_terrain_edits(&mut world, &config, &edits);
+        assert!(restreamed >= 1 && restreamed <= 4, "only overlapping regions should re-stream, got {restreamed}");
+        assert_eq!(pager.applied_edit_count(), 1);
+        // Old pre-crater surface voxel must now be carved out (air).
+        assert!(world.get_voxel(before_svo).is_none());
+    }
+
+    #[test]
+    fn river_shoreline_and_valley_meadow_materials() {
+        let config = WorldGenConfig {
+            seed: 0x5EED_0003,
+            mode: WorldMapMode::OpenWorld {
+                region_size: 16,
+                active_radius_regions: 2,
+            },
+            voxel_scale: DEFAULT_SURFACE_VOXEL_SCALE_M,
+            svo_origin: IVec3::new(128, 16, 128),
+            ..Default::default()
+        };
+        let geology = config.geology();
+        let edits = TerrainEditLog::new();
+        let cx_fp = geology.river_center_x_fp(0);
+
+        // River centerline (0m): open water above riverbed.
+        let river_sample = geology
+            .sample_surface(WorldPos::new(cx_fp, 0, 0), &edits)
+            .unwrap();
+        assert!(river_sample.water_depth() > 0);
+        let (river_bed, _) = surface_sample_materials(&river_sample);
+        assert_eq!((river_bed.r, river_bed.g, river_bed.b), (156, 132, 88));
+        assert_eq!(
+            (RIVER_WATER_MATERIAL.r, RIVER_WATER_MATERIAL.g, RIVER_WATER_MATERIAL.b),
+            (34, 132, 216)
+        );
+
+        // Shoreline (1.5m outside 6m river half-width => 7.5m from centerline): sandy ochre bank.
+        let shore_sample = geology
+            .sample_surface(WorldPos::new(cx_fp + (750 * FIXED_SCALE) / 100, 0, 0), &edits)
+            .unwrap();
+        assert!(shore_sample.water_table_depth_q8 <= 195);
+        let (shore_mat, _) = surface_sample_materials(&shore_sample);
+        assert!(
+            shore_mat.r > shore_mat.g && shore_mat.g > shore_mat.b,
+            "shoreline should be sandy ochre, got rgb=({}, {}, {})",
+            shore_mat.r,
+            shore_mat.g,
+            shore_mat.b
+        );
+
+        // Valley meadow (10m, 12m, 20m from centerline): lush green meadow turf (G > R, G > B).
+        for dist_m in [10i64, 12, 20] {
+            let meadow_sample = geology
+                .sample_surface(WorldPos::new(cx_fp + dist_m * FIXED_SCALE, 0, 0), &edits)
+                .unwrap();
+            let (meadow_mat, _) = surface_sample_materials(&meadow_sample);
+            assert!(
+                meadow_mat.g > meadow_mat.r && meadow_mat.g > meadow_mat.b,
+                "valley meadow at {dist_m}m should be green turf (G > R && G > B), got rgb=({}, {}, {}) (wt_q8={})",
+                meadow_mat.r,
+                meadow_mat.g,
+                meadow_mat.b,
+                meadow_sample.water_table_depth_q8,
+            );
+        }
     }
 }

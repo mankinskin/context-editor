@@ -1,7 +1,9 @@
 # crates/voxel-render — Single-Pass SVO Compute Ray-Marcher & DepthBridge
 
 ## Behavioral Contract
-- **Shader (`crates/voxel-render/src/svo_ray_march.wgsl`):** Single compute pass writing `rgba16float` color and NDC `depth_buffer`, followed by `DepthBridge` (`crates/voxel-render/src/depth_bridge.rs`) writing Bevy `Depth32Float`.
+- **Shader & Uniforms (`crates/voxel-render/src/svo_ray_march.wgsl`, `crates/voxel-render/src/svo_ray_march.rs`):**
+  - Single compute pass writing `rgba16float` color and NDC `depth_buffer`, followed by `DepthBridge` (`crates/voxel-render/src/depth_bridge.rs`) writing Bevy `Depth32Float`.
+  - `RayMarchUniformData` is strictly 256 bytes and 16-byte-aligned (`std::mem::size_of::<RayMarchUniformData>() == 256`), including `env_wind_time: [f32; 4]` and `env_weather: [f32; 4]` for living-world foliage/atmosphere hooks.
 - **WebGPU Storage Budget:** `group(0)` uses **6 storage buffers ≤ 8** WebGPU guaranteed minimum: `@binding(0)` `octree`, `@binding(3)` `depth_buffer`, `@binding(5)` `page_table`, `@binding(6)` `instance_nodes`, `@binding(7)` `instances`, `@binding(8)` `tlas_nodes`.
 - **Dynamic Instance TLAS (`crates/voxel-render/src/gpu/instance_tlas.rs`):** `InstanceNodePool` shares one GPU slab per `AssetId<VoxelVolumeAsset>` with a 4-frame deferred reclamation ring buffer (`DEFERRED_FREE_FRAMES = 4`); CPU flat binary BVH `build_tlas` packs `GpuVoxelInstance` (160 B) + `TlasNode` (32 B) and emits `TlasStats`; `traverse_tlas` / `traverse_svo_local` / `tlas_trace_occlusion` integrate unified primary visibility, shadows, reflections, and `DepthBridge` NDC depth in one compute pass (early-outing in 1 branch when `instance_count == 0`).
 - **Precision & Visual Invariants:**

@@ -1,9 +1,16 @@
-//! SoA entity storage for unified mobile units and stationary structures.
+//! Zero-float SoA entity storage for unified mobile units, flora, fauna,
+//! ground piles, and stationary structures.
 
-use glam::Vec3;
 use serde::{
     Deserialize,
     Serialize,
+};
+use world_geo::fixed_math::FIXED_SCALE;
+use world_geo::{
+    Bam16,
+    SectorId,
+    WorldPos,
+    WorldVel,
 };
 
 use crate::command::{
@@ -18,34 +25,114 @@ pub struct SimEntityId {
     pub generation: u32,
 }
 
+/// Logical ownership of an entity or ground pile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum OwnerId {
+    #[default]
+    None,
+    Faction(FactionId),
+    Entity(SimEntityId),
+}
+
+/// Bitflags describing an entity's physical/behavioral class.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct EntityFlags(pub u32);
+
+impl EntityFlags {
+    pub const NONE: Self = Self(0);
+    pub const STATIONARY: Self = Self(1 << 0);
+    pub const MOBILE: Self = Self(1 << 1);
+    pub const FAUNA: Self = Self(1 << 2);
+    pub const FLORA: Self = Self(1 << 3);
+    pub const STRUCTURE: Self = Self(1 << 4);
+    pub const GROUND_PILE: Self = Self(1 << 5);
+
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[inline]
+    pub const fn is_stationary(self) -> bool {
+        self.contains(Self::STATIONARY)
+    }
+}
+
+/// Control spectrum for sentient/commandable entities (`Autonomous | DirectSquad | Possessed`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum ControlMode {
+    #[default]
+    Autonomous = 0,
+    DirectSquad = 1,
+    Possessed = 2,
+}
+
+/// Behavioral stance honored when an entity switches out of `Possessed` mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum AvatarStance {
+    #[default]
+    SelfCareAndLocalLead = 0,
+    HoldAndGuard = 1,
+    FollowActiveOrder = 2,
+}
+
+/// Fixed-point direct protagonist input state (`Possessed` mode).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DirectInputState {
+    pub move_dir_q15: [i16; 2],
+    pub aim_yaw: Bam16,
+    pub primary_act: bool,
+    pub secondary_act: bool,
+}
+
 /// Parameters for spawning an entity into [`EntityTable`].
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntitySpawnSpec {
     pub archetype_id: ArchetypeId,
     pub faction: FactionId,
-    pub pos: Vec3,
-    pub yaw: f32,
-    pub is_stationary: bool,
-    pub max_speed: f32,
-    pub radius: f32,
+    pub owner: OwnerId,
+    pub flags: EntityFlags,
+    pub pos: WorldPos,
+    pub yaw: Bam16,
+    pub max_speed_units_s: i32,
+    pub radius_units: i32,
+    pub sector_id: SectorId,
+    pub control_mode: ControlMode,
+    pub avatar_stance: AvatarStance,
 }
 
-/// Snap horizontal `(x, z)` coordinates to `grid_size` meters when `grid_size > 0`.
-pub fn snap_to_grid(
-    pos: Vec3,
-    grid_size: Option<f32>,
-) -> Vec3 {
-    match grid_size {
-        Some(g) if g.is_finite() && g > 0.0 => {
-            Vec3::new((pos.x / g).round() * g, pos.y, (pos.z / g).round() * g)
+/// Snap horizontal `(x, z)` coordinates to `grid_size_fp` (`1/1024 m`) when `grid_size_fp > 0`.
+#[inline]
+pub const fn snap_to_grid(pos: WorldPos, grid_size_fp: Option<i64>) -> WorldPos {
+    match grid_size_fp {
+        Some(g) if g > 0 => {
+            let half = g / 2;
+            let sx = if pos.x >= 0 {
+                ((pos.x + half) / g) * g
+            } else {
+                ((pos.x - half) / g) * g
+            };
+            let sz = if pos.z >= 0 {
+                ((pos.z + half) / g) * g
+            } else {
+                ((pos.z - half) / g) * g
+            };
+            WorldPos::new(sx, pos.y, sz)
         }
         _ => pos,
     }
 }
 
-/// Cache-friendly Structure-of-Arrays entity table.
+/// Cache-friendly Structure-of-Arrays entity table (zero `f32` columns).
 ///
-/// Iteration over `0..self.len()` is always in deterministic index order,
+/// Iteration over `0..self.capacity_len()` is always in deterministic index order,
 /// skipping inactive slots via `alive[i]`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EntityTable {
@@ -53,22 +140,36 @@ pub struct EntityTable {
     pub generations: Vec<u32>,
     pub archetype_ids: Vec<ArchetypeId>,
     pub factions: Vec<FactionId>,
-    pub positions: Vec<Vec3>,
-    pub velocities: Vec<Vec3>,
-    pub yaws: Vec<f32>,
-    pub move_targets: Vec<Option<Vec3>>,
-    pub max_speeds: Vec<f32>,
-    pub radii: Vec<f32>,
-    pub is_stationary: Vec<bool>,
+    pub owners: Vec<OwnerId>,
+    pub flags: Vec<EntityFlags>,
+    pub positions: Vec<WorldPos>,
+    pub velocities: Vec<WorldVel>,
+    pub yaws: Vec<Bam16>,
+    pub move_targets: Vec<Option<WorldPos>>,
+    pub max_speeds_units_s: Vec<i32>,
+    pub radii_units: Vec<i32>,
+    pub sector_ids: Vec<SectorId>,
+    pub control_modes: Vec<ControlMode>,
+    pub avatar_stances: Vec<AvatarStance>,
+    pub direct_inputs: Vec<Option<DirectInputState>>,
     free_list: Vec<u32>,
     active_count: usize,
 }
 
 impl EntityTable {
-    pub fn spawn(
-        &mut self,
-        spec: EntitySpawnSpec,
-    ) -> SimEntityId {
+    pub fn spawn(&mut self, spec: EntitySpawnSpec) -> SimEntityId {
+        let min_radius = (FIXED_SCALE / 10) as i32; // ~0.1 m
+        let radius = if spec.radius_units > min_radius {
+            spec.radius_units
+        } else {
+            min_radius
+        };
+        let max_speed = if spec.flags.is_stationary() || spec.max_speed_units_s < 0 {
+            0
+        } else {
+            spec.max_speed_units_s
+        };
+
         if let Some(slot) = self.free_list.pop() {
             let i = slot as usize;
             let gen = self.generations[i].wrapping_add(1);
@@ -76,17 +177,18 @@ impl EntityTable {
             self.generations[i] = gen;
             self.archetype_ids[i] = spec.archetype_id;
             self.factions[i] = spec.faction;
+            self.owners[i] = spec.owner;
+            self.flags[i] = spec.flags;
             self.positions[i] = spec.pos;
-            self.velocities[i] = Vec3::ZERO;
+            self.velocities[i] = WorldVel::ZERO;
             self.yaws[i] = spec.yaw;
             self.move_targets[i] = None;
-            self.max_speeds[i] = if spec.is_stationary {
-                0.0
-            } else {
-                spec.max_speed.max(0.0)
-            };
-            self.radii[i] = spec.radius.max(0.1);
-            self.is_stationary[i] = spec.is_stationary;
+            self.max_speeds_units_s[i] = max_speed;
+            self.radii_units[i] = radius;
+            self.sector_ids[i] = spec.sector_id;
+            self.control_modes[i] = spec.control_mode;
+            self.avatar_stances[i] = spec.avatar_stance;
+            self.direct_inputs[i] = None;
             self.active_count += 1;
             SimEntityId {
                 index: slot,
@@ -98,17 +200,18 @@ impl EntityTable {
             self.generations.push(0);
             self.archetype_ids.push(spec.archetype_id);
             self.factions.push(spec.faction);
+            self.owners.push(spec.owner);
+            self.flags.push(spec.flags);
             self.positions.push(spec.pos);
-            self.velocities.push(Vec3::ZERO);
+            self.velocities.push(WorldVel::ZERO);
             self.yaws.push(spec.yaw);
             self.move_targets.push(None);
-            self.max_speeds.push(if spec.is_stationary {
-                0.0
-            } else {
-                spec.max_speed.max(0.0)
-            });
-            self.radii.push(spec.radius.max(0.1));
-            self.is_stationary.push(spec.is_stationary);
+            self.max_speeds_units_s.push(max_speed);
+            self.radii_units.push(radius);
+            self.sector_ids.push(spec.sector_id);
+            self.control_modes.push(spec.control_mode);
+            self.avatar_stances.push(spec.avatar_stance);
+            self.direct_inputs.push(None);
             self.active_count += 1;
             SimEntityId {
                 index,
@@ -117,26 +220,21 @@ impl EntityTable {
         }
     }
 
-    pub fn despawn(
-        &mut self,
-        id: SimEntityId,
-    ) -> bool {
+    pub fn despawn(&mut self, id: SimEntityId) -> bool {
         let Some(i) = self.slot_of(id) else {
             return false;
         };
         self.alive[i] = false;
         self.move_targets[i] = None;
-        self.velocities[i] = Vec3::ZERO;
+        self.velocities[i] = WorldVel::ZERO;
+        self.direct_inputs[i] = None;
         self.free_list.push(id.index);
         self.active_count = self.active_count.saturating_sub(1);
         true
     }
 
     #[inline]
-    pub fn slot_of(
-        &self,
-        id: SimEntityId,
-    ) -> Option<usize> {
+    pub fn slot_of(&self, id: SimEntityId) -> Option<usize> {
         let i = id.index as usize;
         if i < self.alive.len() && self.alive[i] && self.generations[i] == id.generation {
             Some(i)
@@ -146,10 +244,7 @@ impl EntityTable {
     }
 
     #[inline]
-    pub fn id_at(
-        &self,
-        slot: usize,
-    ) -> Option<SimEntityId> {
+    pub fn id_at(&self, slot: usize) -> Option<SimEntityId> {
         if slot < self.alive.len() && self.alive[slot] {
             Some(SimEntityId {
                 index: slot as u32,

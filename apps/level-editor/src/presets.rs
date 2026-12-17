@@ -666,45 +666,133 @@ pub fn paint_lod_showcase(world: &mut World) {
 }
 
 // ---------------------------------------------------------------------------
-// Preset 9 — R0 Open-World RTS Sandbox
+// Preset 9 — P0 Upland River Valley Sandbox
 // ---------------------------------------------------------------------------
 
-/// Procedural open-world / bounded terrain driven by `RegionPager` + `sim-core`
-/// deterministic units, stationary structures, and live Day/Night + Year clock.
+fn find_walkable_spawn(
+    terrain: &dyn sim_core::TerrainQuery,
+    start_x_m: i64,
+    start_z_m: i64,
+) -> sim_core::WorldPos {
+    let radius = (sim_core::fixed_math::FIXED_SCALE as i32) / 2;
+    for ring in 0..=24i64 {
+        for dz in -ring..=ring {
+            for dx in -ring..=ring {
+                if dx.abs() != ring && dz.abs() != ring {
+                    continue;
+                }
+                let candidate = sim_core::WorldPos::from_whole_meters(
+                    start_x_m + dx * 2,
+                    0,
+                    start_z_m + dz * 2,
+                );
+                if let Some(sample) = terrain.sample_surface(candidate) {
+                    if sample.water_depth() == 0
+                        && terrain.is_walkable(candidate, radius)
+                    {
+                        return sim_core::WorldPos::new(
+                            candidate.x,
+                            sample.ground_y,
+                            candidate.z,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    sim_core::WorldPos::from_whole_meters(start_x_m, 0, start_z_m)
+}
+
+fn find_placeable_footprint(
+    terrain: &dyn sim_core::TerrainQuery,
+    start_x_m: i64,
+    start_z_m: i64,
+    half_extents: sim_core::WorldPos,
+) -> sim_core::WorldPos {
+    for ring in 0..=24i64 {
+        for dz in -ring..=ring {
+            for dx in -ring..=ring {
+                if dx.abs() != ring && dz.abs() != ring {
+                    continue;
+                }
+                let candidate = sim_core::WorldPos::from_whole_meters(
+                    start_x_m + dx * 2,
+                    0,
+                    start_z_m + dz * 2,
+                );
+                if let Some(sample) = terrain.sample_surface(candidate) {
+                    let grounded = sim_core::WorldPos::new(
+                        candidate.x,
+                        sample.ground_y,
+                        candidate.z,
+                    );
+                    if sample.water_depth() == 0
+                        && terrain.can_place_footprint(grounded, half_extents)
+                    {
+                        return grounded;
+                    }
+                }
+            }
+        }
+    }
+    find_walkable_spawn(terrain, start_x_m, start_z_m)
+}
+
+/// Procedural upland-to-valley river watershed driven by `ProceduralGeology`,
+/// `RegionPager::stream_around_focus_with_edits`, and `sim-core` deterministic
+/// riverbank units, sample structures, and Day/Night + Year clock.
 pub fn paint_r0_rts_sandbox(world: &mut World) {
     let cfg = voxel_svo::WorldGenConfig {
         seed: voxel_svo::world_gen::DEFAULT_SEED,
         mode: voxel_svo::WorldMapMode::OpenWorld {
             region_size: 32,
-            active_radius_regions: 2,
+            active_radius_regions: 3,
         },
-        voxel_scale: 0.5,
+        voxel_scale: sim_core::DEFAULT_SURFACE_VOXEL_SCALE_M,
         svo_origin: IVec3::new(SCENE_X as i32, SVO_GROUND_Y as i32, SCENE_Z as i32),
+        world_origin: sim_core::WorldPos::ZERO,
         ..Default::default()
     };
 
     world.insert_resource(cfg);
-    {
-        let mut pager = world
-            .remove_resource::<voxel_svo::RegionPager>()
-            .unwrap_or_default();
-        let mut vw = world.resource_mut::<VoxelWorld>();
-        pager.reset(&mut vw);
-        pager.stream_around_focus(&mut vw, &cfg, Vec2::ZERO, 32);
-        world.insert_resource(pager);
-    }
+    world.insert_resource(sim_core::FloatingOrigin {
+        world_origin: cfg.world_origin,
+    });
 
-    let mut sim = sim_core::SimWorld::new(cfg.seed, sim_core::SimConfig::default());
+    let mut sim =
+        sim_core::SimWorld::new(cfg.seed, sim_core::SimConfig::default());
+    let scale = sim_core::fixed_math::FIXED_SCALE;
+    let geology = cfg.geology();
+    let river_x_m = geology.river_center_x_fp(0) / scale;
+    let edits_snapshot = sim.terrain_edits.clone();
+    let terrain = sim_core::GeologyTerrainQuery::new(&geology, &edits_snapshot);
+
+    let prot_pos = find_walkable_spawn(&terrain, river_x_m - 8, 0);
+    let worker_pos = find_walkable_spawn(&terrain, river_x_m + 8, 2);
+    let stockpile_pos = find_placeable_footprint(
+        &terrain,
+        river_x_m - 10,
+        -6,
+        sim_core::WorldPos::from_whole_meters(2, 2, 2),
+    );
+    let house_pos = find_placeable_footprint(
+        &terrain,
+        river_x_m + 10,
+        -6,
+        sim_core::WorldPos::from_whole_meters(2, 2, 2),
+    );
+    let march_target = find_walkable_spawn(&terrain, river_x_m + 12, 4);
+
     sim.enqueue_command(
         0,
         sim_core::FactionId(1),
         sim_core::SimCommand::SpawnEntity {
             archetype_id: sim_core::ArchetypeId::COMMAND_UNIT,
-            pos: Vec3::new(-4.0, 0.0, -2.0),
-            yaw: 0.0,
-            is_stationary: false,
-            max_speed: 5.5,
-            radius: 0.5,
+            pos: prot_pos,
+            yaw: sim_core::Bam16::ZERO,
+            flags: sim_core::EntityFlags::MOBILE,
+            max_speed_units_s: 6 * scale as i32,
+            radius_units: scale as i32 / 2,
         },
     );
     sim.enqueue_command(
@@ -712,11 +800,11 @@ pub fn paint_r0_rts_sandbox(world: &mut World) {
         sim_core::FactionId(1),
         sim_core::SimCommand::SpawnEntity {
             archetype_id: sim_core::ArchetypeId::WORKER_UNIT,
-            pos: Vec3::new(-2.0, 0.0, 1.5),
-            yaw: 0.0,
-            is_stationary: false,
-            max_speed: 4.5,
-            radius: 0.45,
+            pos: worker_pos,
+            yaw: sim_core::Bam16::ZERO,
+            flags: sim_core::EntityFlags::MOBILE,
+            max_speed_units_s: (9 * scale as i32) / 2,
+            radius_units: (45 * scale as i32) / 100,
         },
     );
     sim.enqueue_command(
@@ -724,9 +812,9 @@ pub fn paint_r0_rts_sandbox(world: &mut World) {
         sim_core::FactionId(1),
         sim_core::SimCommand::PlaceStructure {
             archetype_id: sim_core::ArchetypeId::STRUCTURE_STOCKPILE,
-            pos: Vec3::new(4.3, 0.0, -1.7),
-            yaw: 0.0,
-            snap_grid: Some(1.0),
+            pos: stockpile_pos,
+            yaw: sim_core::Bam16::ZERO,
+            snap_grid_fp: Some(scale),
         },
     );
     sim.enqueue_command(
@@ -734,9 +822,9 @@ pub fn paint_r0_rts_sandbox(world: &mut World) {
         sim_core::FactionId(1),
         sim_core::SimCommand::PlaceStructure {
             archetype_id: sim_core::ArchetypeId::STRUCTURE_HOUSE,
-            pos: Vec3::new(8.35, 0.0, 3.65),
-            yaw: 0.4,
-            snap_grid: None,
+            pos: house_pos,
+            yaw: sim_core::Bam16::from_radians_f32(0.4),
+            snap_grid_fp: None,
         },
     );
     sim.enqueue_command(
@@ -753,13 +841,77 @@ pub fn paint_r0_rts_sandbox(world: &mut World) {
                     generation: 0,
                 },
             ],
-            target: Vec3::new(6.0, 0.0, 2.0),
+            target: march_target,
         },
     );
 
-    // Step 1 initial tick so entities are spawned immediately for inspection.
-    let terrain = sim_core::VoxelTerrainQuery { config: &cfg };
+    // Step 1 initial tick so entities are present immediately for inspection.
     sim.step(&terrain);
+
+    {
+        let mut pager = world
+            .remove_resource::<voxel_svo::RegionPager>()
+            .unwrap_or_default();
+        let mut vw = world.resource_mut::<VoxelWorld>();
+        pager.reset(&mut vw);
+        pager.stream_around_focus_with_edits(
+            &mut vw,
+            &cfg,
+            Vec2::new(river_x_m as f32, 0.0),
+            64,
+            &sim.terrain_edits,
+        );
+        pager.sync_terrain_edits(&mut vw, &cfg, &sim.terrain_edits);
+        world.insert_resource(pager);
+    }
+
+    // Position the editor CameraRigSettings + CameraPose above the river bend
+    // overlooking the blue water channel, starter units, structures, and crater.
+    let origin = sim_core::FloatingOrigin {
+        world_origin: cfg.world_origin,
+    };
+    let river_sample = sim_core::TerrainQuery::sample_surface(
+        &terrain,
+        sim_core::WorldPos::from_whole_meters(river_x_m, 0, 0),
+    )
+    .unwrap_or_default();
+    let focus_world = sim_core::WorldPos::new(
+        river_x_m * scale,
+        river_sample.water_surface_y.max(river_sample.ground_y),
+        0,
+    );
+    let focus_render = sim_core::world_pos_to_render_vec3(focus_world, &origin, &cfg);
+    let yaw = 0.55_f32;
+    let pitch = -0.68_f32;
+    let orbit_distance = 56.0_f32;
+    let max_orbit_distance = if let Some(mut rig) =
+        world.get_resource_mut::<editor_tools::camera_rig::CameraRigSettings>()
+    {
+        rig.mode = editor_tools::camera_rig::CameraModeKind::OrbitFocus;
+        rig.orbit_target = focus_render;
+        rig.orbit_distance = orbit_distance;
+        rig.max_orbit_distance
+    } else {
+        512.0
+    };
+    let (cam_pos, cam_rot) = editor_tools::camera_rig::orbit_pose_clamped(
+        focus_render,
+        orbit_distance,
+        max_orbit_distance,
+        yaw,
+        pitch,
+    );
+    let mut cam_q = world.query_filtered::<(
+        &mut Transform,
+        Option<&mut editor_tools::CameraPose>,
+    ), With<Camera3d>>();
+    for (mut tf, pose) in cam_q.iter_mut(world) {
+        *tf = Transform::from_translation(cam_pos).with_rotation(cam_rot);
+        if let Some(mut p) = pose {
+            p.yaw = yaw;
+            p.pitch = pitch;
+        }
+    }
 
     let telemetry = sim_core::SimTelemetry {
         tick: sim.clock.tick,
@@ -778,6 +930,7 @@ pub fn paint_r0_rts_sandbox(world: &mut World) {
         paused: true,
         speed_multiplier: 1.0,
         step_once_requested: false,
+        pause_at_tick: None,
         accumulator_secs: 0.0,
     });
 }
@@ -868,5 +1021,44 @@ mod tests {
         let mut q = world.query::<&VoxelVolumeInstance>();
         let instance_count = q.iter(&world).count();
         assert_eq!(instance_count, 16, "expected 2 miniatures + 14 corridor instances");
+    }
+
+    #[test]
+    fn preset_9_upland_river_valley_configures_geology_and_sim_world() {
+        let mut world = World::new();
+        world.insert_resource(VoxelWorld::new(12));
+        world.insert_resource(voxel_svo::RegionPager::default());
+
+        paint_r0_rts_sandbox(&mut world);
+
+        let cfg = world.resource::<voxel_svo::WorldGenConfig>();
+        assert_eq!(cfg.voxel_scale, sim_core::DEFAULT_SURFACE_VOXEL_SCALE_M);
+        assert_eq!(cfg.world_origin, sim_core::WorldPos::ZERO);
+
+        let origin = world.resource::<sim_core::FloatingOrigin>();
+        assert_eq!(origin.world_origin, cfg.world_origin);
+
+        let sim = world.resource::<sim_core::SimWorldRes>();
+        assert_eq!(sim.0.clock.tick, 1);
+        assert_eq!(sim.0.entities.active_count(), 4);
+
+        let geology = cfg.geology();
+        for pos in &sim.0.entities.positions {
+            let sample = geology.sample_surface(*pos, &sim.0.terrain_edits);
+            assert!(sample.is_some(), "entity pos {pos:?} must sample surface");
+            assert_eq!(
+                sample.unwrap().water_depth(),
+                0,
+                "starter unit/structure at {pos:?} should spawn on dry riverbank"
+            );
+        }
+
+        let telemetry = world.resource::<sim_core::SimTelemetry>();
+        assert_eq!(telemetry.tick, 1);
+        assert_eq!(telemetry.entity_count, 4);
+        assert_ne!(telemetry.state_hash, 0);
+
+        let vw = world.resource::<VoxelWorld>();
+        assert!(vw.nodes.len() > 1, "RegionPager should populate SVO nodes");
     }
 }

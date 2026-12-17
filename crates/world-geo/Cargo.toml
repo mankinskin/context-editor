@@ -1,0 +1,8 @@
+[package]
+name = "world-geo"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-Bevy deterministic fixed-point coordinates, planetary topology, procedural geology, and terrain edit primitives shared by voxel-svo and sim-core"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

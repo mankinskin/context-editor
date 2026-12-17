@@ -1,5 +1,7 @@
 target/
 dist/
+node_modules/
+*.actual.png
 .DS_Store
 .idea/
 **/.workflow-tools/ticket/tickets/**/.ticket-lock

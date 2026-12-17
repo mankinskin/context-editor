@@ -60,6 +60,7 @@ use overlays::{
     draw_calibration_markers,
     draw_physics_drop_bodies,
     draw_player_character_marker,
+    draw_sim_sector_grid,
     draw_svo_wireframe_overlay,
     draw_test_diagram_gizmo,
 };
@@ -521,7 +522,7 @@ pub fn run() {
                 as fn(&mut bevy::prelude::World),
         ),
         (
-            "R0 Open-World RTS Sandbox",
+            "P0 Upland River Valley Sandbox",
             crate::presets::paint_r0_rts_sandbox
                 as fn(&mut bevy::prelude::World),
         ),
@@ -593,6 +594,7 @@ pub fn run() {
                 draw_physics_drop_bodies,
                 draw_calibration_markers,
                 draw_player_character_marker,
+                draw_sim_sector_grid,
                 draw_svo_wireframe_overlay,
                 sync_editor_hud_state,
             )
@@ -685,6 +687,17 @@ fn apply_url_render_overrides(app: &mut App) {
         app.world_mut().get_resource_mut::<VoxelRenderSettings>()
     {
         apply_query_render_overrides(&search, &mut settings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_scenes_validate_without_duplicate_controls() {
+        LEVEL_EDITOR_EDIT_SCENE.validate();
+        LEVEL_EDITOR_PLAY_SCENE.validate();
     }
 }
 

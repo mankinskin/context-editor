@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "crates/world-geo",
   "crates/ui-shell",
   "crates/voxel-svo",
   "crates/voxel-render",
@@ -19,12 +20,24 @@ members = [
   "apps/level-editor",
 ]
 
+[workspace.dependencies]
+world-geo = { path = "crates/world-geo" }
+
 [profile.dev]
 debug = true
 opt-level = 0
 
 [profile.dev.package."*"]
 debug = false
+
+[profile.dev.package.world-geo]
+opt-level = 2
+
+[profile.dev.package.voxel-svo]
+opt-level = 2
+
+[profile.dev.package.sim-core]
+opt-level = 2
 
 [profile.release]
 opt-level = 2

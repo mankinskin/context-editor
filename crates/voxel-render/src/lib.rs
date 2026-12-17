@@ -208,6 +208,10 @@ pub struct VoxelLightingSettings {
     pub light_color: [f32; 3],
     /// Ambient brightness scale in `[0.0, 2.0]`.
     pub ambient_intensity: f32,
+    /// Environment wind & atmospheric haze hook: `[wind_x, wind_z, time_secs, fog_density]`.
+    pub env_wind_time: [f32; 4],
+    /// Environment weather hook: `[rain_intensity, water_caustics_strength, pad0, pad1]`.
+    pub env_weather: [f32; 4],
 }
 
 impl Default for VoxelLightingSettings {
@@ -216,6 +220,8 @@ impl Default for VoxelLightingSettings {
             light_dir: Vec3::new(0.267, 0.802, 0.534).normalize(),
             light_color: [1.0, 0.98, 0.95],
             ambient_intensity: 1.0,
+            env_wind_time: [0.0, 0.0, 0.0, 0.0],
+            env_weather: [0.0, 0.0, 0.0, 0.0],
         }
     }
 }

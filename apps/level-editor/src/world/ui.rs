@@ -357,13 +357,25 @@ pub(super) fn sandbox_root_ui() -> Element {
                         }
                     }
 
-                    // Simulation (R0) — Live Deterministic Clock, Tick & World Generator
+                    // Simulation (P0) — Live Deterministic Clock, Tick, World Generator & Geology Debugger
                     TreeSection {
-                        label: "Simulation (R0)".to_string(),
+                        label: "Simulation (P0)".to_string(),
                         default_open: s.sim_active,
                         div { class: "space-y-2 pt-1",
                             div { class: "flex flex-wrap items-center gap-1 text-[11px] font-mono text-slate-300",
                                 span { id: "sim-tick-badge", "Tick: {s.sim_tick}" }
+                                span { class: "text-slate-500", "·" }
+                                {
+                                    let sim_hash_hex = format!("0x{:016x}", s.sim_state_hash);
+                                    rsx! {
+                                        span {
+                                            id: "sim-state-hash",
+                                            "data-state-hash": "{sim_hash_hex}",
+                                            class: "px-1 py-0.5 rounded bg-black/40 border border-white/10 text-emerald-300",
+                                            "{sim_hash_hex}"
+                                        }
+                                    }
+                                }
                                 span { class: "text-slate-500", "·" }
                                 span { "Y{s.sim_year} D{s.sim_day_of_year + 1} ({s.sim_season})" }
                                 span { class: "text-slate-500", "·" }
@@ -449,6 +461,52 @@ pub(super) fn sandbox_root_ui() -> Element {
                                     label: "Next Seed",
                                     description: "Regenerate procedural terrain with the next deterministic seed",
                                     onclick: move |_| send(LevelEditorCommand::SimRegenerateWorld(s.sim_seed.wrapping_add(1))),
+                                }
+                            }
+                            div { class: "flex flex-wrap gap-1",
+                                ActionButton {
+                                    id: Some("btn-sim-sector-grid".to_string()),
+                                    label: "Sector Grid",
+                                    description: "Toggle 64m × 64m SectorId boundaries around camera focus",
+                                    active: s.sim_show_sector_grid,
+                                    onclick: move |_| send(LevelEditorCommand::SimToggleSectorGrid),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-crater".to_string()),
+                                    label: "Test Crater",
+                                    description: "Enqueue deterministic CraterImpact TerrainEditOp at camera focus",
+                                    onclick: move |_| send(LevelEditorCommand::SimSpawnCrater),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-flatten-pad".to_string()),
+                                    label: "Test Pad",
+                                    description: "Enqueue deterministic FlattenPad TerrainEditOp at camera focus",
+                                    onclick: move |_| send(LevelEditorCommand::SimFlattenPad),
+                                }
+                            }
+                            div {
+                                id: "sim-surface-readout",
+                                class: "p-1.5 rounded bg-black/35 border border-white/10 text-[10px] font-mono text-slate-300 space-y-0.5",
+                                if s.sim_surface_readout.valid {
+                                    {
+                                        let r = &s.sim_surface_readout;
+                                        rsx! {
+                                            div {
+                                                {format!("Pos: ({:.1}, {:.1}, {:.1})m · Sector ({}, {}, {})",
+                                                    r.world_pos_m[0], r.world_pos_m[1], r.world_pos_m[2],
+                                                    r.sector_face, r.sector_gx, r.sector_gz)}
+                                            }
+                                            div {
+                                                {format!("Sub: {} · Water: {:.2}m · TableQ8: {} · FertQ8: {}",
+                                                    r.substrate, r.water_depth_m, r.water_table_depth_q8, r.soil_fertility_q8)}
+                                            }
+                                            div {
+                                                {format!("Wind: {:.0}° @ {:.1} m/s", r.wind_dir_deg, r.wind_speed_mps)}
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    span { class: "text-slate-500", "Surface readout inactive (load Preset 9)" }
                                 }
                             }
                         }

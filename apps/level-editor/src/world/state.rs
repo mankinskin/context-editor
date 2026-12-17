@@ -91,6 +91,24 @@ pub(super) struct LevelEditorSnapshot {
     pub(super) sim_seed: u64,
     pub(super) sim_open_world: bool,
     pub(super) sim_voxel_scale: f32,
+    pub(super) sim_state_hash: u64,
+    pub(super) sim_show_sector_grid: bool,
+    pub(super) sim_surface_readout: SurfaceReadoutSnapshot,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct SurfaceReadoutSnapshot {
+    pub(super) valid: bool,
+    pub(super) world_pos_m: [f32; 3],
+    pub(super) sector_face: u8,
+    pub(super) sector_gx: i32,
+    pub(super) sector_gz: i32,
+    pub(super) substrate: String,
+    pub(super) water_depth_m: f32,
+    pub(super) water_table_depth_q8: u16,
+    pub(super) soil_fertility_q8: u8,
+    pub(super) wind_dir_deg: f32,
+    pub(super) wind_speed_mps: f32,
 }
 
 impl Default for LevelEditorSnapshot {
@@ -133,6 +151,9 @@ impl Default for LevelEditorSnapshot {
             sim_seed: voxel_svo::world_gen::DEFAULT_SEED,
             sim_open_world: true,
             sim_voxel_scale: 0.5,
+            sim_state_hash: 0,
+            sim_show_sector_grid: false,
+            sim_surface_readout: SurfaceReadoutSnapshot::default(),
         }
     }
 }
@@ -192,6 +213,9 @@ pub(super) enum LevelEditorCommand {
     SimToggleMapMode,
     SimSetVoxelScale(f32),
     SimRegenerateWorld(u64),
+    SimToggleSectorGrid,
+    SimSpawnCrater,
+    SimFlattenPad,
 }
 
 #[derive(Resource, Default)]
@@ -199,6 +223,7 @@ pub(super) struct SavedSvoSlot {
     pub(super) bytes: Option<Vec<u8>>,
     pub(super) status: String,
     pub(super) show_test_gizmo: bool,
+    pub(super) sim_show_sector_grid: bool,
     pub(super) palette_open: bool,
     pub(super) blueprint_spawn_as_entity: bool,
 }
@@ -272,7 +297,9 @@ pub(super) fn active_static_profile(
         match camera_mode {
             CameraModeKind::OrbitFocus => &PROFILE_EDIT_ORBIT,
             CameraModeKind::Orthographic => &PROFILE_EDIT_ORTHO,
-            CameraModeKind::FreeFly | CameraModeKind::FpsCharacter => {
+            CameraModeKind::FreeFly
+            | CameraModeKind::FpsCharacter
+            | CameraModeKind::ThirdPersonFollow => {
                 &PROFILE_EDIT_FREEFLY
             },
         }

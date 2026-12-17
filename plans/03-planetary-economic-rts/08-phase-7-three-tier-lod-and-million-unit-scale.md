@@ -21,7 +21,7 @@ Scale the living planetary simulation—citizens, markets, caravans, and wildlif
 - **Read-Only Deterministic Visual Rehydration (`crates/sim-core/src/bevy_bridge.rs`):** Zooming into a peaceful Tier 1/2 sector synthesizes full-detail surface visuals (walking citizens, grazing deer, swimming fish, stockpiles, active buildings) as a pure *read-only projection* without mutating `SimWorld` or altering `state_hash()`.
 
 ### 2. Fixed-Point GPU Compute SIMD & Multi-Scale Rendering (`crates/voxel-render`)
-- **Deterministic Fixed-Point (`i32`/`u32`) GPU Compute Passes:** Double-buffered gather passes for flow-field relaxation and spatial field diffusion (bit-exact across GPU vendors, async coarse sync, zero blocking `20 Hz` CPU↔GPU readbacks).
+- **Deterministic Fixed-Point (`i32`/`u32`) GPU Compute Passes:** Double-buffered gather passes for flow-field relaxation and spatial field diffusion using `16×16`+halo sub-tiling (staying strictly within WebGPU's `16 KB` `maxComputeWorkgroupStorageSize` and `8` storage-buffer/stage minimums; bit-exact across GPU vendors, async coarse sync, zero blocking `20 Hz` CPU↔GPU readbacks).
 - **Frustum-Culled Multi-Scale Rendering Budgets:** Near-camera GPU TLAS instance pool capped at `16k–65k` visible entities (`< 8 MB`); mid-altitude armies rendered as instanced billboards/splats; orbital zoom rendered as strategic icons, city heatmaps, and convoy/trajectory arcs.
 - **Headless `wgpu` Compute Readback Tests:** Automated GPU compute & pixel/depth assertions in CI without a browser.
 

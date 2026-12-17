@@ -7452,6 +7452,7 @@ name = "sim-core"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "criterion",
  "glam 0.30.10",
  "kernel-introspect",
  "ron",
@@ -7459,6 +7460,7 @@ dependencies = [
  "thiserror 2.0.21",
  "voxel-render",
  "voxel-svo",
+ "world-geo",
 ]
 
 [[package]]
@@ -9133,6 +9135,7 @@ dependencies = [
  "bevy",
  "bevy_rapier3d",
  "bytemuck",
+ "world-geo",
 ]
 
 [[package]]
@@ -10046,6 +10049,13 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "world-geo"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "writeable"

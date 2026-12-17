@@ -21,11 +21,11 @@ Prove the **Protagonist + Pioneer physical supply-chain loop** on top of `P0`'s 
 - **Physical Local-Stock Economy (`ItemStack`), Day-1 `ContractLedger` Foundation & Tool/Cart Multipliers:**
   - Resources, coins, and crafted tools/carts exist solely as conserved physical `ItemStack`s inside natural flora/deposits, `GroundPile`s, unit carry/equipment slots, and owned structure/stockpile buffers (zero magic global pool).
   - Introduce the foundational **`ContractLedger`** supporting **implicit/derived haul, build, and retainer-provisioning contracts** alongside direct physical barter/item transfers from Day 1 (extended in `P2` with floating market bid-ask prices, wages, and leases).
-  - Equipped tools (stone/iron axe, pickaxe, hoe) multiply gather/build rates and wear durability; handcarts multiply carry capacity and gain extra speed along trampled desire-paths/roads.
+  - Equipped tools (stone/iron axe, pickaxe, hoe) multiply gather/build rates, wear durability, and support **`25%`-cost repair** at a workshop; **`#12 Handcart / Mobile Depot`** multiplies carry capacity (`4×`), gains **`+35%` speed** along trampled desire-paths/roads, and acts as a mobile `Retainer` provisioning anchor; **`#9 Well / Aquifer Tap`** taps `SurfaceSample::water_table_depth_q8` for inland water.
   - Deterministic reservation system preventing multiple haulers from double-claiming the same stack, contract, or blueprint slot.
 - **Finite Mineral Outcrops vs. Fertility/Moisture/Season-Driven Flora & Farms:**
   - Finite mineral outcrops (stone, iron ore) deplete permanently.
-  - Replenishable flora (`Timber Tree`, `Berry Bush`, grass) and constructed `Farm Plot`s regrow/yield according to local `SimClock::multipliers_at(normal)`, `SurfaceSample::soil_fertility_q8`, and `moisture_q8`.
+  - Replenishable flora (`Timber Tree`, `Berry Bush`, grass) and constructed `Farm Plot`s regrow/yield according to local `SimClock::multipliers_at(normal)`, `SurfaceSample::soil_depth_q8`, `soil_fertility_q8`, and `moisture_q8`.
 - **Protagonist Direct Interaction + Autonomous Worker Handoff:**
   - In `Possessed` mode (`LMB` primary action, `RMB` secondary action, cursor-aimed camera with `MMB` free-look unlock), the protagonist can directly gather, hand-craft, haul, and build; zooming out transitions the protagonist to `AvatarStance` (*Self-Care & Local Lead*) while `Autonomous` followers fulfill implicit/explicit haul, craft, and blueprint sub-contracts.
 - **Per-Sector `SectorSummary` Bookkeeping:**

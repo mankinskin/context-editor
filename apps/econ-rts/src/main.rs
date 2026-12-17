@@ -15,18 +15,24 @@ use bevy::prelude::*;
 use camera_rig::CameraRigPlugin;
 use diagram_render::DiagramRenderPlugin;
 use kernel_input::{
-    CaptureChain,
+    InputSet,
     KernelInputPlugin,
 };
 use kernel_introspect::KernelIntrospectPlugin;
-use sim_core::SimBevyPlugin;
+use sim_core::{
+    SimBevyPlugin,
+    SimSet,
+};
 use ui_shell::{
     launch_app,
     ui_command_channel,
     ui_state_channel,
     AppShellConfig,
 };
-use voxel_render::VoxelRenderPlugin;
+use voxel_render::{
+    VoxelRenderPlugin,
+    VoxelRenderSettings,
+};
 use voxel_svo::{
     RegionPager,
     VoxelVolumePlugin,
@@ -34,6 +40,9 @@ use voxel_svo::{
 };
 
 use interaction::{
+    enforce_rts_camera_clearance,
+    propose_rts_marquee_capture,
+    push_rts_snapshot,
     setup_econ_rts,
     update_econ_rts,
     RtsBridge,
@@ -41,8 +50,9 @@ use interaction::{
     RtsSnapshot,
     RtsUiCmd,
     BRIDGE,
+    ECON_RTS_CAPTURE_CHAIN,
 };
-use keymap::ECON_RTS_PROFILE;
+use keymap::PROFILE_STRATEGIC_RTS;
 use ui::EconRtsHud;
 
 fn main() {
@@ -66,7 +76,7 @@ fn main() {
             app.insert_resource(ui_state);
             app.insert_resource(ui_cmds);
             app.add_plugins((
-                KernelInputPlugin::new(&ECON_RTS_PROFILE, CaptureChain::DEFAULT),
+                KernelInputPlugin::new(&PROFILE_STRATEGIC_RTS, ECON_RTS_CAPTURE_CHAIN),
                 VoxelVolumePlugin,
                 VoxelRenderPlugin,
                 DiagramRenderPlugin,
@@ -74,8 +84,23 @@ fn main() {
                 KernelIntrospectPlugin,
                 SimBevyPlugin { start_active: true },
             ));
+            app.insert_resource(VoxelRenderSettings {
+                render_scale: 0.65,
+                ..Default::default()
+            });
             app.add_systems(Startup, setup_econ_rts);
-            app.add_systems(Update, update_econ_rts);
+            app.add_systems(
+                PreUpdate,
+                propose_rts_marquee_capture.in_set(InputSet::ProposeCapture),
+            );
+            app.add_systems(
+                Update,
+                (
+                    update_econ_rts.in_set(SimSet::CommandEnqueue),
+                    enforce_rts_camera_clearance.after(camera_rig::camera_rig_orbit_and_ortho_system),
+                    push_rts_snapshot.in_set(SimSet::Telemetry),
+                ),
+            );
         },
     );
 }

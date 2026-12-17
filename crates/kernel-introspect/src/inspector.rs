@@ -323,6 +323,73 @@ impl InspectValue for usize {
     }
 }
 
+impl InspectValue for i64 {
+    fn field_kind(meta: &FieldMeta) -> InspectorFieldKind {
+        if meta.read_only {
+            return InspectorFieldKind::ReadOnlyBadge;
+        }
+        let (min, max, step) = meta.range_i32.unwrap_or((i32::MIN / 2, i32::MAX / 2, 1));
+        InspectorFieldKind::IntStepper { min, max, step }
+    }
+
+    fn to_inspector_value(&self) -> InspectorValue {
+        if *self >= i32::MIN as i64 && *self <= i32::MAX as i64 {
+            InspectorValue::Int(*self as i32)
+        } else {
+            InspectorValue::ReadOnly(self.to_string())
+        }
+    }
+
+    fn apply_inspector_value(
+        &mut self,
+        value: &InspectorValue,
+    ) -> bool {
+        if let InspectorValue::Int(v) = value {
+            *self = i64::from(*v);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn format_read_only(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl InspectValue for u64 {
+    fn field_kind(meta: &FieldMeta) -> InspectorFieldKind {
+        if meta.read_only {
+            return InspectorFieldKind::ReadOnlyBadge;
+        }
+        u32::field_kind(meta)
+    }
+
+    fn to_inspector_value(&self) -> InspectorValue {
+        if *self <= i32::MAX as u64 {
+            InspectorValue::Int(*self as i32)
+        } else {
+            InspectorValue::ReadOnly(self.to_string())
+        }
+    }
+
+    fn apply_inspector_value(
+        &mut self,
+        value: &InspectorValue,
+    ) -> bool {
+        if let InspectorValue::Int(v) = value {
+            *self = (*v).max(0) as u64;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn format_read_only(&self) -> String {
+        self.to_string()
+    }
+}
+
 impl InspectValue for [f32; 4] {
     fn field_kind(_meta: &FieldMeta) -> InspectorFieldKind {
         InspectorFieldKind::ColorSwatch
@@ -1134,5 +1201,92 @@ mod tests {
             )],
         };
         BAD.validate();
+    }
+
+    #[derive(Resource, Inspectable)]
+    #[inspect(id = "test_64bit", title = "Test 64-Bit", default_open = true)]
+    struct Test64BitConfig {
+        /// Fixed-point world X coordinate.
+        #[inspect(range(min = -1000, max = 1000, step = 1))]
+        world_x_fp: i64,
+        /// Large fixed-point coordinate exceeding i32 range.
+        large_pos_fp: i64,
+        /// Deterministic world seed.
+        #[inspect(read_only)]
+        seed: u64,
+        /// Small unsigned counter.
+        #[inspect(range(min = 0, max = 500, step = 10))]
+        counter: u64,
+    }
+
+    #[test]
+    fn inspect_value_i64_and_u64_support() {
+        let mut app = App::new();
+        app.insert_resource(Test64BitConfig {
+            world_x_fp: -256,
+            large_pos_fp: 6_371_000_000,
+            seed: 0xDEAD_BEEF_CAFE_BABE,
+            counter: 40,
+        });
+        app.register_inspectable_resource::<Test64BitConfig>();
+
+        let snap = app
+            .world()
+            .resource::<InspectableRegistry>()
+            .snapshot(app.world());
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].fields.len(), 4);
+        assert_eq!(snap[0].fields[0].value, InspectorValue::Int(-256));
+        assert_eq!(
+            snap[0].fields[1].value,
+            InspectorValue::ReadOnly("6371000000".into())
+        );
+        assert_eq!(
+            snap[0].fields[2].kind,
+            InspectorFieldKind::ReadOnlyBadge
+        );
+        assert_eq!(
+            snap[0].fields[2].value,
+            InspectorValue::ReadOnly(0xDEAD_BEEF_CAFE_BABE_u64.to_string())
+        );
+        assert_eq!(snap[0].fields[3].value, InspectorValue::Int(40));
+
+        let applied = {
+            let mut world = std::mem::take(app.world_mut());
+            let res = world.resource_scope(|w, reg: Mut<InspectableRegistry>| {
+                let a = reg.apply_edit(
+                    w,
+                    &InspectorEdit {
+                        section_id: "test_64bit".into(),
+                        field_id: "world_x_fp".into(),
+                        value: InspectorValue::Int(-2000),
+                    },
+                );
+                let b = reg.apply_edit(
+                    w,
+                    &InspectorEdit {
+                        section_id: "test_64bit".into(),
+                        field_id: "counter".into(),
+                        value: InspectorValue::Int(120),
+                    },
+                );
+                let ro = reg.apply_edit(
+                    w,
+                    &InspectorEdit {
+                        section_id: "test_64bit".into(),
+                        field_id: "seed".into(),
+                        value: InspectorValue::Int(0),
+                    },
+                );
+                (a, b, ro)
+            });
+            *app.world_mut() = world;
+            res
+        };
+        assert_eq!(applied, (true, true, false));
+        let cfg = app.world().resource::<Test64BitConfig>();
+        assert_eq!(cfg.world_x_fp, -1000);
+        assert_eq!(cfg.counter, 120);
+        assert_eq!(cfg.seed, 0xDEAD_BEEF_CAFE_BABE);
     }
 }

@@ -2,7 +2,9 @@ use super::*;
 
 #[test]
 fn ray_march_uniform_size() {
-    assert_eq!(std::mem::size_of::<RayMarchUniformData>(), 224);
+    let size = std::mem::size_of::<RayMarchUniformData>();
+    assert_eq!(size, 256);
+    assert_eq!(size % 16, 0);
 }
 
 #[test]

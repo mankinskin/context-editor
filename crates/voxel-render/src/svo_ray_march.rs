@@ -152,11 +152,19 @@ pub struct RayMarchUniformData {
     pub instance_count: u32,  // 4 bytes — active dynamic VoxelVolumeInstance count
     pub secondary_lod_bias: f32, // 4 bytes — cone-widening multiplier for secondary rays
     pub _pad3: u32,           // 4 bytes (alignment pad to 16-byte boundary)
-} // total: 224 bytes
+    /// `[wind_x, wind_z, time_secs, fog_density]`
+    pub env_wind_time: [f32; 4], // 16 bytes
+    /// `[rain_intensity, water_caustics_strength, pad0, pad1]`
+    pub env_weather: [f32; 4],   // 16 bytes
+} // total: 256 bytes
 
 const _: () = assert!(
-    std::mem::size_of::<RayMarchUniformData>() == 224,
-    "RayMarchUniformData must be 224 bytes"
+    std::mem::size_of::<RayMarchUniformData>() == 256,
+    "RayMarchUniformData must be 256 bytes"
+);
+const _: () = assert!(
+    std::mem::size_of::<RayMarchUniformData>() % 16 == 0,
+    "RayMarchUniformData must be 16-byte aligned"
 );
 
 // ---------------------------------------------------------------------------
@@ -369,6 +377,8 @@ pub fn update_ray_march_uniforms(
         instance_count: instance_tlas.map_or(0, |b| b.instance_count),
         secondary_lod_bias: settings.secondary_lod_bias.clamp(1.0, 8.0),
         _pad3: 0,
+        env_wind_time: lighting.env_wind_time,
+        env_weather: lighting.env_weather,
     };
 
     render_queue.write_buffer(&uniform_buf.0, 0, bytemuck::bytes_of(&data));

@@ -2,6 +2,7 @@ id = "0e60344a-09bf-4c6f-b3da-c734429f7991"
 created_at = "2026-09-18T19:41:27.707156900+00:00"
 title = "crates/voxel-svo — SVO, Block-DAG, Blueprints & Rapier Physics"
 state = "draft"
+code_refs = [{ file = "crates/voxel-svo/src/world/region_pager.rs", symbol = "WorldGenConfig::world_origin", kind = "field", line_start = 73, line_end = 75 }, { file = "crates/voxel-svo/src/world/region_pager.rs", symbol = "WorldGenConfig::sample_surface_world", kind = "function", line_start = 167, line_end = 177 }, { file = "crates/voxel-svo/src/world/region_pager.rs", symbol = "RegionPager::sync_terrain_edits", kind = "function", line_start = 406, line_end = 486 }, { file = "crates/voxel-svo/src/world/region_pager.rs", symbol = "RegionPager::stream_around_focus_with_edits", kind = "function", line_start = 543, line_end = 648 }, { file = "crates/voxel-svo/src/svo/volume_instance.rs", symbol = "VOLUME_FLAG_GHOST", kind = "const", line_start = 41, line_end = 41 }, { file = "crates/voxel-svo/src/svo/volume_instance.rs", symbol = "VOLUME_FLAG_HIGHLIGHT", kind = "const", line_start = 43, line_end = 43 }]
 component = "context-editor"
 parent = "485b8943-101e-4a5d-a5ba-4e42252991c7"
 slug = "context-editor/sandbox/svo"

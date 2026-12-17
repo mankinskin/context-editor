@@ -390,7 +390,7 @@ const TESTS = [
       // Verify TLAS & Pool Telemetry section exists and reports live instances.
       await page.getByText('TLAS & Pool Telemetry').click();
       await waitFrames(page, 6);
-      await page.getByText('Instances').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.getByText('Instances', { exact: true }).waitFor({ state: 'visible', timeout: 5_000 });
 
       // Save full SceneManifest (.ctxscene), wipe world with Empty preset, then Load Scene back.
       await page.locator('#btn-save-scene').click();
@@ -403,6 +403,7 @@ const TESTS = [
       // Restored dynamic entity from SceneManifest should appear in Scene Entities tree.
       await page
         .getByRole('button', { name: 'Shared Crate A (1.0x)', exact: true })
+        .first()
         .waitFor({ state: 'visible', timeout: 5_000 });
 
       // Cycle debug visualization mode back to Lit after testing Normals.
@@ -413,6 +414,60 @@ const TESTS = [
       await waitFrames(page, 4);
       await debugSelect.selectOption({ label: 'Lit' });
       await waitFrames(page, 4);
+    },
+  },
+  {
+    id: 'T10',
+    name: 'Preset 9 P0 Sim Debugger: hash, geology readout, sector grid & terrain edits',
+    async fn(page) {
+      await page.getByRole('button', { name: 'P0 Upland River Valley Sandbox', exact: true }).click();
+      const simHeading = page.getByRole('button', { name: /Simulation \(P0\)/ });
+      if ((await simHeading.innerText()).trim().startsWith('▶')) {
+        await simHeading.click();
+      }
+      await page.locator('#sim-state-hash').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.waitForFunction(() => {
+        const hash = document.querySelector('#sim-state-hash')?.getAttribute('data-state-hash') ?? '';
+        const readout = document.querySelector('#sim-surface-readout')?.textContent ?? '';
+        return /^0x[0-9a-f]{16}$/i.test(hash) && !readout.includes('inactive');
+      }, { timeout: 20_000 });
+
+      const readout = (await page.locator('#sim-surface-readout').innerText()).trim();
+      assert(readout.length > 0 && !readout.includes('inactive'), `expected live geology readout, got: ${readout}`);
+
+      const grid = page.locator('#btn-sim-sector-grid');
+      await grid.click();
+      await waitFrames(page, 3);
+      assert((await grid.getAttribute('class'))?.includes('action-btn-active'), 'sector grid toggle is active');
+
+      const stateHash = page.locator('#sim-state-hash');
+      const advanceAndCheckEdit = async (buttonId) => {
+        const before = await stateHash.getAttribute('data-state-hash');
+        await page.locator(buttonId).click();
+        await page.locator('#btn-sim-step').click();
+        await page.waitForFunction(
+          (previous) => document.querySelector('#sim-state-hash')?.getAttribute('data-state-hash') !== previous,
+          before,
+          { timeout: 10_000 },
+        );
+        const after = await stateHash.getAttribute('data-state-hash');
+        assert(after && after !== before, `${buttonId} must update sim state hash (${before} -> ${after})`);
+      };
+
+      await advanceAndCheckEdit('#btn-sim-crater');
+      await advanceAndCheckEdit('#btn-sim-flatten-pad');
+
+      // Allow RegionPager::sync_terrain_edits + PageManager GPU page upload to render both edits.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await waitFrames(page, 6);
+
+      const screenshotDir = process.env.QA_SCREENSHOT_DIR
+        ?? '/home/linus/.copilot/session-state/9eaba99b-c4aa-4806-a292-654479698b5a/files';
+      const { mkdirSync } = await import('node:fs');
+      mkdirSync(screenshotDir, { recursive: true });
+      const screenshotPath = path.join(screenshotDir, 'level-editor-preset-9-p0-sim-debugger.png');
+      await page.screenshot({ path: screenshotPath, fullPage: false });
+      console.log(`  Screenshot: ${screenshotPath}`);
     },
   },
 ];

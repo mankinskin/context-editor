@@ -74,6 +74,8 @@ pub enum CameraModeKind {
     FreeFly,
     /// Physics-grounded first-person character controller with gravity and jump.
     FpsCharacter,
+    /// Over-shoulder / cursor-aimed 3rd-person protagonist follow (+ 1st-person toggle).
+    ThirdPersonFollow,
     /// Spherical orbit camera focused on `orbit_target` at `orbit_distance`.
     OrbitFocus,
     /// Orthographic projection aligned to `ortho_axis` at `ortho_scale`.
@@ -85,6 +87,7 @@ impl CameraModeKind {
         match self {
             Self::FreeFly => "FreeFly",
             Self::FpsCharacter => "FpsCharacter",
+            Self::ThirdPersonFollow => "ThirdPersonFollow",
             Self::OrbitFocus => "OrbitFocus",
             Self::Orthographic => "Orthographic",
         }
@@ -142,6 +145,30 @@ pub struct CameraRigSettings {
     /// Spherical distance from `orbit_target` in world units when `mode == OrbitFocus`.
     #[inspect(range(min = 1.0, max = 512.0, step = 0.5))]
     pub orbit_distance: f32,
+    /// Maximum spherical orbit distance in world units (default `512.0`).
+    #[inspect(range(min = 16.0, max = 4096.0, step = 16.0))]
+    pub max_orbit_distance: f32,
+    /// Allow `MouseButton::Right` to propose `CAMERA_RIG` capture for orbit/look (default `true`;
+    /// set `false` in RTS apps where `RMB` issues unit/contextual orders).
+    pub orbit_allow_rmb: bool,
+    /// Allow `MouseButton::Middle` to propose `CAMERA_RIG` capture for orbit/look (default `true`).
+    pub orbit_allow_mmb: bool,
+    /// Protagonist world position followed in `CameraModeKind::ThirdPersonFollow`.
+    #[inspect(step = 0.25)]
+    pub follow_target: Vec3,
+    /// Eye/shoulder pivot offset above `follow_target` in world units.
+    #[inspect(step = 0.1)]
+    pub follow_eye_offset: Vec3,
+    /// Boom distance behind `follow_target + follow_eye_offset` in `ThirdPersonFollow`.
+    #[inspect(range(min = 1.0, max = 32.0, step = 0.5))]
+    pub follow_distance: f32,
+    /// When `true` in `ThirdPersonFollow`, camera sits directly at `follow_target + follow_eye_offset` (`V` toggle).
+    pub first_person: bool,
+    /// Zoom distance threshold for seamless `ThirdPersonFollow <-> OrbitFocus` handoff.
+    #[inspect(range(min = 4.0, max = 64.0, step = 1.0))]
+    pub possession_zoom_handoff_distance: f32,
+    /// When `true` in `OrbitFocus`, zooming below `possession_zoom_handoff_distance` transitions into `ThirdPersonFollow`.
+    pub protagonist_anchored: bool,
     /// Canonical viewing axis when `mode == Orthographic`.
     pub ortho_axis: OrthoAxis,
     /// Vertical world-unit height of the orthographic frustum.
@@ -164,6 +191,15 @@ impl Default for CameraRigSettings {
             mode: CameraModeKind::FreeFly,
             orbit_target: Vec3::new(2048.0, 1028.0, 2060.0),
             orbit_distance: 48.0,
+            max_orbit_distance: 512.0,
+            orbit_allow_rmb: true,
+            orbit_allow_mmb: true,
+            follow_target: Vec3::ZERO,
+            follow_eye_offset: Vec3::new(0.0, 1.6, 0.0),
+            follow_distance: 5.0,
+            first_person: false,
+            possession_zoom_handoff_distance: 12.0,
+            protagonist_anchored: false,
             ortho_axis: OrthoAxis::Isometric,
             ortho_scale: 32.0,
             fov_degrees: 60.0,
@@ -193,18 +229,71 @@ impl CameraRigSettings {
 }
 
 /// Compute spherical orbit camera `(position, rotation)` looking at `target`
-/// from `distance` using `yaw` and `pitch` (in radians).
+/// from `distance` using `yaw` and `pitch` (in radians), clamped to `[1.0, 512.0]`.
 pub fn orbit_pose(
     target: Vec3,
     distance: f32,
     yaw: f32,
     pitch: f32,
 ) -> (Vec3, Quat) {
+    orbit_pose_clamped(target, distance, 512.0, yaw, pitch)
+}
+
+/// Compute spherical orbit camera `(position, rotation)` with configurable `max_distance`.
+pub fn orbit_pose_clamped(
+    target: Vec3,
+    distance: f32,
+    max_distance: f32,
+    yaw: f32,
+    pitch: f32,
+) -> (Vec3, Quat) {
     let clamped_pitch = pitch.clamp(-1.52, 1.52);
-    let clamped_dist = distance.clamp(1.0, 512.0);
+    let clamped_dist = distance.clamp(1.0, max_distance.max(1.0));
     let rotation = Quat::from_euler(EulerRot::YXZ, yaw, clamped_pitch, 0.0);
     let offset = rotation * Vec3::new(0.0, 0.0, clamped_dist);
     (target + offset, rotation)
+}
+
+/// Compute `ThirdPersonFollow` camera `(position, rotation)` around `follow_target + eye_offset`.
+pub fn third_person_pose(
+    follow_target: Vec3,
+    eye_offset: Vec3,
+    distance: f32,
+    max_distance: f32,
+    yaw: f32,
+    pitch: f32,
+    first_person: bool,
+) -> (Vec3, Quat) {
+    let pivot = follow_target + eye_offset;
+    let clamped_pitch = pitch.clamp(-1.52, 1.52);
+    let rotation = Quat::from_euler(EulerRot::YXZ, yaw, clamped_pitch, 0.0);
+    if first_person {
+        (pivot, rotation)
+    } else {
+        let clamped_dist = distance.clamp(1.0, max_distance.max(1.0));
+        let offset = rotation * Vec3::new(0.0, 0.0, clamped_dist);
+        (pivot + offset, rotation)
+    }
+}
+
+/// Seamlessly transition `ThirdPersonFollow -> OrbitFocus` with zero camera pose discontinuity.
+pub fn handoff_third_person_to_orbit(settings: &mut CameraRigSettings) {
+    settings.mode = CameraModeKind::OrbitFocus;
+    settings.orbit_target = settings.follow_target + settings.follow_eye_offset;
+    settings.orbit_distance = settings
+        .follow_distance
+        .clamp(1.0, settings.max_orbit_distance.max(1.0));
+    settings.first_person = false;
+}
+
+/// Seamlessly transition `OrbitFocus -> ThirdPersonFollow` with zero camera pose discontinuity.
+pub fn handoff_orbit_to_third_person(settings: &mut CameraRigSettings) {
+    settings.mode = CameraModeKind::ThirdPersonFollow;
+    settings.follow_target = settings.orbit_target - settings.follow_eye_offset;
+    settings.follow_distance = settings
+        .orbit_distance
+        .clamp(1.0, settings.max_orbit_distance.max(1.0));
+    settings.first_person = false;
 }
 
 /// Build the Bevy [`Projection`] corresponding to a [`CameraRigSettings`].
@@ -250,7 +339,7 @@ impl Plugin for CameraRigPlugin {
     }
 }
 
-/// Propose [`CaptureTargetId::CAMERA_RIG`] on `RMB` (or `MMB` in Orbit/Ortho)
+/// Propose [`CaptureTargetId::CAMERA_RIG`] on configured orbit buttons (`RMB` / `MMB`)
 /// when the pointer is over the 3D viewport (not UI).
 fn propose_camera_rig_capture(
     settings: Res<CameraRigSettings>,
@@ -263,14 +352,30 @@ fn propose_camera_rig_capture(
     }
     match settings.mode {
         CameraModeKind::FreeFly => {
-            if mouse_buttons.just_pressed(MouseButton::Right) {
+            if settings.orbit_allow_rmb
+                && mouse_buttons.just_pressed(MouseButton::Right)
+            {
                 capture.propose(CaptureTargetId::CAMERA_RIG, MouseButton::Right);
             }
         },
         CameraModeKind::OrbitFocus | CameraModeKind::Orthographic => {
-            if mouse_buttons.just_pressed(MouseButton::Right) {
+            if settings.orbit_allow_rmb
+                && mouse_buttons.just_pressed(MouseButton::Right)
+            {
                 capture.propose(CaptureTargetId::CAMERA_RIG, MouseButton::Right);
-            } else if mouse_buttons.just_pressed(MouseButton::Middle) {
+            } else if settings.orbit_allow_mmb
+                && mouse_buttons.just_pressed(MouseButton::Middle)
+            {
+                capture.propose(
+                    CaptureTargetId::CAMERA_RIG,
+                    MouseButton::Middle,
+                );
+            }
+        },
+        CameraModeKind::ThirdPersonFollow => {
+            if settings.orbit_allow_mmb
+                && mouse_buttons.just_pressed(MouseButton::Middle)
+            {
                 capture.propose(
                     CaptureTargetId::CAMERA_RIG,
                     MouseButton::Middle,
@@ -349,12 +454,70 @@ pub fn camera_rig_orbit_and_ortho_system(
         focus_hint.as_deref().and_then(|h| h.hover_point)
     };
 
+    let max_dist = settings.max_orbit_distance.max(1.0);
+    let handoff_dist = settings.possession_zoom_handoff_distance.clamp(2.0, max_dist);
+
     match settings.mode {
+        CameraModeKind::ThirdPersonFollow => {
+            *last_ortho_snap = None;
+            let mut follow_dist = settings.follow_distance;
+            let mut first_person = settings.first_person;
+            let mut transition_to_orbit = false;
+
+            for (mut tf, mut pose) in &mut query {
+                if camera_captured
+                    && (cam_actions.pressed(CameraAction::LookHold)
+                        || cam_actions.pressed(CameraAction::OrbitHold))
+                    && delta != Vec2::ZERO
+                {
+                    pose.yaw -= delta.x * 0.005;
+                    pose.pitch = (pose.pitch - delta.y * 0.005).clamp(-1.52, 1.52);
+                }
+
+                if scroll_y.abs() > f32::EPSILON {
+                    if first_person && scroll_y < 0.0 {
+                        first_person = false;
+                        follow_dist = 1.5;
+                    }
+                    follow_dist = apply_zoom_scroll(
+                        follow_dist,
+                        scroll_y,
+                        1.0,
+                        max_dist,
+                    );
+                    if !first_person && follow_dist > handoff_dist {
+                        transition_to_orbit = true;
+                    }
+                }
+
+                let (pos, rot) = third_person_pose(
+                    settings.follow_target,
+                    settings.follow_eye_offset,
+                    follow_dist,
+                    max_dist,
+                    pose.yaw,
+                    pose.pitch,
+                    first_person,
+                );
+                tf.translation = pos;
+                tf.rotation = rot;
+                if transition_to_orbit && pose.pitch > -0.35 {
+                    pose.pitch = -0.35;
+                }
+            }
+
+            settings.follow_distance = follow_dist;
+            settings.first_person = first_person;
+            if transition_to_orbit {
+                handoff_third_person_to_orbit(&mut settings);
+            }
+        },
         CameraModeKind::OrbitFocus => {
             *last_ortho_snap = None;
             let mut target = settings.orbit_target;
             let mut distance = settings.orbit_distance;
             let mut changed = false;
+            let mut transition_to_third_person = false;
             for (mut tf, mut pose) in &mut query {
                 // Seamless FreeFly -> Orbit handoff: pivot around what the camera
                 // is currently looking at instead of teleporting to a stale target.
@@ -363,9 +526,9 @@ pub fn camera_rig_orbit_and_ortho_system(
                     let handoff = focus_hint
                         .as_deref()
                         .and_then(|h| h.center_ray_hit)
-                        .map(|(pt, dist)| (pt, dist.clamp(4.0, 512.0)))
+                        .map(|(pt, dist)| (pt, dist.clamp(4.0, max_dist)))
                         .unwrap_or_else(|| {
-                            let d = distance.clamp(4.0, 512.0);
+                            let d = distance.clamp(4.0, max_dist);
                             (tf.translation + forward * d, d)
                         });
                     target = handoff.0;
@@ -413,16 +576,31 @@ pub fn camera_rig_orbit_and_ortho_system(
                     changed = true;
                 }
                 if scroll_y.abs() > f32::EPSILON {
-                    distance = apply_zoom_scroll(distance, scroll_y, 1.0, 512.0);
+                    distance = apply_zoom_scroll(distance, scroll_y, 1.0, max_dist);
                     changed = true;
+                    if settings.protagonist_anchored
+                        && scroll_y > 0.0
+                        && distance < handoff_dist
+                    {
+                        transition_to_third_person = true;
+                    }
                 }
-                let (pos, rot) = orbit_pose(target, distance, pose.yaw, pose.pitch);
+                let (pos, rot) = orbit_pose_clamped(
+                    target,
+                    distance,
+                    max_dist,
+                    pose.yaw,
+                    pose.pitch,
+                );
                 tf.translation = pos;
                 tf.rotation = rot;
             }
             if changed {
                 settings.orbit_target = target;
                 settings.orbit_distance = distance;
+            }
+            if transition_to_third_person {
+                handoff_orbit_to_third_person(&mut settings);
             }
         },
         CameraModeKind::Orthographic => {
@@ -845,5 +1023,115 @@ mod tests {
         assert!((pose.yaw - (-0.3)).abs() < 1e-4);
         assert!((pose.pitch - 0.15).abs() < 1e-4);
         assert!((tf.translation - Vec3::new(0.0, 5.0, 0.0)).length() > 4.0);
+    }
+
+    #[test]
+    fn orbit_allow_rmb_false_never_claims_rmb_but_captures_mmb() {
+        let mut app = App::new();
+        app.insert_resource(CameraRigSettings {
+            mode: CameraModeKind::OrbitFocus,
+            orbit_allow_rmb: false,
+            orbit_allow_mmb: true,
+            ..default()
+        });
+        app.init_resource::<ButtonInput<MouseButton>>();
+        app.init_resource::<UiInputGate>();
+        app.init_resource::<PointerCaptureState>();
+        app.add_systems(Update, propose_camera_rig_capture);
+
+        // Press RMB: must NOT propose CAMERA_RIG capture.
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.update();
+        let chain = kernel_input::CaptureChain(&[CaptureTargetId::CAMERA_RIG]);
+        let mouse_rmb = app.world().resource::<ButtonInput<MouseButton>>().clone();
+        let gate = *app.world().resource::<UiInputGate>();
+        app.world_mut()
+            .resource_mut::<PointerCaptureState>()
+            .resolve(&chain, &mouse_rmb, &gate);
+        assert!(!app
+            .world()
+            .resource::<PointerCaptureState>()
+            .is_owned_by(CaptureTargetId::CAMERA_RIG));
+
+        // Clear RMB and press MMB: MUST propose CAMERA_RIG capture.
+        {
+            let mut mb = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mb.clear();
+            mb.press(MouseButton::Middle);
+        }
+        app.update();
+        let mouse_mmb = app.world().resource::<ButtonInput<MouseButton>>().clone();
+        app.world_mut()
+            .resource_mut::<PointerCaptureState>()
+            .resolve(&chain, &mouse_mmb, &gate);
+        assert!(app
+            .world()
+            .resource::<PointerCaptureState>()
+            .is_owned_by(CaptureTargetId::CAMERA_RIG));
+    }
+
+    #[test]
+    fn third_person_follow_and_orbit_focus_zoom_handoff_has_zero_pose_discontinuity() {
+        let mut app = App::new();
+        app.insert_resource(CameraRigSettings {
+            mode: CameraModeKind::ThirdPersonFollow,
+            follow_target: Vec3::new(10.0, 2.0, -5.0),
+            follow_eye_offset: Vec3::new(0.0, 1.6, 0.0),
+            follow_distance: 11.8,
+            possession_zoom_handoff_distance: 12.0,
+            protagonist_anchored: true,
+            orbit_allow_rmb: false,
+            orbit_allow_mmb: true,
+            ..default()
+        });
+        app.init_resource::<AxisState>();
+        app.init_resource::<ActionState<CameraAction>>();
+        app.init_resource::<PointerCaptureState>();
+        app.add_systems(Update, camera_rig_orbit_and_ortho_system);
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::default(),
+                CameraPose {
+                    yaw: 0.65,
+                    pitch: -0.35,
+                },
+            ))
+            .id();
+
+        // Initial ThirdPersonFollow pose.
+        app.update();
+        let tf_before = *app.world().get::<Transform>(cam).unwrap();
+
+        // Scroll out past 12.0m handoff threshold -> transitions to OrbitFocus with zero snap.
+        app.world_mut().resource_mut::<AxisState>().zoom_delta = -1.0;
+        app.update();
+        let rig = app.world().resource::<CameraRigSettings>();
+        assert_eq!(rig.mode, CameraModeKind::OrbitFocus);
+        assert!((rig.orbit_target - Vec3::new(10.0, 3.6, -5.0)).length() < 1e-4);
+
+        let tf_after_out = *app.world().get::<Transform>(cam).unwrap();
+        let expected_dist = apply_zoom_scroll(11.8, -1.0, 1.0, 512.0);
+        let (expected_pos, expected_rot) = orbit_pose(
+            Vec3::new(10.0, 3.6, -5.0),
+            expected_dist,
+            0.65,
+            -0.35,
+        );
+        assert!((tf_after_out.translation - expected_pos).length() < 1e-4);
+        assert!(tf_after_out.rotation.angle_between(expected_rot) < 1e-4);
+        // Continuous zoom delta (no teleport jump).
+        assert!((tf_after_out.translation - tf_before.translation).length() < 2.0);
+
+        // Scroll back in below 12.0m -> transitions back to ThirdPersonFollow with zero snap.
+        app.world_mut().resource_mut::<AxisState>().zoom_delta = 2.0;
+        app.update();
+        let rig = app.world().resource::<CameraRigSettings>();
+        assert_eq!(rig.mode, CameraModeKind::ThirdPersonFollow);
+        assert!((rig.follow_target - Vec3::new(10.0, 2.0, -5.0)).length() < 1e-4);
     }
 }

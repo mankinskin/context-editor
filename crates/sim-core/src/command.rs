@@ -1,12 +1,21 @@
-//! Deterministic lockstep commands and command log.
+//! Zero-float deterministic lockstep commands and command log.
 
-use glam::Vec3;
 use serde::{
     Deserialize,
     Serialize,
 };
+use world_geo::{
+    Bam16,
+    TerrainEditOp,
+    WorldPos,
+};
 
-use crate::entity::SimEntityId;
+use crate::entity::{
+    AvatarStance,
+    ControlMode,
+    EntityFlags,
+    SimEntityId,
+};
 
 /// Faction identifier (`0` = neutral/environment, `1+` = player/AI factions).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -16,7 +25,7 @@ pub struct FactionId(pub u16);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ArchetypeId(pub u32);
 
-/// Built-in R0 placeholder archetype IDs (replaced by declarative RON/JSON theme packs in R4).
+/// Built-in R0/P0 placeholder archetype IDs (replaced by declarative RON/JSON theme packs in P1+).
 impl ArchetypeId {
     pub const WORKER_UNIT: Self = Self(1);
     pub const COMMAND_UNIT: Self = Self(2);
@@ -25,34 +34,54 @@ impl ArchetypeId {
 }
 
 /// Player, AI, or editor command submitted to [`crate::SimWorld`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SimCommand {
-    /// Order one or more mobile units to move freely to a continuous world-space target.
+    /// Order one or more mobile units to move freely to a continuous fixed-point world target.
     MoveUnits {
         entity_ids: Vec<SimEntityId>,
-        target: Vec3,
+        target: WorldPos,
     },
-    /// Place a stationary structure freely or snapped to an optional grid size (in meters).
+    /// Place a stationary structure freely or snapped to an optional fixed-point grid size (`1/1024 m`).
     PlaceStructure {
         archetype_id: ArchetypeId,
-        pos: Vec3,
-        yaw: f32,
-        snap_grid: Option<f32>,
+        pos: WorldPos,
+        yaw: Bam16,
+        snap_grid_fp: Option<i64>,
     },
-    /// Spawn a mobile unit or stationary structure directly (scenario setup / editor debug).
+    /// Spawn a mobile unit, flora, fauna, ground pile, or stationary structure directly.
     SpawnEntity {
         archetype_id: ArchetypeId,
-        pos: Vec3,
-        yaw: f32,
-        is_stationary: bool,
-        max_speed: f32,
-        radius: f32,
+        pos: WorldPos,
+        yaw: Bam16,
+        flags: EntityFlags,
+        max_speed_units_s: i32,
+        radius_units: i32,
     },
-    /// Jump the calendar clock (editor scrubber / debug command).
+    /// Jump the calendar clock (editor scrubber / debug command) using [`Bam16`] time of day.
     SetClock {
-        time_of_day: Option<f32>,
+        time_of_day_bam: Option<Bam16>,
         day_of_year: Option<u32>,
     },
+    /// Direct fixed-point protagonist control input (`ControlMode::Possessed`).
+    DirectInput {
+        entity_id: SimEntityId,
+        move_dir_q15: [i16; 2],
+        aim_yaw: Bam16,
+        primary_act: bool,
+        secondary_act: bool,
+    },
+    /// Switch an entity's control mode (`Autonomous | DirectSquad | Possessed`).
+    SetControlMode {
+        entity_id: SimEntityId,
+        mode: ControlMode,
+    },
+    /// Set an entity's autonomous handoff stance when leaving `Possessed` mode.
+    SetAvatarStance {
+        entity_id: SimEntityId,
+        stance: AvatarStance,
+    },
+    /// Apply a deterministic parametric terrain edit (logged & hashed into `SimWorld::state_hash()`).
+    ApplyTerrainEdit(TerrainEditOp),
 }
 
 /// Command stamped with its deterministic execution tick, issuing faction, and tie-break sequence.
