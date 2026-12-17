@@ -440,6 +440,30 @@ const TESTS = [
       await waitFrames(page, 3);
       assert((await grid.getAttribute('class'))?.includes('action-btn-active'), 'sector grid toggle is active');
 
+      const conservation = page.locator('#sim-conservation-status');
+      await conservation.waitFor({ state: 'visible', timeout: 8_000 });
+      const conservationText = (await conservation.innerText()).trim();
+      assert(
+        conservationText.includes('CONSERVED'),
+        `expected #sim-conservation-status to contain "CONSERVED", got: ${conservationText}`,
+      );
+
+      const archetypeTable = page.locator('#sim-archetype-table');
+      await archetypeTable.waitFor({ state: 'visible', timeout: 8_000 });
+      const archetypeRows = await page.locator('#sim-archetype-table .ui-data-table-row').count();
+      assert(archetypeRows > 0, `expected ArchetypeRegistry rows in #sim-archetype-table, got ${archetypeRows}`);
+
+      for (const overlayId of ['#btn-sim-trample-overlay', '#btn-sim-haul-routes']) {
+        const btn = page.locator(overlayId);
+        await btn.waitFor({ state: 'visible', timeout: 5_000 });
+        await btn.click();
+        await waitFrames(page, 3);
+        assert((await btn.getAttribute('class'))?.includes('action-btn-active'), `${overlayId} should toggle active`);
+        await btn.click();
+        await waitFrames(page, 2);
+        assert(!(await btn.getAttribute('class'))?.includes('action-btn-active'), `${overlayId} should toggle inactive`);
+      }
+
       const stateHash = page.locator('#sim-state-hash');
       const advanceAndCheckEdit = async (buttonId) => {
         const before = await stateHash.getAttribute('data-state-hash');

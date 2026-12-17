@@ -21,11 +21,16 @@ use ui_shell::{
     use_ui_state,
     ActionButton,
     CommandPalette,
+    DataTable,
     DockLayout,
     HudOverlayLayout,
     LogConsole,
     PropertyGrid,
     ReadOnlyBadge,
+    TableAlign,
+    TableCell,
+    TableColumn,
+    TableRow,
     TreeSection,
 };
 
@@ -357,9 +362,9 @@ pub(super) fn sandbox_root_ui() -> Element {
                         }
                     }
 
-                    // Simulation (P0) — Live Deterministic Clock, Tick, World Generator & Geology Debugger
+                    // Simulation (P0) · P1 — Live Deterministic Clock, Tick, Conservation, Scenarios & Archetype Browser
                     TreeSection {
-                        label: "Simulation (P0)".to_string(),
+                        label: "Simulation (P0) · P1".to_string(),
                         default_open: s.sim_active,
                         div { class: "space-y-2 pt-1",
                             div { class: "flex flex-wrap items-center gap-1 text-[11px] font-mono text-slate-300",
@@ -485,6 +490,45 @@ pub(super) fn sandbox_root_ui() -> Element {
                                 }
                             }
                             div {
+                                id: "sim-conservation-status",
+                                class: if s.sim_conservation_ok {
+                                    "px-1.5 py-1 rounded bg-emerald-950/60 border border-emerald-500/40 text-[10px] font-mono text-emerald-300"
+                                } else {
+                                    "px-1.5 py-1 rounded bg-rose-950/70 border border-rose-500/50 text-[10px] font-mono text-rose-300"
+                                },
+                                {format!("{} · Contracts: {} · Worn Sectors: {}", s.sim_conservation_text, s.sim_open_contracts, s.sim_worn_sectors)}
+                            }
+                            div { class: "flex flex-wrap gap-1",
+                                ActionButton {
+                                    id: Some("btn-sim-scenario-01".to_string()),
+                                    label: "01_bootstrap_loop",
+                                    description: "Load canonical P1 scenario 01_bootstrap_loop into SimWorldRes",
+                                    onclick: move |_| send(LevelEditorCommand::SimLoadCanonicalScenario(sim_core::CanonicalScenario::S01BootstrapLoop)),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-scenario-02".to_string()),
+                                    label: "02_depletion_and_farming",
+                                    description: "Load canonical P1 scenario 02_depletion_and_farming into SimWorldRes",
+                                    onclick: move |_| send(LevelEditorCommand::SimLoadCanonicalScenario(sim_core::CanonicalScenario::S02DepletionAndFarming)),
+                                }
+                            }
+                            div { class: "flex flex-wrap gap-1",
+                                ActionButton {
+                                    id: Some("btn-sim-trample-overlay".to_string()),
+                                    label: "Trample Wear",
+                                    description: "Toggle SurfaceWearMap 2m desire-path overlay",
+                                    active: s.sim_show_trample_wear,
+                                    onclick: move |_| send(LevelEditorCommand::SimToggleTrampleOverlay),
+                                }
+                                ActionButton {
+                                    id: Some("btn-sim-haul-routes".to_string()),
+                                    label: "Haul Routes",
+                                    description: "Toggle active worker haul/build/harvest route arrows",
+                                    active: s.sim_show_haul_routes,
+                                    onclick: move |_| send(LevelEditorCommand::SimToggleHaulRoutes),
+                                }
+                            }
+                            div {
                                 id: "sim-surface-readout",
                                 class: "p-1.5 rounded bg-black/35 border border-white/10 text-[10px] font-mono text-slate-300 space-y-0.5",
                                 if s.sim_surface_readout.valid {
@@ -507,6 +551,70 @@ pub(super) fn sandbox_root_ui() -> Element {
                                     }
                                 } else {
                                     span { class: "text-slate-500", "Surface readout inactive (load Preset 9)" }
+                                }
+                            }
+                            div { class: "space-y-1 pt-1",
+                                div { class: "flex items-center justify-between gap-1",
+                                    span { class: "text-[10px] font-mono uppercase text-slate-400",
+                                        "Archetype Registry"
+                                    }
+                                    ActionButton {
+                                        id: Some("btn-sim-spawn-archetype".to_string()),
+                                        label: "Spawn Selected",
+                                        description: "Spawn selected P1 archetype at camera focus",
+                                        disabled: s.sim_selected_archetype_id.is_none(),
+                                        onclick: move |_| send(LevelEditorCommand::SimSpawnSelectedArchetype),
+                                    }
+                                }
+                                DataTable {
+                                    id: Some("sim-archetype-table".to_string()),
+                                    columns: vec![
+                                        TableColumn {
+                                            id: "id".to_string(),
+                                            label: "ID".to_string(),
+                                            align: TableAlign::Right,
+                                            sortable: true,
+                                        },
+                                        TableColumn {
+                                            id: "name".to_string(),
+                                            label: "Name".to_string(),
+                                            align: TableAlign::Left,
+                                            sortable: true,
+                                        },
+                                        TableColumn {
+                                            id: "category".to_string(),
+                                            label: "Cat".to_string(),
+                                            align: TableAlign::Left,
+                                            sortable: true,
+                                        },
+                                        TableColumn {
+                                            id: "summary".to_string(),
+                                            label: "Cost/Yield".to_string(),
+                                            align: TableAlign::Left,
+                                            sortable: false,
+                                        },
+                                    ],
+                                    rows: s
+                                        .sim_archetypes
+                                        .iter()
+                                        .map(|a| TableRow {
+                                            key: a.id.to_string(),
+                                            cells: vec![
+                                                TableCell::num(a.id.to_string(), a.id as i64),
+                                                TableCell::text(a.name.clone()),
+                                                TableCell::text(a.category.clone()),
+                                                TableCell::text(a.summary.clone()),
+                                            ],
+                                            selected: s.sim_selected_archetype_id == Some(a.id),
+                                        })
+                                        .collect(),
+                                    max_rows: 8,
+                                    empty_label: Some("No archetypes loaded.".to_string()),
+                                    on_row_click: move |key: String| {
+                                        if let Ok(id) = key.parse::<u16>() {
+                                            send(LevelEditorCommand::SimSelectArchetype(id));
+                                        }
+                                    },
                                 }
                             }
                         }

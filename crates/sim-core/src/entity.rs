@@ -73,6 +73,18 @@ pub enum ControlMode {
     Possessed = 2,
 }
 
+/// Unified lifecycle state for entities (`Blueprint -> UnderConstruction -> Active -> Exhausted -> Destroyed`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum EntityLifecycle {
+    Blueprint = 0,
+    UnderConstruction = 1,
+    #[default]
+    Active = 2,
+    Exhausted = 3,
+    Destroyed = 4,
+}
+
 /// Behavioral stance honored when an entity switches out of `Possessed` mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(u8)]
@@ -90,6 +102,10 @@ pub struct DirectInputState {
     pub aim_yaw: Bam16,
     pub primary_act: bool,
     pub secondary_act: bool,
+    #[serde(default)]
+    pub interact_act: bool,
+    #[serde(default)]
+    pub drop_act: bool,
 }
 
 /// Parameters for spawning an entity into [`EntityTable`].
@@ -149,6 +165,7 @@ pub struct EntityTable {
     pub max_speeds_units_s: Vec<i32>,
     pub radii_units: Vec<i32>,
     pub sector_ids: Vec<SectorId>,
+    pub lifecycles: Vec<EntityLifecycle>,
     pub control_modes: Vec<ControlMode>,
     pub avatar_stances: Vec<AvatarStance>,
     pub direct_inputs: Vec<Option<DirectInputState>>,
@@ -186,6 +203,7 @@ impl EntityTable {
             self.max_speeds_units_s[i] = max_speed;
             self.radii_units[i] = radius;
             self.sector_ids[i] = spec.sector_id;
+            self.lifecycles[i] = EntityLifecycle::Active;
             self.control_modes[i] = spec.control_mode;
             self.avatar_stances[i] = spec.avatar_stance;
             self.direct_inputs[i] = None;
@@ -209,6 +227,7 @@ impl EntityTable {
             self.max_speeds_units_s.push(max_speed);
             self.radii_units.push(radius);
             self.sector_ids.push(spec.sector_id);
+            self.lifecycles.push(EntityLifecycle::Active);
             self.control_modes.push(spec.control_mode);
             self.avatar_stances.push(spec.avatar_stance);
             self.direct_inputs.push(None);

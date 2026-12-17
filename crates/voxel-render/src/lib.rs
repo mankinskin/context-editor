@@ -148,7 +148,7 @@ impl VoxelRenderSettings {
     pub fn default_for_adapter(is_software_cpu: bool) -> Self {
         if is_software_cpu {
             Self {
-                render_scale: 0.45,
+                render_scale: 0.40,
                 shadow_rays: false,
                 reflection_rays: false,
                 lod_threshold: 3.0,
@@ -385,11 +385,11 @@ fn check_render_adapter_system(
     if info.device_type == wgpu::DeviceType::Cpu {
         profile.is_software_cpu = true;
         bevy::log::warn!(
-            "Software GPU adapter detected ({} / {:?}). Stepping down initial VoxelRenderSettings (render_scale=0.45, reflection_rays=false, shadow_rays=false) for interactive CPU ray-marching.",
+            "Software GPU adapter detected ({} / {:?}). Stepping down initial VoxelRenderSettings (render_scale=0.40, reflection_rays=false, shadow_rays=false) for interactive CPU ray-marching.",
             info.name,
             info.backend,
         );
-        settings.render_scale = settings.render_scale.min(0.45);
+        settings.render_scale = settings.render_scale.min(0.40);
         settings.reflection_rays = false;
         settings.shadow_rays = false;
         settings.lod_threshold = settings.lod_threshold.max(3.0);

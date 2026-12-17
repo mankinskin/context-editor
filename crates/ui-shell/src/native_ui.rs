@@ -572,6 +572,12 @@ mod tests {
         AtomicUsize,
         Ordering,
     };
+    use std::sync::Mutex;
+
+    // `blitz_paint::paint_scene` stores layer-depth accounting in process-global
+    // atomics (`LAYERS_USED`, `LAYER_DEPTH`) and resets them on every call, so
+    // concurrent `paint_scene` tests race and underflow/overflow `LAYER_DEPTH`.
+    static PAINT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     static CLICKS: AtomicUsize = AtomicUsize::new(0);
     static INPUT_LENGTH: AtomicUsize = AtomicUsize::new(0);
@@ -629,6 +635,7 @@ mod tests {
 
     #[test]
     fn native_document_renders_and_dispatches_clicks_and_text() {
+        let _guard = PAINT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         CLICKS.store(0, Ordering::SeqCst);
         INPUT_LENGTH.store(0, Ordering::SeqCst);
         let mut document = DioxusDocument::new(
@@ -826,6 +833,7 @@ mod tests {
 
     #[test]
     fn hud_overlay_layout_passes_center_clicks_and_blocks_when_modal_open() {
+        let _guard = PAINT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::bridge::set_ui_keyboard_captured(false);
 
         let mut document = DioxusDocument::new(
@@ -881,6 +889,7 @@ mod tests {
 
     #[test]
     fn dock_property_grid_palette_and_log_console_render_and_hit_test() {
+        let _guard = PAINT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         PROP_TOGGLE_COUNT.store(0, Ordering::SeqCst);
         PALETTE_SELECTED.store(0, Ordering::SeqCst);
         crate::bridge::set_ui_keyboard_captured(false);

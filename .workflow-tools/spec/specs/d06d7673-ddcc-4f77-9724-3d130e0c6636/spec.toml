@@ -2,7 +2,7 @@ id = "d06d7673-ddcc-4f77-9724-3d130e0c6636"
 created_at = "2026-09-18T19:41:35.888079100+00:00"
 title = "crates/voxel-svo — World Presets, Theme Palette & Materials"
 state = "draft"
-code_refs = [{ kind = "fn", file = "crates/voxel-svo/src/world/region_pager.rs", symbol = "WorldGenConfig::sample_surface_world", line_start = 167, line_end = 177 }, { kind = "fn", file = "apps/level-editor/src/presets.rs", symbol = "paint_r0_rts_sandbox", line_start = 744, line_end = 936 }]
+code_refs = [{ kind = "fn", file = "crates/voxel-svo/src/world/region_pager.rs", symbol = "WorldGenConfig::sample_surface_world", line_start = 169, line_end = 179 }, { kind = "fn", file = "crates/voxel-svo/src/world/region_pager.rs", symbol = "RegionPager::sync_surface_wear", line_start = 500, line_end = 571 }, { kind = "fn", file = "apps/level-editor/src/presets.rs", symbol = "paint_r0_rts_sandbox", line_start = 744, line_end = 929 }]
 component = "context-editor"
 parent = "485b8943-101e-4a5d-a5ba-4e42252991c7"
 slug = "context-editor/sandbox/world-materials"

@@ -14,10 +14,12 @@ use world_geo::{
     ProceduralGeology,
     SubstrateKind,
     SurfaceSample,
+    SurfaceWearMap,
     TerrainEditLog,
     TerrainEditOp,
     WorldPos,
     DEFAULT_SURFACE_VOXEL_SCALE_M,
+    WEAR_CELL_SIZE_M,
 };
 
 use crate::{
@@ -454,6 +456,7 @@ impl RegionPager {
                                 config,
                                 &geology,
                                 edits,
+                                None,
                                 rx,
                                 rz,
                                 side,
@@ -473,6 +476,7 @@ impl RegionPager {
                                 config,
                                 &geology,
                                 edits,
+                                None,
                                 rx,
                                 rz,
                                 side,
@@ -487,6 +491,83 @@ impl RegionPager {
         }
 
         restreamed
+    }
+
+    /// Incrementally update top surface voxel materials for up to `max_cells` dirty
+    /// `2m × 2m` [`SurfaceWearMap`] cells without re-streaming full terrain regions.
+    ///
+    /// Returns the number of dirty cells that overlapped loaded regions and were updated.
+    pub fn sync_surface_wear(
+        &mut self,
+        voxel_world: &mut VoxelWorld,
+        config: &WorldGenConfig,
+        geology: &ProceduralGeology,
+        edits: &TerrainEditLog,
+        wear: &mut SurfaceWearMap,
+        max_cells: usize,
+    ) -> usize {
+        let dirty = wear.take_dirty_cells(max_cells);
+        if dirty.is_empty() {
+            return 0;
+        }
+        let svo_side = 1i32 << voxel_world.max_depth;
+        let vfp = config.voxel_fp();
+        let mut updated_cells = 0usize;
+
+        let wear_cell_fp = WEAR_CELL_SIZE_M * FIXED_SCALE;
+        for (cell_x, cell_z, _wear_q8) in dirty {
+            let min_x_fp = (cell_x as i64) * wear_cell_fp;
+            let max_x_fp = ((cell_x + 1) as i64) * wear_cell_fp - 1;
+            let min_z_fp = (cell_z as i64) * wear_cell_fp;
+            let max_z_fp = ((cell_z + 1) as i64) * wear_cell_fp - 1;
+
+            let min_rel = config.world_pos_to_rel_voxel(WorldPos::new(min_x_fp, 0, min_z_fp));
+            let max_rel = config.world_pos_to_rel_voxel(WorldPos::new(max_x_fp, 0, max_z_fp));
+
+            let mut cell_touched = false;
+            for rz in min_rel.z..=max_rel.z {
+                for rx in min_rel.x..=max_rel.x {
+                    let is_loaded = match config.mode {
+                        WorldMapMode::BoundedMap { .. } => {
+                            self.bounded_generated && config.in_map_bounds_rel(rx, rz)
+                        }
+                        WorldMapMode::OpenWorld { region_size, .. } => {
+                            let rs = region_size.max(8) as i32;
+                            let key = IVec2::new(rx.div_euclid(rs), rz.div_euclid(rs));
+                            self.loaded_regions.contains_key(&key)
+                        }
+                    };
+                    if !is_loaded {
+                        continue;
+                    }
+
+                    let col_pos = config.rel_voxel_to_world_pos(IVec3::new(rx, 0, rz));
+                    let sample = geology.sample_surface_with_wear(col_pos, edits, wear);
+                    if sample.water_surface_y > sample.ground_y {
+                        continue;
+                    }
+                    let top_y = (sample.ground_y - config.world_origin.y).div_euclid(vfp) as i32;
+                    let svo = config.rel_to_svo(IVec3::new(rx, top_y, rz));
+                    if svo.x < 0
+                        || svo.y < 0
+                        || svo.z < 0
+                        || svo.x >= svo_side
+                        || svo.y >= svo_side
+                        || svo.z >= svo_side
+                    {
+                        continue;
+                    }
+                    let (surface_mat, _) = surface_sample_materials(&sample);
+                    voxel_world.set_voxel(svo, surface_mat);
+                    cell_touched = true;
+                }
+            }
+            if cell_touched {
+                updated_cells += 1;
+            }
+        }
+
+        updated_cells
     }
 
     fn mark_regions_dirty_for_op(&mut self, config: &WorldGenConfig, op: &TerrainEditOp) {
@@ -548,6 +629,28 @@ impl RegionPager {
         max_regions_per_step: usize,
         edits: &TerrainEditLog,
     ) -> (usize, usize) {
+        self.stream_around_focus_with_edits_and_wear(
+            world,
+            config,
+            focus_world_xz,
+            max_regions_per_step,
+            edits,
+            None,
+        )
+    }
+
+    /// Stream terrain regions around `focus_world_xz` while evaluating
+    /// [`ProceduralGeology`] + [`TerrainEditLog`] + optional [`SurfaceWearMap`]
+    /// and incrementally re-streaming any dirty regions overlapping new terrain edits.
+    pub fn stream_around_focus_with_edits_and_wear(
+        &mut self,
+        world: &mut VoxelWorld,
+        config: &WorldGenConfig,
+        focus_world_xz: Vec2,
+        max_regions_per_step: usize,
+        edits: &TerrainEditLog,
+        wear: Option<&SurfaceWearMap>,
+    ) -> (usize, usize) {
         self.sync_terrain_edits(world, config, edits);
         let side = 1i32 << world.max_depth;
         let geology = config.geology();
@@ -566,6 +669,7 @@ impl RegionPager {
                             config,
                             &geology,
                             edits,
+                            wear,
                             rx,
                             rz,
                             side,
@@ -632,6 +736,7 @@ impl RegionPager {
                                 config,
                                 &geology,
                                 edits,
+                                wear,
                                 rx,
                                 rz,
                                 side,
@@ -653,13 +758,17 @@ impl RegionPager {
         config: &WorldGenConfig,
         geology: &ProceduralGeology,
         edits: &TerrainEditLog,
+        wear: Option<&SurfaceWearMap>,
         rx: i32,
         rz: i32,
         svo_side: i32,
         out_voxels: &mut Vec<IVec3>,
     ) {
         let col_pos = config.rel_voxel_to_world_pos(IVec3::new(rx, 0, rz));
-        let Some(sample) = geology.sample_surface(col_pos, edits) else {
+        let Some(sample) = (match wear {
+            Some(w) => Some(geology.sample_surface_with_wear(col_pos, edits, w)),
+            None => geology.sample_surface(col_pos, edits),
+        }) else {
             return;
         };
         let vfp = config.voxel_fp();
@@ -876,5 +985,72 @@ mod tests {
                 meadow_sample.water_table_depth_q8,
             );
         }
+    }
+
+    #[test]
+    fn sync_surface_wear_updates_worn_columns_within_budget_without_restreaming() {
+        let config = WorldGenConfig {
+            seed: 0x5EED_0003,
+            mode: WorldMapMode::OpenWorld {
+                region_size: 16,
+                active_radius_regions: 2,
+            },
+            voxel_scale: DEFAULT_SURFACE_VOXEL_SCALE_M,
+            svo_origin: IVec3::new(128, 16, 128),
+            ..Default::default()
+        };
+        let mut world = VoxelWorld::new(8);
+        let mut pager = RegionPager::default();
+        let edits = TerrainEditLog::new();
+        let geology = config.geology();
+
+        pager.stream_around_focus_with_edits(&mut world, &config, Vec2::ZERO, 32, &edits);
+        let initial_regions = pager.loaded_region_count();
+        assert!(initial_regions > 0);
+
+        // Pick a dry meadow position away from the river so grass tints toward dirt.
+        let cx_fp = geology.river_center_x_fp(0);
+        let pos_a = WorldPos::new(cx_fp + 12 * FIXED_SCALE, 0, 0);
+        let pos_b = WorldPos::new(cx_fp + 14 * FIXED_SCALE, 0, 0);
+        let pos_c = WorldPos::new(cx_fp + 16 * FIXED_SCALE, 0, 0);
+
+        let vfp = config.voxel_fp();
+        let sample_before = geology.sample_surface(pos_a, &edits).unwrap();
+        let rel_a = config.world_pos_to_rel_voxel(pos_a);
+        let top_vy = (sample_before.ground_y - config.world_origin.y).div_euclid(vfp) as i32;
+        let svo_a = config.rel_to_svo(IVec3::new(rel_a.x, top_vy, rel_a.z));
+        let mat_before = world.get_voxel(svo_a).expect("meadow surface voxel must exist");
+
+        let mut wear = SurfaceWearMap::new();
+        wear.add_wear(pos_a, 240);
+        wear.add_wear(pos_b, 240);
+        wear.add_wear(pos_c, 240);
+
+        // Budget of 2 cells should update 2 cells and leave 1 dirty cell for the next frame.
+        let updated_1 = pager.sync_surface_wear(&mut world, &config, &geology, &edits, &mut wear, 2);
+        assert_eq!(updated_cells_check(updated_1), 2);
+        assert_eq!(pager.loaded_region_count(), initial_regions);
+
+        let mat_after = world.get_voxel(svo_a).expect("worn surface voxel must exist");
+        assert_ne!(
+            mat_before, mat_after,
+            "sync_surface_wear must tint worn grass voxel toward compacted dirt"
+        );
+        assert!(
+            mat_after.r > mat_before.r && mat_after.g < mat_before.g,
+            "worn turf should shift warmer/browner: before={mat_before:?}, after={mat_after:?}"
+        );
+
+        // Second call drains the remaining 1 dirty cell.
+        let updated_2 = pager.sync_surface_wear(&mut world, &config, &geology, &edits, &mut wear, 2);
+        assert_eq!(updated_2, 1);
+
+        // Third call has no dirty cells left.
+        let updated_3 = pager.sync_surface_wear(&mut world, &config, &geology, &edits, &mut wear, 64);
+        assert_eq!(updated_3, 0);
+    }
+
+    fn updated_cells_check(v: usize) -> usize {
+        v
     }
 }

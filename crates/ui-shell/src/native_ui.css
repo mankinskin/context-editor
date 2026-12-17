@@ -93,4 +93,30 @@ label { margin-top: 6px; }
 .hud-anchor-br { display: flex; align-items: flex-end; justify-content: flex-end; }
 .hud-modal-backdrop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #00000099; }
 
+/* Phase P1.4 DataTable & ProjectedOverlayLayer */
+.ui-data-table { width: 100%; display: flex; flex-direction: column; font-family: monospace; font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid #334155; border-radius: 6px; background: #020617e6; overflow: hidden; }
+.ui-data-table-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid #334155; background: #0f172ae6; font-size: 11px; font-weight: bold; text-transform: uppercase; color: #cbd5e1; }
+.ui-data-table-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid #1e293b; color: #e2e8f0; }
+.ui-data-table-row-selected { background: #0c4a6e66; color: #e0f2fe; }
+.ui-data-table-cell { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-data-table-align-left { text-align: left; }
+.ui-data-table-align-center { text-align: center; }
+.ui-data-table-align-right { text-align: right; }
+.ui-data-table-empty { padding: 8px; color: #64748b; text-align: center; }
+.ui-data-table-footer { padding: 4px 8px; font-size: 10px; color: #94a3b8; text-align: right; background: #0f172a99; }
+
+.ui-projected-overlay-layer { position: fixed; inset: 0; overflow: hidden; pointer-events: none; user-select: none; }
+.ui-projected-badge { position: absolute; pointer-events: none; user-select: none; }
+.ui-projected-progress { padding: 4px 8px; border-radius: 4px; border: 1px solid #475569; font-family: monospace; font-size: 11px; font-variant-numeric: tabular-nums; pointer-events: none; user-select: none; }
+.ui-projected-progress-bar { margin-top: 2px; height: 4px; width: 96px; border-radius: 2px; background: #00000080; overflow: hidden; }
+.ui-projected-progress-fill { height: 100%; }
+.ui-projected-pill { padding: 2px 8px; border-radius: 9999px; border: 1px solid #475569; font-family: monospace; font-size: 11px; pointer-events: none; user-select: none; }
+.ui-projected-prompt { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 4px; border: 1px solid #475569; background: #020617e6; color: #f1f5f9; font-size: 11px; pointer-events: none; user-select: none; }
+.ui-projected-key { padding: 0 4px; border-radius: 3px; border: 1px solid #fcd34d66; background: #fbbf2433; font-family: monospace; font-size: 10px; color: #fde68a; }
+.ui-projected-tone-neutral { border-color: #64748b; background: #0f172ae6; color: #f1f5f9; }
+.ui-projected-tone-good { border-color: #34d399; background: #022c22e6; color: #d1fae5; }
+.ui-projected-tone-warn { border-color: #fbbf24; background: #451a03e6; color: #fef3c7; }
+.ui-projected-tone-danger { border-color: #fb7185; background: #4c0519e6; color: #ffe4e6; }
+.ui-projected-tone-accent { border-color: #38bdf8; background: #082f49e6; color: #e0f2fe; }
+
 

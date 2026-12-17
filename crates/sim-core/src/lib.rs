@@ -8,8 +8,14 @@
 
 #[cfg(feature = "bevy")]
 pub mod bevy_bridge;
+#[cfg(feature = "bevy")]
+pub mod procedural_meshes;
+pub mod archetype;
+pub mod behavior;
 pub mod clock;
 pub mod command;
+pub mod contracts;
+pub mod economy;
 pub mod entity;
 pub mod lockstep;
 pub mod picking;
@@ -40,6 +46,7 @@ pub use world_geo::{
 
 #[cfg(feature = "bevy")]
 pub use bevy_bridge::{
+    build_sim_entity_inspector_sections,
     raycast_pick_target_bevy,
     render_vec3_to_world_pos,
     world_pos_to_render_vec3,
@@ -56,8 +63,14 @@ pub use bevy_bridge::{
     VoxelTerrainQuery,
 };
 pub use lockstep::{
+    build_canonical_scenario,
     build_p0_lockstep_world,
+    build_s01_bootstrap_world,
+    build_s02_depletion_world,
+    run_canonical_scenario_headless,
     run_p0_lockstep_headless,
+    CanonicalScenario,
+    CanonicalScenarioResult,
     P0_LOCKSTEP_SEED,
     P0_LOCKSTEP_TARGET_TICK,
 };
@@ -66,6 +79,38 @@ pub use picking::{
     PickTarget,
 };
 
+pub use archetype::{
+    ArchetypeCategory,
+    ArchetypeRegistry,
+    BuildCategory,
+    BuildSpec,
+    EcologySpec,
+    EmitterSpec,
+    EntityArchetype,
+    HarvestSpec,
+    ItemDef,
+    ItemKind,
+    MobilitySpec,
+    ProductionSpec,
+    RecipeDef,
+    RecipeId,
+    StorageSpec,
+    ThemeId,
+    ThemeLabels,
+    ToolClass,
+};
+pub use behavior::{
+    dist_sq_xz,
+    hash_worker_jobs,
+    WorkerJobState,
+    WorkerJobTable,
+    WorkerTask,
+    CART_TRAIL_DIST_FP,
+    HAND_CRAFT_PILE_RANGE_FP,
+    HAND_CRAFT_PILE_RANGE_SQ,
+    INTERACT_RANGE_FP,
+    INTERACT_RANGE_SQ,
+};
 pub use clock::{
     CycleMultipliers,
     Season,
@@ -81,12 +126,43 @@ pub use command::{
     SimCommand,
     StampedCommand,
 };
+pub use contracts::{
+    ContractEntry,
+    ContractId,
+    ContractKind,
+    ContractLedger,
+};
+pub use economy::{
+    ConstructionSiteState,
+    ConstructionSiteTable,
+    DepositEcologyState,
+    DepositEcologyTable,
+    EconomyError,
+    EconomyState,
+    EquipmentSlots,
+    EquipmentTable,
+    FactionInfluenceState,
+    FactionInfluenceTable,
+    GroundPileState,
+    GroundPileTable,
+    Inventory,
+    ItemLedgerCounts,
+    ItemStack,
+    MassConservationError,
+    MassLedger,
+    ProductionState,
+    ProductionTable,
+    SectorSummary,
+    SectorSummaryTable,
+    StorageTable,
+};
 pub use entity::{
     snap_to_grid,
     AvatarStance,
     ControlMode,
     DirectInputState,
     EntityFlags,
+    EntityLifecycle,
     EntitySpawnSpec,
     EntityTable,
     OwnerId,

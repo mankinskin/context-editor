@@ -2,10 +2,12 @@
 
 pub mod action_button;
 pub mod command_palette;
+pub mod data_table;
 pub mod dock;
 pub mod hint;
 pub mod hud_layout;
 pub mod log_console;
+pub mod projected_overlay;
 pub mod property_grid;
 
 pub use action_button::ActionButton;
@@ -14,6 +16,14 @@ pub use command_palette::{
     fuzzy_match_score,
     CommandPalette,
     PaletteAction,
+};
+pub use data_table::{
+    sort_table_rows,
+    DataTable,
+    TableAlign,
+    TableCell,
+    TableColumn,
+    TableRow,
 };
 pub use dock::DockLayout;
 pub use hint::{
@@ -31,6 +41,16 @@ pub use log_console::{
     LogConsole,
     LogEntry,
     LogLevel,
+};
+pub use projected_overlay::{
+    badges_meaningfully_changed,
+    project_world_to_screen_quantized,
+    quantize_and_clip_projection,
+    ProjectedBadge,
+    ProjectedBadgeKind,
+    ProjectedOverlayLayer,
+    ProjectedTone,
+    DEFAULT_MAX_PROJECTED_BADGES,
 };
 pub use property_grid::{
     ColorSwatch,

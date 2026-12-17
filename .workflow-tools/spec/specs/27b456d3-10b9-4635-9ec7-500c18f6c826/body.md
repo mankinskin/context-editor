@@ -1,7 +1,10 @@
 # crates/ui-shell — Unified Functional UI Kit
 
 ## Behavioral Contract
-- Provides shared Dioxus 0.7 UI components for both Native (`native-ui` Blitz/Vello) and Web (`wasm32`): `DockLayout`, `HudOverlayLayout`, `PropertyGrid`, `CommandPalette` (`Ctrl+K`), `LogConsole`, `Tooltip`, and `HintBar`.
+- Provides shared Dioxus 0.7 UI components for both Native (`native-ui` Blitz/Vello) and Web (`wasm32`): `DockLayout`, `HudOverlayLayout`, `PropertyGrid`, `CommandPalette` (`Ctrl+K`), `LogConsole`, `Tooltip`, `HintBar`, `DataTable`, and `ProjectedOverlayLayer`.
+- **Tabular & Projected Overlay Components (`crates/ui-shell/src/components/{data_table.rs,projected_overlay.rs}`):**
+  - `DataTable` renders sortable, aligned tabular views (`TableColumn`, `TableRow`, `sort_table_rows`) used by `econ-rts` (Selection Roster, Stockpiles, Contracts) and `level-editor` (`#sim-archetype-table`).
+  - `ProjectedOverlayLayer` renders world-to-screen HUD badges using `project_world_to_screen_quantized` and dirty-gated updates via `badges_meaningfully_changed` to avoid unnecessary Blitz/Vello repaints on sub-pixel camera jitter.
 - Enforces single-owner parameter placement via `UiSceneSpec::validate()` (compile-time/startup check preventing duplicated controls across panels).
 - Correctly reports `pointer_over_ui` and `keyboard_captured` so UI interactions never leak into 3D viewport controls.
 - **Native Adapter & Dirty-Gated Paint (`crates/ui-shell/src/{lib.rs,native_ui.rs,perf.rs}`):**

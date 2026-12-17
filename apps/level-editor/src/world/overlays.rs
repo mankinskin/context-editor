@@ -280,9 +280,6 @@ pub(super) fn draw_sim_sector_grid(
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     diagram: Option<ResMut<DiagramDrawBuffer>>,
 ) {
-    if !slot.sim_show_sector_grid {
-        return;
-    }
     let (Some(origin), Some(world_cfg), Some(sim), Some(mut diagram)) =
         (origin, world_cfg, sim, diagram)
     else {
@@ -298,9 +295,39 @@ pub(super) fn draw_sim_sector_grid(
     } else {
         rig.orbit_target
     };
-
     let focus_wp =
         sim_core::render_vec3_to_world_pos(focus_render, &origin, &world_cfg);
+
+    if slot.sim_show_sector_grid {
+        draw_sim_sector_grid_inner(
+            focus_wp,
+            &origin,
+            &world_cfg,
+            &sim,
+            &mut diagram,
+        );
+    }
+    if slot.sim_show_trample_wear {
+        draw_sim_trample_overlay(
+            focus_wp,
+            &origin,
+            &world_cfg,
+            &sim,
+            &mut diagram,
+        );
+    }
+    if slot.sim_show_haul_routes {
+        draw_sim_haul_routes_overlay(&origin, &world_cfg, &sim, &mut diagram);
+    }
+}
+
+fn draw_sim_sector_grid_inner(
+    focus_wp: sim_core::WorldPos,
+    origin: &sim_core::FloatingOrigin,
+    world_cfg: &voxel_svo::WorldGenConfig,
+    sim: &sim_core::SimWorldRes,
+    diagram: &mut DiagramDrawBuffer,
+) {
     let geology = world_cfg.geology();
     let sector_size_fp =
         sim_core::DEFAULT_SECTOR_SIZE_M * sim_core::fixed_math::FIXED_SCALE;
@@ -317,8 +344,8 @@ pub(super) fn draw_sim_sector_grid(
             .unwrap_or(0);
         let mut r = sim_core::world_pos_to_render_vec3(
             sim_core::WorldPos::new(x_fp, y_fp, z_fp),
-            &origin,
-            &world_cfg,
+            origin,
+            world_cfg,
         );
         r.y += 0.25;
         r
@@ -370,6 +397,125 @@ pub(super) fn draw_sim_sector_grid(
                     color,
                     false,
                 );
+            }
+        }
+    }
+}
+
+/// Draw `2m × 2m` desire-path wear quads from [`sim_core::world_geo::SurfaceWearMap`]
+/// within `±40m` of the camera focus, color-graded from amber to bright orange.
+fn draw_sim_trample_overlay(
+    focus_wp: sim_core::WorldPos,
+    origin: &sim_core::FloatingOrigin,
+    world_cfg: &voxel_svo::WorldGenConfig,
+    sim: &sim_core::SimWorldRes,
+    diagram: &mut DiagramDrawBuffer,
+) {
+    let wear_cell_fp = sim_core::world_geo::wear::WEAR_CELL_SIZE_FP;
+    let (center_cx, center_cz) =
+        sim_core::world_geo::SurfaceWearMap::cell_coords(focus_wp);
+    let geology = world_cfg.geology();
+    let half_render = 0.85 / world_cfg.voxel_scale.max(0.05);
+
+    for dz in -20..=20 {
+        for dx in -20..=20 {
+            let cx = center_cx + dx;
+            let cz = center_cz + dz;
+            let wear = sim.0.surface_wear.get_cell_wear_q8(cx, cz);
+            if wear == 0 {
+                continue;
+            }
+            let t = (wear as f32) / 255.0;
+            let col = LinearRgba::new(
+                1.0,
+                0.78 - 0.43 * t,
+                0.20 - 0.15 * t,
+                0.55 + 0.40 * t,
+            );
+            let x_fp = (cx as i64) * wear_cell_fp + wear_cell_fp / 2;
+            let z_fp = (cz as i64) * wear_cell_fp + wear_cell_fp / 2;
+            let y_fp = geology
+                .sample_surface(
+                    sim_core::WorldPos::new(x_fp, 0, z_fp),
+                    &sim.0.terrain_edits,
+                )
+                .map(|s| s.ground_y)
+                .unwrap_or(0);
+            let mut c = sim_core::world_pos_to_render_vec3(
+                sim_core::WorldPos::new(x_fp, y_fp, z_fp),
+                origin,
+                world_cfg,
+            );
+            c.y += 0.22;
+
+            let p0 = c + Vec3::new(-half_render, 0.0, -half_render);
+            let p1 = c + Vec3::new(half_render, 0.0, -half_render);
+            let p2 = c + Vec3::new(half_render, 0.0, half_render);
+            let p3 = c + Vec3::new(-half_render, 0.0, half_render);
+            diagram.line(p0, p1, col, false);
+            diagram.line(p1, p2, col, false);
+            diagram.line(p2, p3, col, false);
+            diagram.line(p3, p0, col, false);
+            diagram.line(p0, p2, col, false);
+        }
+    }
+}
+
+/// Draw active worker haul/build/harvest route arrows from `WorkerJobTable` &
+/// `move_targets` via `DiagramDrawBuffer`.
+fn draw_sim_haul_routes_overlay(
+    origin: &sim_core::FloatingOrigin,
+    world_cfg: &voxel_svo::WorldGenConfig,
+    sim: &sim_core::SimWorldRes,
+    diagram: &mut DiagramDrawBuffer,
+) {
+    let cyan = LinearRgba::new(0.20, 0.95, 1.0, 0.95);
+    let amber = LinearRgba::new(1.0, 0.75, 0.15, 0.95);
+    let green = LinearRgba::new(0.30, 0.95, 0.40, 0.95);
+
+    for (&worker_id, job) in &sim.0.worker_jobs {
+        let Some(w_slot) = sim.0.entities.slot_of(worker_id) else {
+            continue;
+        };
+        let (target_entity, color) = match job.task {
+            sim_core::WorkerTask::Idle => continue,
+            sim_core::WorkerTask::MovingToPickup { source, .. } => {
+                (Some(source), cyan)
+            },
+            sim_core::WorkerTask::MovingToDeliver { dest, .. } => {
+                (Some(dest), cyan)
+            },
+            sim_core::WorkerTask::WorkingSite { site_id, .. } => {
+                (Some(site_id), amber)
+            },
+            sim_core::WorkerTask::OperatingBuilding { building_id, .. } => {
+                (Some(building_id), amber)
+            },
+            sim_core::WorkerTask::RepairingAtWorkbench { workbench_id } => {
+                (Some(workbench_id), amber)
+            },
+            sim_core::WorkerTask::HarvestingNode { node_id, .. } => {
+                (Some(node_id), green)
+            },
+            sim_core::WorkerTask::HitchingCart { cart_id } => {
+                (Some(cart_id), cyan)
+            },
+        };
+        let target_wp = target_entity
+            .and_then(|tid| sim.0.entities.slot_of(tid))
+            .map(|ts| sim.0.entities.positions[ts])
+            .or(sim.0.entities.move_targets[w_slot]);
+
+        if let Some(twp) = target_wp {
+            let start = sim_core::world_pos_to_render_vec3(
+                sim.0.entities.positions[w_slot],
+                origin,
+                world_cfg,
+            ) + Vec3::Y * 0.8;
+            let end = sim_core::world_pos_to_render_vec3(twp, origin, world_cfg)
+                + Vec3::Y * 0.8;
+            if start.distance_squared(end) > 0.04 {
+                diagram.arrow(start, end, 0.4, color, true);
             }
         }
     }

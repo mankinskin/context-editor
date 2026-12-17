@@ -20,13 +20,71 @@ use ui_shell::PaletteAction;
 pub enum RtsAction {
     TogglePause,
     ToggleBuildDrawer,
+    ToggleEconomyLedger,
+    ToggleHandCraft,
     RotateBlueprint,
     ToggleGridSnap,
     PossessProtagonist,
     ToggleFirstPerson,
+    ContextualInteract,
+    DropCarriedItem,
+    CancelConstruction,
+    CycleSubgroup,
     ReleaseToAutonomous,
     SelectAllUnits,
+    RecallGroup1,
+    RecallGroup2,
+    RecallGroup3,
+    RecallGroup4,
+    RecallGroup5,
+    RecallGroup6,
+    RecallGroup7,
+    RecallGroup8,
+    RecallGroup9,
+    AssignGroup1,
+    AssignGroup2,
+    AssignGroup3,
+    AssignGroup4,
+    AssignGroup5,
+    AssignGroup6,
+    AssignGroup7,
+    AssignGroup8,
+    AssignGroup9,
     ShiftHold,
+}
+
+impl RtsAction {
+    #[inline]
+    pub const fn recall_group_index(self) -> Option<usize> {
+        match self {
+            Self::RecallGroup1 => Some(0),
+            Self::RecallGroup2 => Some(1),
+            Self::RecallGroup3 => Some(2),
+            Self::RecallGroup4 => Some(3),
+            Self::RecallGroup5 => Some(4),
+            Self::RecallGroup6 => Some(5),
+            Self::RecallGroup7 => Some(6),
+            Self::RecallGroup8 => Some(7),
+            Self::RecallGroup9 => Some(8),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn assign_group_index(self) -> Option<usize> {
+        match self {
+            Self::AssignGroup1 => Some(0),
+            Self::AssignGroup2 => Some(1),
+            Self::AssignGroup3 => Some(2),
+            Self::AssignGroup4 => Some(3),
+            Self::AssignGroup5 => Some(4),
+            Self::AssignGroup6 => Some(5),
+            Self::AssignGroup7 => Some(6),
+            Self::AssignGroup8 => Some(7),
+            Self::AssignGroup9 => Some(8),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -114,6 +172,16 @@ impl AppAction for EconRtsAction {
                 label: "Toggle Build Drawer",
                 description: "Open or close the categorized structure Build Drawer",
             },
+            Self::Rts(RtsAction::ToggleEconomyLedger) => ActionMeta {
+                id: "rts.toggle_economy_ledger",
+                label: "Toggle Economy Ledger",
+                description: "Open or close the Economy & Contract Ledger",
+            },
+            Self::Rts(RtsAction::ToggleHandCraft) => ActionMeta {
+                id: "rts.toggle_hand_craft",
+                label: "Toggle Hand-Craft",
+                description: "Open or close the 0-tech Hand-Craft popover",
+            },
             Self::Rts(RtsAction::RotateBlueprint) => ActionMeta {
                 id: "rts.rotate_blueprint",
                 label: "Rotate Blueprint",
@@ -134,6 +202,26 @@ impl AppAction for EconRtsAction {
                 label: "Toggle First-Person",
                 description: "Toggle between 3rd-person over-shoulder and 1st-person view",
             },
+            Self::Rts(RtsAction::ContextualInteract) => ActionMeta {
+                id: "rts.contextual_interact",
+                label: "Contextual Interact",
+                description: "Interact with nearest node, pile, cart, or construction site",
+            },
+            Self::Rts(RtsAction::DropCarriedItem) => ActionMeta {
+                id: "rts.drop_carried_item",
+                label: "Drop Carried Item",
+                description: "Drop carried items onto the ground as a conserved GroundPile",
+            },
+            Self::Rts(RtsAction::CancelConstruction) => ActionMeta {
+                id: "rts.cancel_construction",
+                label: "Cancel Construction",
+                description: "Cancel selected construction site and spill delivered materials",
+            },
+            Self::Rts(RtsAction::CycleSubgroup) => ActionMeta {
+                id: "rts.cycle_subgroup",
+                label: "Cycle Subgroup",
+                description: "Cycle subgroup focus within the current selection",
+            },
             Self::Rts(RtsAction::ReleaseToAutonomous) => ActionMeta {
                 id: "rts.release_to_autonomous",
                 label: "Release to Autonomous",
@@ -144,10 +232,25 @@ impl AppAction for EconRtsAction {
                 label: "Select All Units",
                 description: "Select all player mobile units",
             },
+            Self::Rts(a) if a.recall_group_index().is_some() => ActionMeta {
+                id: "rts.recall_group",
+                label: "Recall Control Group",
+                description: "Recall control group 1-9 (double-tap to center camera)",
+            },
+            Self::Rts(a) if a.assign_group_index().is_some() => ActionMeta {
+                id: "rts.assign_group",
+                label: "Assign Control Group",
+                description: "Assign selected units to control group 1-9",
+            },
             Self::Rts(RtsAction::ShiftHold) => ActionMeta {
                 id: "rts.shift_hold",
                 label: "Shift Modifier",
                 description: "Multi-select / continuous placement / fine rotation modifier",
+            },
+            Self::Rts(_) => ActionMeta {
+                id: "rts.action",
+                label: "RTS Action",
+                description: "RTS action",
             },
         }
     }
@@ -189,6 +292,10 @@ pub const LAYER_RTS_GLOBAL: KeymapLayer<EconRtsAction> = KeymapLayer {
         KeyBinding::press(
             KeyChord::key(Key::KeyB),
             EconRtsAction::Rts(RtsAction::ToggleBuildDrawer),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyL),
+            EconRtsAction::Rts(RtsAction::ToggleEconomyLedger),
         ),
         KeyBinding::press(
             KeyChord::key_allow_shift(Key::KeyR),
@@ -244,6 +351,18 @@ pub const LAYER_POSSESSED: KeymapLayer<EconRtsAction> = KeymapLayer {
             KeyChord::key(Key::KeyV),
             EconRtsAction::Rts(RtsAction::ToggleFirstPerson),
         ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyE),
+            EconRtsAction::Rts(RtsAction::ContextualInteract),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyQ),
+            EconRtsAction::Rts(RtsAction::DropCarriedItem),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyC),
+            EconRtsAction::Rts(RtsAction::ToggleHandCraft),
+        ),
         KeyBinding::hold(
             KeyChord::mouse(MouseBtn::Middle),
             EconRtsAction::Camera(CameraAction::LookHold),
@@ -281,6 +400,90 @@ pub const LAYER_STRATEGIC_RTS: KeymapLayer<EconRtsAction> = KeymapLayer {
         KeyBinding::press(
             KeyChord::ctrl(Key::KeyA),
             EconRtsAction::Rts(RtsAction::SelectAllUnits),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::KeyX),
+            EconRtsAction::Rts(RtsAction::CancelConstruction),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Delete),
+            EconRtsAction::Rts(RtsAction::CancelConstruction),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Tab),
+            EconRtsAction::Rts(RtsAction::CycleSubgroup),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Digit1),
+            EconRtsAction::Rts(RtsAction::RecallGroup1),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Digit2),
+            EconRtsAction::Rts(RtsAction::RecallGroup2),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Digit3),
+            EconRtsAction::Rts(RtsAction::RecallGroup3),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Digit4),
+            EconRtsAction::Rts(RtsAction::RecallGroup4),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Digit5),
+            EconRtsAction::Rts(RtsAction::RecallGroup5),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Digit6),
+            EconRtsAction::Rts(RtsAction::RecallGroup6),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Digit7),
+            EconRtsAction::Rts(RtsAction::RecallGroup7),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Digit8),
+            EconRtsAction::Rts(RtsAction::RecallGroup8),
+        ),
+        KeyBinding::press(
+            KeyChord::key(Key::Digit9),
+            EconRtsAction::Rts(RtsAction::RecallGroup9),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::Digit1),
+            EconRtsAction::Rts(RtsAction::AssignGroup1),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::Digit2),
+            EconRtsAction::Rts(RtsAction::AssignGroup2),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::Digit3),
+            EconRtsAction::Rts(RtsAction::AssignGroup3),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::Digit4),
+            EconRtsAction::Rts(RtsAction::AssignGroup4),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::Digit5),
+            EconRtsAction::Rts(RtsAction::AssignGroup5),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::Digit6),
+            EconRtsAction::Rts(RtsAction::AssignGroup6),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::Digit7),
+            EconRtsAction::Rts(RtsAction::AssignGroup7),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::Digit8),
+            EconRtsAction::Rts(RtsAction::AssignGroup8),
+        ),
+        KeyBinding::press(
+            KeyChord::ctrl(Key::Digit9),
+            EconRtsAction::Rts(RtsAction::AssignGroup9),
         ),
     ],
 };
@@ -331,6 +534,11 @@ pub fn palette_actions(profile: &KeymapProfile<EconRtsAction>) -> Vec<PaletteAct
                     )
             ) {
                 continue;
+            }
+            if let EconRtsAction::Rts(rts) = binding.action {
+                if rts.recall_group_index().is_some() || rts.assign_group_index().is_some() {
+                    continue;
+                }
             }
             let meta = binding.action.meta();
             if !seen.insert(meta.id) {
@@ -396,9 +604,9 @@ mod tests {
     }
 
     #[test]
-    fn digit_keys_1_to_9_are_free_of_structure_build_collisions() {
+    fn digit_keys_1_to_9_bind_to_control_groups_without_build_collisions() {
         let resolved = ResolvedProfile::from_static(&PROFILE_STRATEGIC_RTS);
-        for digit in [
+        let digits = [
             Key::Digit1,
             Key::Digit2,
             Key::Digit3,
@@ -408,13 +616,54 @@ mod tests {
             Key::Digit7,
             Key::Digit8,
             Key::Digit9,
-        ] {
-            assert!(
-                resolved
-                    .bindings
-                    .iter()
-                    .all(|b| !b.chord.input.const_eq(InputCode::Key(digit))),
-                "Digit key {digit:?} should remain free of structure-build collisions"
+        ];
+        for (idx, digit) in digits.into_iter().enumerate() {
+            let recall_matches: Vec<_> = resolved
+                .bindings
+                .iter()
+                .filter(|b| {
+                    b.chord.input.const_eq(InputCode::Key(digit))
+                        && b.chord.mods == kernel_input::Modifiers::NONE
+                })
+                .collect();
+            assert_eq!(recall_matches.len(), 1, "Digit {digit:?} must have 1 recall binding");
+            assert_eq!(
+                recall_matches[0].action,
+                EconRtsAction::Rts(match idx {
+                    0 => RtsAction::RecallGroup1,
+                    1 => RtsAction::RecallGroup2,
+                    2 => RtsAction::RecallGroup3,
+                    3 => RtsAction::RecallGroup4,
+                    4 => RtsAction::RecallGroup5,
+                    5 => RtsAction::RecallGroup6,
+                    6 => RtsAction::RecallGroup7,
+                    7 => RtsAction::RecallGroup8,
+                    _ => RtsAction::RecallGroup9,
+                })
+            );
+
+            let assign_matches: Vec<_> = resolved
+                .bindings
+                .iter()
+                .filter(|b| {
+                    b.chord.input.const_eq(InputCode::Key(digit))
+                        && b.chord.mods == kernel_input::Modifiers::CTRL
+                })
+                .collect();
+            assert_eq!(assign_matches.len(), 1, "Ctrl+{digit:?} must have 1 assign binding");
+            assert_eq!(
+                assign_matches[0].action,
+                EconRtsAction::Rts(match idx {
+                    0 => RtsAction::AssignGroup1,
+                    1 => RtsAction::AssignGroup2,
+                    2 => RtsAction::AssignGroup3,
+                    3 => RtsAction::AssignGroup4,
+                    4 => RtsAction::AssignGroup5,
+                    5 => RtsAction::AssignGroup6,
+                    6 => RtsAction::AssignGroup7,
+                    7 => RtsAction::AssignGroup8,
+                    _ => RtsAction::AssignGroup9,
+                })
             );
         }
     }

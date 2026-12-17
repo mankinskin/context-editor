@@ -62,6 +62,7 @@ use super::state::{
     LevelEditorSnapshot,
     SavedSvoSlot,
     SceneEntityEntry,
+    SimArchetypeEntry,
     SurfaceReadoutSnapshot,
     TelemetrySnapshot,
     TelemetryThrottle,
@@ -1122,6 +1123,187 @@ pub(super) fn process_editor_hud_commands(world: &mut World) {
                     rig.orbit_distance = rig.orbit_distance.max(72.0);
                 }
             },
+            LevelEditorCommand::SimLoadCanonicalScenario(scenario) => {
+                let (mut sim, geology_cfg) =
+                    sim_core::build_canonical_scenario(scenario);
+                let cfg = voxel_svo::WorldGenConfig {
+                    seed: geology_cfg.world_seed,
+                    mode: voxel_svo::WorldMapMode::OpenWorld {
+                        region_size: 32,
+                        active_radius_regions: 3,
+                    },
+                    voxel_scale: sim_core::DEFAULT_SURFACE_VOXEL_SCALE_M,
+                    svo_origin: IVec3::new(
+                        crate::bootstrap::SCENE_X as i32,
+                        crate::bootstrap::SVO_GROUND_Y as i32,
+                        crate::bootstrap::SCENE_Z as i32,
+                    ),
+                    world_origin: sim_core::WorldPos::ZERO,
+                    ..Default::default()
+                };
+                world.insert_resource(cfg);
+                world.insert_resource(sim_core::FloatingOrigin {
+                    world_origin: cfg.world_origin,
+                });
+                let geology = cfg.geology();
+                let edits_snap = sim.terrain_edits.clone();
+                let terrain =
+                    sim_core::GeologyTerrainQuery::new(&geology, &edits_snap);
+                sim.step(&terrain);
+                let river_x_m = geology.river_center_x_fp(0)
+                    / sim_core::fixed_math::FIXED_SCALE;
+                if let Some(mut pager) =
+                    world.remove_resource::<voxel_svo::RegionPager>()
+                {
+                    let mut vw = world.resource_mut::<VoxelWorld>();
+                    pager.reset(&mut vw);
+                    pager.stream_around_focus_with_edits(
+                        &mut vw,
+                        &cfg,
+                        Vec2::new(river_x_m as f32, 0.0),
+                        64,
+                        &sim.terrain_edits,
+                    );
+                    pager.sync_terrain_edits(&mut vw, &cfg, &sim.terrain_edits);
+                    world.insert_resource(pager);
+                }
+                let telemetry = sim_core::SimTelemetry {
+                    tick: sim.clock.tick,
+                    time_of_day: sim.clock.time_of_day(),
+                    day_of_year: sim.clock.day_of_year(),
+                    year: sim.clock.year(),
+                    season: Some(sim.clock.season()),
+                    multipliers: sim.multipliers,
+                    entity_count: sim.entities.active_count(),
+                    state_hash: sim.state_hash(),
+                };
+                world.insert_resource(sim_core::SimWorldRes(sim));
+                world.insert_resource(telemetry);
+                world.insert_resource(sim_core::SimControl {
+                    active: true,
+                    paused: true,
+                    speed_multiplier: 1.0,
+                    step_once_requested: false,
+                    pause_at_tick: None,
+                    accumulator_secs: 0.0,
+                });
+                let msg = format!("Loaded scenario: {}", scenario.name());
+                world.resource_mut::<SavedSvoSlot>().status = msg.clone();
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "sim",
+                    msg,
+                );
+            },
+            LevelEditorCommand::SimToggleTrampleOverlay => {
+                let show = {
+                    let mut slot = world.resource_mut::<SavedSvoSlot>();
+                    slot.sim_show_trample_wear = !slot.sim_show_trample_wear;
+                    slot.sim_show_trample_wear
+                };
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "sim",
+                    if show {
+                        "Enabled SurfaceWearMap trample overlay"
+                    } else {
+                        "Disabled SurfaceWearMap trample overlay"
+                    },
+                );
+            },
+            LevelEditorCommand::SimToggleHaulRoutes => {
+                let show = {
+                    let mut slot = world.resource_mut::<SavedSvoSlot>();
+                    slot.sim_show_haul_routes = !slot.sim_show_haul_routes;
+                    slot.sim_show_haul_routes
+                };
+                world.resource::<LogRingBuffer>().push(
+                    CapturedLogLevel::Info,
+                    "sim",
+                    if show {
+                        "Enabled worker haul-route overlay"
+                    } else {
+                        "Disabled worker haul-route overlay"
+                    },
+                );
+            },
+            LevelEditorCommand::SimSelectArchetype(id) => {
+                world.resource_mut::<SavedSvoSlot>().sim_selected_archetype_id =
+                    Some(id);
+            },
+            LevelEditorCommand::SimSpawnSelectedArchetype => {
+                if let Some(id) =
+                    world.resource::<SavedSvoSlot>().sim_selected_archetype_id
+                {
+                    let arch_id = sim_core::ArchetypeId(u32::from(id));
+                    let pos = focus_ground_world_pos(world);
+                    let arch_opt = world
+                        .get_resource::<sim_core::SimWorldRes>()
+                        .and_then(|s| s.0.registry.archetype(arch_id).cloned());
+                    if let Some(arch) = arch_opt {
+                        let cmd = if arch.build_spec.is_some() {
+                            sim_core::SimCommand::PlaceBlueprint {
+                                archetype_id: arch_id,
+                                pos,
+                                yaw: sim_core::Bam16::ZERO,
+                                snap_grid_fp: Some(
+                                    sim_core::fixed_math::FIXED_SCALE,
+                                ),
+                            }
+                        } else {
+                            let flags = match arch.category {
+                                sim_core::ArchetypeCategory::Unit
+                                | sim_core::ArchetypeCategory::Vehicle => {
+                                    sim_core::EntityFlags::MOBILE
+                                },
+                                sim_core::ArchetypeCategory::Flora => {
+                                    sim_core::EntityFlags::STATIONARY
+                                        .union(sim_core::EntityFlags::FLORA)
+                                },
+                                _ => sim_core::EntityFlags::STATIONARY,
+                            };
+                            let speed = arch
+                                .mobility_spec
+                                .map_or(0, |m| m.base_speed_fp_s as i32);
+                            sim_core::SimCommand::SpawnEntity {
+                                archetype_id: arch_id,
+                                pos,
+                                yaw: sim_core::Bam16::ZERO,
+                                flags,
+                                max_speed_units_s: speed,
+                                radius_units: arch.radius_fp as i32,
+                            }
+                        };
+                        if let Some(mut sim) =
+                            world.get_resource_mut::<sim_core::SimWorldRes>()
+                        {
+                            let tick = sim.0.clock.tick;
+                            sim.0.enqueue_command(
+                                tick,
+                                sim_core::FactionId(1),
+                                cmd,
+                            );
+                        }
+                        if let Some(mut ctrl) =
+                            world.get_resource_mut::<sim_core::SimControl>()
+                        {
+                            ctrl.active = true;
+                            ctrl.step_once_requested = true;
+                        }
+                        let msg = format!(
+                            "Spawned archetype {} (#{id})",
+                            arch.labels.label(sim_core::ThemeId::Medieval)
+                        );
+                        world.resource_mut::<SavedSvoSlot>().status =
+                            msg.clone();
+                        world.resource::<LogRingBuffer>().push(
+                            CapturedLogLevel::Info,
+                            "sim",
+                            msg,
+                        );
+                    }
+                }
+            },
         }
     }
 }
@@ -1253,6 +1435,30 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
                 sections.push(sec);
             }
         }
+        // Live Sim Entity Selection -> PropertyGrid bridge
+        if world
+            .get_resource::<sim_core::SimControl>()
+            .is_some_and(|c| c.active)
+        {
+            if let Some(primary) =
+                world.resource::<SelectedEntities>().primary()
+            {
+                if let Some(vis) = world.get::<sim_core::SimEntityVisual>(primary)
+                {
+                    if let Some(sim_res) =
+                        world.get_resource::<sim_core::SimWorldRes>()
+                    {
+                        sections.extend(
+                            sim_core::build_sim_entity_inspector_sections(
+                                &sim_res.0,
+                                vis.sim_id,
+                                sim_core::ThemeId::Medieval,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         sections
     };
 
@@ -1351,8 +1557,50 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         sim_growth_mult,
         sim_state_hash,
         sim_surface_readout,
+        sim_conservation_ok,
+        sim_conservation_text,
+        sim_open_contracts,
+        sim_worn_sectors,
+        sim_archetypes,
     ) = if flush_sim_now {
         let tel = world.get_resource::<sim_core::SimTelemetry>();
+        let (cons_ok, cons_text, open_contracts, worn_sectors, archetypes) =
+            if let Some(sim_res) = world.get_resource::<sim_core::SimWorldRes>()
+            {
+                let tracked: u64 = sim_res
+                    .0
+                    .economy
+                    .ledger
+                    .values()
+                    .map(|c| c.total_sources())
+                    .sum();
+                let (ok, msg) = match sim_res.0.verify_mass_conservation() {
+                    Ok(()) => (true, format!("CONSERVED · {tracked} items tracked")),
+                    Err(e) => (false, format!("VIOLATION: {e}")),
+                };
+                let open_c = sim_res
+                    .0
+                    .contracts
+                    .entries
+                    .values()
+                    .filter(|c| c.claimed_by.is_none())
+                    .count();
+                let worn = sim_res.0.surface_wear.active_sector_count();
+                let archs = if prev_snap.sim_archetypes.is_empty() {
+                    build_sim_archetypes(&sim_res.0.registry)
+                } else {
+                    prev_snap.sim_archetypes.clone()
+                };
+                (ok, msg, open_c, worn, archs)
+            } else {
+                (
+                    true,
+                    "CONSERVED · 0 items tracked".to_string(),
+                    0,
+                    0,
+                    prev_snap.sim_archetypes.clone(),
+                )
+            };
         (
             tel.map_or(0, |t| t.tick),
             tel.map_or(0.30, |t| (t.time_of_day * 1000.0).round() / 1000.0),
@@ -1371,6 +1619,11 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
             }),
             tel.map_or(0, |t| t.state_hash),
             compute_surface_readout(world),
+            cons_ok,
+            cons_text,
+            open_contracts,
+            worn_sectors,
+            archetypes,
         )
     } else {
         (
@@ -1384,6 +1637,11 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
             prev_snap.sim_growth_mult,
             prev_snap.sim_state_hash,
             prev_snap.sim_surface_readout.clone(),
+            prev_snap.sim_conservation_ok,
+            prev_snap.sim_conservation_text.clone(),
+            prev_snap.sim_open_contracts,
+            prev_snap.sim_worn_sectors,
+            prev_snap.sim_archetypes.clone(),
         )
     };
 
@@ -1474,6 +1732,14 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         sim_state_hash,
         sim_show_sector_grid: slot.sim_show_sector_grid,
         sim_surface_readout,
+        sim_conservation_ok,
+        sim_conservation_text,
+        sim_open_contracts,
+        sim_worn_sectors,
+        sim_show_trample_wear: slot.sim_show_trample_wear,
+        sim_show_haul_routes: slot.sim_show_haul_routes,
+        sim_archetypes,
+        sim_selected_archetype_id: slot.sim_selected_archetype_id,
     };
 
     if prev_snap != next {
@@ -1934,6 +2200,46 @@ fn compute_surface_readout(world: &mut World) -> SurfaceReadoutSnapshot {
         wind_dir_deg: weather.wind_dir_bam.to_radians_f32().to_degrees(),
         wind_speed_mps: (weather.wind_speed_q8 as f32) / 256.0,
     }
+}
+
+fn build_sim_archetypes(
+    registry: &sim_core::ArchetypeRegistry
+) -> Vec<SimArchetypeEntry> {
+    registry
+        .archetypes()
+        .iter()
+        .map(|(&id, arch)| {
+            let summary = if let Some(b) = &arch.build_spec {
+                if b.costs.is_empty() {
+                    "Free".to_string()
+                } else {
+                    b.costs
+                        .iter()
+                        .map(|(k, q)| format!("{q} {k:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            } else if let Some(h) = &arch.harvest_spec {
+                h.yields
+                    .iter()
+                    .map(|(k, q)| format!("+{q} {k:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else if let Some(m) = &arch.mobility_spec {
+                let mps =
+                    (m.base_speed_fp_s as f32) / (sim_core::fixed_math::FIXED_SCALE as f32);
+                format!("{mps:.1} m/s")
+            } else {
+                "—".to_string()
+            };
+            SimArchetypeEntry {
+                id: id.0 as u16,
+                name: arch.labels.label(sim_core::ThemeId::Medieval).to_string(),
+                category: format!("{:?}", arch.category),
+                summary,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

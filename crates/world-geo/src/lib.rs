@@ -17,6 +17,7 @@ pub mod coords;
 pub mod fixed_math;
 pub mod geology;
 pub mod topology;
+pub mod wear;
 
 /// Default surface voxel size in meters for `apps/econ-rts` (`P0` locked contract).
 pub const DEFAULT_SURFACE_VOXEL_SCALE_M: f32 = 0.5;
@@ -32,6 +33,7 @@ pub use topology::{
     compute_sector_weather, cube_face_uv_to_dir, world_pos_to_cube_face_uv, SectorId,
     SectorWeather, SurfaceFrame, SurfaceTopology,
 };
+pub use wear::{wear_tier, SurfaceWearMap, WEAR_CELL_SIZE_M};
 
 #[cfg(test)]
 mod tests {

@@ -5,6 +5,7 @@ use world_geo::{
     ProceduralGeology,
     SurfaceFrame,
     SurfaceSample,
+    SurfaceWearMap,
     TerrainEditLog,
     WorldPos,
 };
@@ -25,11 +26,13 @@ pub trait TerrainQuery {
     fn can_place_footprint(&self, center: WorldPos, half_extents: WorldPos) -> bool;
 }
 
-/// [`TerrainQuery`] backed directly by `world-geo`'s pure integer [`ProceduralGeology`] + [`TerrainEditLog`].
+/// [`TerrainQuery`] backed directly by `world-geo`'s pure integer [`ProceduralGeology`] + [`TerrainEditLog`]
+/// (and optional [`SurfaceWearMap`]).
 #[derive(Clone, Copy, Debug)]
 pub struct GeologyTerrainQuery<'a> {
     pub geology: &'a ProceduralGeology,
     pub edits: &'a TerrainEditLog,
+    pub wear: Option<&'a SurfaceWearMap>,
     pub wade_limit_fp: i64,
 }
 
@@ -39,6 +42,21 @@ impl<'a> GeologyTerrainQuery<'a> {
         Self {
             geology,
             edits,
+            wear: None,
+            wade_limit_fp: DEFAULT_WADE_LIMIT_FP,
+        }
+    }
+
+    #[inline]
+    pub const fn with_wear(
+        geology: &'a ProceduralGeology,
+        edits: &'a TerrainEditLog,
+        wear: &'a SurfaceWearMap,
+    ) -> Self {
+        Self {
+            geology,
+            edits,
+            wear: Some(wear),
             wade_limit_fp: DEFAULT_WADE_LIMIT_FP,
         }
     }
@@ -47,7 +65,13 @@ impl<'a> GeologyTerrainQuery<'a> {
 impl TerrainQuery for GeologyTerrainQuery<'_> {
     #[inline]
     fn sample_surface(&self, near_pos: WorldPos) -> Option<SurfaceSample> {
-        self.geology.sample_surface(near_pos, self.edits)
+        match self.wear {
+            Some(wear) => Some(
+                self.geology
+                    .sample_surface_with_wear(near_pos, self.edits, wear),
+            ),
+            None => self.geology.sample_surface(near_pos, self.edits),
+        }
     }
 
     fn is_walkable(&self, pos: WorldPos, radius_units: i32) -> bool {

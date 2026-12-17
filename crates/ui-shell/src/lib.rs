@@ -48,9 +48,12 @@ pub use canvas::{
 #[cfg(target_arch = "wasm32")]
 pub use canvas::sync_canvas_resolution;
 pub use components::{
+    badges_meaningfully_changed,
+    project_world_to_screen_quantized,
     ActionButton,
     ColorSwatch,
     CommandPalette,
+    DataTable,
     DockLayout,
     FieldControl,
     FloatScrubber,
@@ -64,13 +67,22 @@ pub use components::{
     LogEntry,
     LogLevel,
     PaletteAction,
+    ProjectedBadge,
+    ProjectedBadgeKind,
+    ProjectedOverlayLayer,
+    ProjectedTone,
     PropertyGrid,
     ReadOnlyBadge,
     Select,
     Slider,
+    TableAlign,
+    TableCell,
+    TableColumn,
+    TableRow,
     Toggle,
     TreeSection,
     Vec3Control,
+    DEFAULT_MAX_PROJECTED_BADGES,
 };
 pub use kernel_introspect::{
     InspectorEdit,

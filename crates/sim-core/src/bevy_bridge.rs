@@ -6,18 +6,25 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use kernel_introspect::Inspectable;
+use kernel_introspect::{
+    Inspectable,
+    InspectorField,
+    InspectorFieldKind,
+    InspectorSection,
+    InspectorValue,
+};
 use voxel_render::VoxelLightingSettings;
 use voxel_svo::{
     RegionPager,
-    VoxelMaterial,
     VoxelVolumeAsset,
     VoxelVolumeInstance,
     VoxelWorld,
     WorldGenConfig,
+    VOLUME_FLAG_CAST_SHADOWS,
+    VOLUME_FLAG_COLLIDABLE,
+    VOLUME_FLAG_ENABLE_RAY_BEND,
     VOLUME_FLAG_GHOST,
     VOLUME_FLAG_HIGHLIGHT,
-    VOLUME_FLAGS_DEFAULT,
 };
 
 use world_geo::fixed_math::{
@@ -33,15 +40,23 @@ use world_geo::{
 };
 
 use crate::{
+    archetype::ThemeId,
     clock::{
         CycleMultipliers,
         Season,
     },
     command::ArchetypeId,
-    entity::SimEntityId,
+    entity::{
+        EntityLifecycle,
+        SimEntityId,
+    },
     picking::{
         raycast_pick_target,
         PickTarget,
+    },
+    procedural_meshes::{
+        archetype_voxel_size_m,
+        build_all_stage_volumes,
     },
     terrain_query::{
         GeologyTerrainQuery,
@@ -231,11 +246,38 @@ pub struct SimEntityVisual {
     pub sim_id: SimEntityId,
 }
 
-/// Shared voxel volume handles used to visualize R0 mobile units and stationary structures.
+/// Shared voxel volume handles used to visualize units, flora, structures, and lifecycle stages.
 #[derive(Resource, Clone, Default)]
 pub struct SimVisualAssets {
     pub unit_volume: Option<Handle<VoxelVolumeAsset>>,
     pub structure_volume: Option<Handle<VoxelVolumeAsset>>,
+    pub stage_volumes: HashMap<(ArchetypeId, u8), Handle<VoxelVolumeAsset>>,
+}
+
+impl SimVisualAssets {
+    /// Resolve the deduplicated [`VoxelVolumeAsset`] handle for `(archetype_id, stage)`,
+    /// falling back gracefully to construction stage, `(archetype_id, 0)`, then
+    /// `structure_volume` / `unit_volume`.
+    pub fn volume_for(&self, archetype_id: ArchetypeId, stage: u8) -> Option<Handle<VoxelVolumeAsset>> {
+        if let Some(h) = self.stage_volumes.get(&(archetype_id, stage)) {
+            return Some(h.clone());
+        }
+        if stage >= 200 {
+            if let Some(h) = self.stage_volumes.get(&(ArchetypeId::STOCKPILE, stage)) {
+                return Some(h.clone());
+            }
+        }
+        if stage != 0 {
+            if let Some(h) = self.stage_volumes.get(&(archetype_id, 0)) {
+                return Some(h.clone());
+            }
+        }
+        if archetype_id.0 >= ArchetypeId::STRUCTURE_STOCKPILE.0 {
+            self.structure_volume.clone()
+        } else {
+            self.unit_volume.clone()
+        }
+    }
 }
 
 /// Selected simulation entity IDs highlighted with `VOLUME_FLAG_HIGHLIGHT`.
@@ -255,10 +297,10 @@ pub struct BlueprintGhostPreview {
 #[derive(Component)]
 struct BlueprintGhostVisual;
 
-/// Internal mapping from `SimEntityId` to spawned Bevy `Entity` & `ArchetypeId`.
+/// Internal mapping from `SimEntityId` to spawned Bevy `(Entity, ArchetypeId, visual_stage)`.
 #[derive(Resource, Default)]
 struct SimVisualMap {
-    entries: HashMap<SimEntityId, (Entity, ArchetypeId)>,
+    entries: HashMap<SimEntityId, (Entity, ArchetypeId, u8)>,
     last_tick: u64,
     last_seed: u64,
 }
@@ -318,6 +360,7 @@ impl Plugin for SimBevyPlugin {
                 sync_terrain_edits_system.in_set(SimSet::SyncTerrainEdits),
                 (
                     sync_sim_lighting_system,
+                    sync_surface_wear_system,
                     sync_sim_entities_to_bevy_system,
                     sync_blueprint_ghost_system,
                 )
@@ -332,92 +375,14 @@ fn init_fallback_sim_visual_assets(
     mut visuals: ResMut<SimVisualAssets>,
     mut assets: ResMut<Assets<VoxelVolumeAsset>>,
 ) {
-    if visuals.unit_volume.is_none() {
-        let mut svo = VoxelWorld::new(4);
-        let boots = VoxelMaterial::new(52, 56, 68, 22);
-        let tunic = VoxelMaterial::new(48, 156, 236, 14);
-        let belt = VoxelMaterial::new(232, 188, 64, 12);
-        let head = VoxelMaterial::new(242, 214, 174, 14);
-        let crest = VoxelMaterial::new(220, 72, 56, 12);
-        // Boots (y = 0..2)
-        for z in 1..5 {
-            for y in 0..2 {
-                for x in 1..5 {
-                    svo.set_voxel(IVec3::new(x, y, z), boots);
-                }
-            }
-        }
-        // Tunic + belt (y = 2..5)
-        for z in 1..5 {
-            for y in 2..5 {
-                for x in 1..5 {
-                    let mat = if y == 2 { belt } else { tunic };
-                    svo.set_voxel(IVec3::new(x, y, z), mat);
-                }
-            }
-        }
-        // Head + crest (y = 5..7)
-        for z in 2..4 {
-            for y in 5..7 {
-                for x in 2..4 {
-                    let mat = if y == 6 && z == 3 { crest } else { head };
-                    svo.set_voxel(IVec3::new(x, y, z), mat);
-                }
-            }
-        }
-        if let Some(vol) = VoxelVolumeAsset::from_world_region(
-            &svo,
-            IVec3::new(1, 0, 1),
-            IVec3::new(5, 7, 5),
-        ) {
-            visuals.unit_volume = Some(assets.add(vol));
-        }
+    if visuals.stage_volumes.is_empty() {
+        visuals.stage_volumes = build_all_stage_volumes(&mut assets);
     }
-
+    if visuals.unit_volume.is_none() {
+        visuals.unit_volume = visuals.stage_volumes.get(&(ArchetypeId::PIONEER, 0)).cloned();
+    }
     if visuals.structure_volume.is_none() {
-        let mut svo = VoxelWorld::new(4);
-        let foundation = VoxelMaterial::new(138, 140, 146, 26);
-        let wall = VoxelMaterial::new(212, 184, 138, 22);
-        let timber = VoxelMaterial::new(104, 72, 46, 24);
-        let roof = VoxelMaterial::new(188, 76, 54, 18);
-        let ridge = VoxelMaterial::new(156, 58, 42, 18);
-        for z in 0..10 {
-            for y in 0..6 {
-                for x in 0..10 {
-                    let is_edge = x == 0 || x == 9 || z == 0 || z == 9 || y == 0;
-                    if is_edge {
-                        let is_corner = (x == 0 || x == 9) && (z == 0 || z == 9);
-                        let mat = if y < 2 {
-                            foundation
-                        } else if is_corner {
-                            timber
-                        } else {
-                            wall
-                        };
-                        svo.set_voxel(IVec3::new(x, y, z), mat);
-                    }
-                }
-            }
-        }
-        // Stepped pitched terracotta roof (y = 6..9)
-        for step in 0..3 {
-            let y = 6 + step;
-            let min_c = step;
-            let max_c = 10 - step;
-            for z in min_c..max_c {
-                for x in min_c..max_c {
-                    let mat = if step == 2 { ridge } else { roof };
-                    svo.set_voxel(IVec3::new(x, y, z), mat);
-                }
-            }
-        }
-        if let Some(vol) = VoxelVolumeAsset::from_world_region(
-            &svo,
-            IVec3::ZERO,
-            IVec3::new(10, 9, 10),
-        ) {
-            visuals.structure_volume = Some(assets.add(vol));
-        }
+        visuals.structure_volume = visuals.stage_volumes.get(&(ArchetypeId::SHELTER, 0)).cloned();
     }
 }
 
@@ -437,7 +402,8 @@ fn step_sim_world_system(
         control.step_once_requested = false;
         let geology = world_cfg.geology();
         let edits_snapshot = sim.0.terrain_edits.clone();
-        let terrain = GeologyTerrainQuery::new(&geology, &edits_snapshot);
+        let wear_snapshot = sim.0.surface_wear.clone();
+        let terrain = GeologyTerrainQuery::with_wear(&geology, &edits_snapshot, &wear_snapshot);
         sim.0.step(&terrain);
         if control
             .pause_at_tick
@@ -458,8 +424,6 @@ fn step_sim_world_system(
         }
 
         let geology = world_cfg.geology();
-        let edits_snapshot = sim.0.terrain_edits.clone();
-        let terrain = GeologyTerrainQuery::new(&geology, &edits_snapshot);
 
         let mut steps = 0u32;
         while control.accumulator_secs >= dt_tick && steps < 8 {
@@ -472,6 +436,9 @@ fn step_sim_world_system(
                 control.accumulator_secs = 0.0;
                 break;
             }
+            let edits_snapshot = sim.0.terrain_edits.clone();
+            let wear_snapshot = sim.0.surface_wear.clone();
+            let terrain = GeologyTerrainQuery::with_wear(&geology, &edits_snapshot, &wear_snapshot);
             sim.0.step(&terrain);
             control.accumulator_secs -= dt_tick;
             steps += 1;
@@ -505,6 +472,30 @@ fn sync_terrain_edits_system(
     }
     if let (Some(mut vw), Some(mut pager)) = (vw, pager) {
         pager.sync_terrain_edits(&mut vw, &world_cfg, &sim.0.terrain_edits);
+    }
+}
+
+fn sync_surface_wear_system(
+    control: Res<SimControl>,
+    mut sim: ResMut<SimWorldRes>,
+    world_cfg: Res<WorldGenConfig>,
+    vw: Option<ResMut<VoxelWorld>>,
+    pager: Option<ResMut<RegionPager>>,
+) {
+    if !control.active {
+        return;
+    }
+    if let (Some(mut vw), Some(mut pager)) = (vw, pager) {
+        let geology = world_cfg.geology();
+        let edits_snapshot = sim.0.terrain_edits.clone();
+        pager.sync_surface_wear(
+            &mut vw,
+            &world_cfg,
+            &geology,
+            &edits_snapshot,
+            &mut sim.0.surface_wear,
+            64,
+        );
     }
 }
 
@@ -593,6 +584,177 @@ fn sync_sim_lighting_system(
     }
 }
 
+#[inline]
+fn compute_entity_visual_stage(sim: &SimWorld, sim_id: SimEntityId, slot: usize) -> u8 {
+    let lifecycle = sim.entities.lifecycles[slot];
+    match lifecycle {
+        EntityLifecycle::Blueprint => return 200,
+        EntityLifecycle::UnderConstruction => {
+            if let Some(site) = sim.economy.construction_sites.get(&sim_id) {
+                let total = site.work_total_ticks.max(1);
+                if site.work_done_ticks * 2 >= total {
+                    return 202;
+                }
+            }
+            return 201;
+        }
+        EntityLifecycle::Exhausted | EntityLifecycle::Destroyed => return 0,
+        EntityLifecycle::Active => {}
+    }
+
+    let archetype = sim.entities.archetype_ids[slot];
+    match archetype {
+        ArchetypeId::PIONEER | ArchetypeId::PROTAGONIST => {
+            if sim
+                .economy
+                .storage
+                .get(&sim_id)
+                .is_some_and(|inv| !inv.slots.is_empty())
+            {
+                1
+            } else if sim
+                .economy
+                .equipment
+                .get(&sim_id)
+                .is_some_and(|eq| eq.equipped_tool.is_some())
+            {
+                2
+            } else {
+                0
+            }
+        }
+        ArchetypeId::BERRY_BUSH => {
+            let has_berries = sim
+                .economy
+                .deposit_ecology
+                .get(&sim_id)
+                .is_some_and(|dep| dep.remaining_yields.iter().any(|(_, rem)| *rem > 0));
+            u8::from(has_berries)
+        }
+        ArchetypeId::GROUND_PILE => {
+            let total_qty: u32 = sim
+                .economy
+                .ground_piles
+                .get(&sim_id)
+                .map_or(0, |gp| gp.stacks.iter().map(|s| s.amount()).sum());
+            if total_qty <= 2 {
+                0
+            } else if total_qty <= 8 {
+                1
+            } else {
+                2
+            }
+        }
+        ArchetypeId::HANDCART => {
+            let loaded = sim
+                .economy
+                .storage
+                .get(&sim_id)
+                .is_some_and(|inv| !inv.slots.is_empty());
+            u8::from(loaded)
+        }
+        ArchetypeId::CAMPFIRE => {
+            let lit = sim
+                .economy
+                .production
+                .get(&sim_id)
+                .is_some_and(|p| p.active_recipe.is_some() || !p.input_buffer.is_empty());
+            u8::from(lit)
+        }
+        ArchetypeId::STOCKPILE => {
+            let Some(inv) = sim.economy.storage.get(&sim_id) else {
+                return 0;
+            };
+            let mass = inv.current_mass(&sim.registry);
+            if mass == 0 {
+                0
+            } else {
+                let pct = (mass.saturating_mul(100)) / inv.max_mass.max(1);
+                if pct <= 25 {
+                    1
+                } else if pct <= 50 {
+                    2
+                } else if pct <= 75 {
+                    3
+                } else {
+                    4
+                }
+            }
+        }
+        ArchetypeId::FARM_PLOT => {
+            let Some(prod) = sim.economy.production.get(&sim_id) else {
+                return 0;
+            };
+            if !prod.output_buffer.is_empty() {
+                3
+            } else if let Some(recipe_id) = prod.active_recipe {
+                let total_ticks = sim
+                    .registry
+                    .recipe(recipe_id)
+                    .map_or(200, |r| r.work_ticks.max(1));
+                if prod.progress_ticks == 0 {
+                    0
+                } else if prod.progress_ticks * 2 <= total_ticks {
+                    1
+                } else {
+                    2
+                }
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+#[inline]
+fn compute_instance_flags_and_bend(
+    archetype: ArchetypeId,
+    stage: u8,
+    is_selected: bool,
+) -> (u32, [f32; 4]) {
+    if stage == 200 {
+        let mut flags = VOLUME_FLAG_GHOST;
+        if is_selected {
+            flags |= VOLUME_FLAG_HIGHLIGHT;
+        }
+        return (flags, [0.0; 4]);
+    }
+
+    let cast_shadows = match archetype {
+        ArchetypeId::BERRY_BUSH
+        | ArchetypeId::REEDS
+        | ArchetypeId::LOOSE_STONE
+        | ArchetypeId::FALLEN_BRANCH
+        | ArchetypeId::TREE_SAPLING
+        | ArchetypeId::TREE_STUMP
+        | ArchetypeId::EXHAUSTED_VEIN
+        | ArchetypeId::GROUND_PILE => false,
+        ArchetypeId::STOCKPILE => stage >= 1,
+        ArchetypeId::FARM_PLOT => stage >= 2,
+        _ => true,
+    };
+
+    let (ray_bend, bend_params) = match archetype {
+        ArchetypeId::TIMBER_TREE => (true, [0.10, 0.07, 1.2, 0.22]),
+        ArchetypeId::TREE_SAPLING | ArchetypeId::REEDS => (true, [0.14, 0.10, 1.8, 0.35]),
+        ArchetypeId::FARM_PLOT if stage == 3 => (true, [0.08, 0.06, 2.0, 0.40]),
+        _ => (false, [0.0; 4]),
+    };
+
+    let mut flags = VOLUME_FLAG_COLLIDABLE;
+    if cast_shadows {
+        flags |= VOLUME_FLAG_CAST_SHADOWS;
+    }
+    if ray_bend {
+        flags |= VOLUME_FLAG_ENABLE_RAY_BEND;
+    }
+    if is_selected {
+        flags |= VOLUME_FLAG_HIGHLIGHT;
+    }
+    (flags, bend_params)
+}
+
 fn sync_sim_entities_to_bevy_system(
     mut commands: Commands,
     control: Res<SimControl>,
@@ -610,7 +772,7 @@ fn sync_sim_entities_to_bevy_system(
 
     // Despawn all visual entities if SimWorld was reset/regenerated (tick went backwards or seed changed).
     if sim.0.clock.tick < visual_map.last_tick || sim.0.seed != visual_map.last_seed {
-        for (_, (bevy_entity, _)) in visual_map.entries.drain() {
+        for (_, (bevy_entity, _, _)) in visual_map.entries.drain() {
             commands.entity(bevy_entity).despawn();
         }
     }
@@ -618,7 +780,7 @@ fn sync_sim_entities_to_bevy_system(
     visual_map.last_seed = sim.0.seed;
 
     // Despawn Bevy entities whose SimEntityId is no longer alive or whose archetype changed.
-    visual_map.entries.retain(|sim_id, (bevy_entity, arch)| {
+    visual_map.entries.retain(|sim_id, (bevy_entity, arch, _)| {
         if let Some(slot) = sim.0.entities.slot_of(*sim_id) {
             if sim.0.entities.archetype_ids[slot] == *arch {
                 return true;
@@ -628,59 +790,61 @@ fn sync_sim_entities_to_bevy_system(
         false
     });
 
+    let world_voxel_scale = world_cfg.voxel_scale.max(0.05);
+
     for i in 0..sim.0.entities.capacity_len() {
         let Some(sim_id) = sim.0.entities.id_at(i) else {
             continue;
         };
         let yaw = sim.0.entities.yaws[i].to_radians_f32();
-        let is_stationary = sim.0.entities.flags[i].is_stationary();
         let archetype = sim.0.entities.archetype_ids[i];
+        let stage = compute_entity_visual_stage(&sim.0, sim_id, i);
 
         // Map authoritative WorldPos into SVO render space via canonical FloatingOrigin.
         let visual_pos = world_pos_to_render_vec3(sim.0.entities.positions[i], &origin, &world_cfg);
         let rot = Quat::from_rotation_y(yaw);
         let is_selected = selected.0.contains(&sim_id);
+        let (next_flags, next_bend) = compute_instance_flags_and_bend(archetype, stage, is_selected);
+        let next_voxel_scale = archetype_voxel_size_m(archetype, stage) / world_voxel_scale;
 
-        if let Some(&(bevy_entity, _)) = visual_map.entries.get(&sim_id) {
-            if let Ok((mut tf, mut inst)) = instances.get_mut(bevy_entity) {
+        if let Some((bevy_entity, _, cached_stage)) = visual_map.entries.get_mut(&sim_id) {
+            if let Ok((mut tf, mut inst)) = instances.get_mut(*bevy_entity) {
                 if tf.translation != visual_pos {
                     tf.translation = visual_pos;
                 }
                 if tf.rotation != rot {
                     tf.rotation = rot;
                 }
-                let next_flags = if is_selected {
-                    inst.flags | VOLUME_FLAG_HIGHLIGHT
-                } else {
-                    inst.flags & !VOLUME_FLAG_HIGHLIGHT
-                };
+                if *cached_stage != stage {
+                    if let Some(vol) = visuals.volume_for(archetype, stage) {
+                        inst.asset = vol;
+                    }
+                    *cached_stage = stage;
+                }
+                if (inst.voxel_scale - next_voxel_scale).abs() > 1e-4 {
+                    inst.voxel_scale = next_voxel_scale;
+                }
                 if inst.flags != next_flags {
                     inst.flags = next_flags;
                 }
+                if inst.bend_params != next_bend {
+                    inst.bend_params = next_bend;
+                }
             }
-        } else {
-            let handle = if is_stationary || archetype.0 >= ArchetypeId::STRUCTURE_STOCKPILE.0 {
-                visuals.structure_volume.clone()
-            } else {
-                visuals.unit_volume.clone()
-            };
-            if let Some(volume) = handle {
-                let mut inst = VoxelVolumeInstance::new(volume);
-                inst.flags = if is_selected {
-                    VOLUME_FLAGS_DEFAULT | VOLUME_FLAG_HIGHLIGHT
-                } else {
-                    VOLUME_FLAGS_DEFAULT
-                };
-                let entity = commands
-                    .spawn((
-                        Transform::from_translation(visual_pos).with_rotation(rot),
-                        GlobalTransform::default(),
-                        inst,
-                        SimEntityVisual { sim_id },
-                    ))
-                    .id();
-                visual_map.entries.insert(sim_id, (entity, archetype));
-            }
+        } else if let Some(volume) = visuals.volume_for(archetype, stage) {
+            let mut inst = VoxelVolumeInstance::new(volume);
+            inst.voxel_scale = next_voxel_scale;
+            inst.flags = next_flags;
+            inst.bend_params = next_bend;
+            let entity = commands
+                .spawn((
+                    Transform::from_translation(visual_pos).with_rotation(rot),
+                    GlobalTransform::default(),
+                    inst,
+                    SimEntityVisual { sim_id },
+                ))
+                .id();
+            visual_map.entries.insert(sim_id, (entity, archetype, stage));
         }
     }
 }
@@ -694,7 +858,13 @@ fn sync_blueprint_ghost_system(
     visuals: Res<SimVisualAssets>,
     mut ghost_q: Query<(Entity, &mut Transform, &mut VoxelVolumeInstance), With<BlueprintGhostVisual>>,
 ) {
-    if !control.active || preview.archetype.is_none() {
+    let Some(arch) = preview.archetype else {
+        for (e, _, _) in &ghost_q {
+            commands.entity(e).despawn();
+        }
+        return;
+    };
+    if !control.active {
         for (e, _, _) in &ghost_q {
             commands.entity(e).despawn();
         }
@@ -708,14 +878,20 @@ fn sync_blueprint_ghost_system(
     } else {
         VOLUME_FLAG_GHOST
     };
+    let voxel_scale = archetype_voxel_size_m(arch, 0) / world_cfg.voxel_scale.max(0.05);
 
     if let Some((_, mut tf, mut inst)) = ghost_q.iter_mut().next() {
         tf.translation = pos;
         tf.rotation = rot;
         inst.flags = flags;
-    } else if let Some(volume) = visuals.structure_volume.clone() {
+        inst.voxel_scale = voxel_scale;
+        if let Some(vol) = visuals.volume_for(arch, 0) {
+            inst.asset = vol;
+        }
+    } else if let Some(volume) = visuals.volume_for(arch, 0) {
         let mut inst = VoxelVolumeInstance::new(volume);
         inst.flags = flags;
+        inst.voxel_scale = voxel_scale;
         commands.spawn((
             Transform::from_translation(pos).with_rotation(rot),
             GlobalTransform::default(),
@@ -737,6 +913,238 @@ fn update_sim_telemetry_system(
     telemetry.multipliers = sim.0.multipliers;
     telemetry.entity_count = sim.0.entities.active_count();
     telemetry.state_hash = sim.0.state_hash();
+}
+
+#[inline]
+fn ro_field(id: impl Into<String>, label: impl Into<String>, tooltip: impl Into<String>, val: impl Into<String>) -> InspectorField {
+    InspectorField {
+        id: id.into(),
+        label: label.into(),
+        tooltip: tooltip.into(),
+        kind: InspectorFieldKind::ReadOnlyBadge,
+        value: InspectorValue::ReadOnly(val.into()),
+    }
+}
+
+/// Build `kernel-introspect` [`InspectorSection`]s for a live [`SimEntityId`]
+/// inside [`SimWorld`], ready to feed into `ui_shell::PropertyGrid`.
+pub fn build_sim_entity_inspector_sections(
+    sim: &SimWorld,
+    entity_id: SimEntityId,
+    theme: ThemeId,
+) -> Vec<InspectorSection> {
+    let Some(slot) = sim.entities.slot_of(entity_id) else {
+        return Vec::new();
+    };
+    let mut sections = Vec::new();
+    let arch_id = sim.entities.archetype_ids[slot];
+    let arch_name = sim
+        .registry
+        .archetype(arch_id)
+        .map(|a| a.labels.label(theme).to_string())
+        .unwrap_or_else(|| format!("Archetype({})", arch_id.0));
+    let [xm, ym, zm] = sim.entities.positions[slot].to_meters_f64();
+    let sector = sim.entities.sector_ids[slot];
+
+    // 1. Identity & Transform
+    sections.push(InspectorSection {
+        id: "sim_identity".to_string(),
+        title: format!("{arch_name} (#{}:{})", entity_id.index, entity_id.generation),
+        default_open: true,
+        fields: vec![
+            ro_field("archetype", "Archetype", "Resolved archetype name for active theme", arch_name),
+            ro_field("lifecycle", "Lifecycle", "Current entity lifecycle state", format!("{:?}", sim.entities.lifecycles[slot])),
+            ro_field("control_mode", "Control Mode", "Unit autonomy or possession mode", format!("{:?}", sim.entities.control_modes[slot])),
+            ro_field("faction", "Faction", "Owning faction ID", format!("{}", sim.entities.factions[slot].0)),
+            ro_field("sector", "Sector", "Spatial sector coordinates", format!("({}, {}, {})", sector.face, sector.gx, sector.gz)),
+            ro_field("position", "Position", "Authoritative fixed-point position in meters", format!("{xm:.2}m, {ym:.2}m, {zm:.2}m")),
+        ],
+    });
+
+    // 2. Storage / Inventory / Ground Pile
+    if let Some(inv) = sim.economy.storage.get(&entity_id) {
+        let used_mass = inv.current_mass(&sim.registry);
+        let mut fields = vec![ro_field(
+            "mass",
+            "Mass",
+            "Used / maximum inventory mass",
+            format!("{used_mass} / {} kg ({} / {} slots)", inv.max_mass, inv.slots.len(), inv.max_slots),
+        )];
+        for (idx, stack) in inv.slots.iter().enumerate() {
+            let dur_str = stack
+                .durability()
+                .map(|d| format!(" (dur {d})"))
+                .unwrap_or_default();
+            fields.push(ro_field(
+                format!("slot_{idx}"),
+                format!("{:?}", stack.item()),
+                "Stored item stack",
+                format!("x{}{dur_str}", stack.amount()),
+            ));
+        }
+        sections.push(InspectorSection {
+            id: "sim_storage".to_string(),
+            title: "Inventory".to_string(),
+            default_open: true,
+            fields,
+        });
+    } else if let Some(pile) = sim.economy.ground_piles.get(&entity_id) {
+        let mut fields = Vec::new();
+        for (idx, stack) in pile.stacks.iter().enumerate() {
+            fields.push(ro_field(
+                format!("pile_{idx}"),
+                format!("{:?}", stack.item()),
+                "Ground pile stack",
+                format!("x{}", stack.amount()),
+            ));
+        }
+        if let Some(decay) = pile.decay_ticks_remaining {
+            fields.push(ro_field("decay", "Decay Ticks", "Ticks remaining before decay", format!("{decay}")));
+        }
+        sections.push(InspectorSection {
+            id: "sim_ground_pile".to_string(),
+            title: "Ground Pile".to_string(),
+            default_open: true,
+            fields,
+        });
+    }
+
+    // 3. Equipment
+    if let Some(eq) = sim.economy.equipment.get(&entity_id) {
+        let tool_str = match &eq.equipped_tool {
+            Some(t) => format!("{:?} (dur {})", t.item(), t.durability().unwrap_or(0)),
+            None => "None".to_string(),
+        };
+        let cart_str = match eq.hitched_cart {
+            Some(c) => format!("#{}:{}", c.index, c.generation),
+            None => "None".to_string(),
+        };
+        sections.push(InspectorSection {
+            id: "sim_equipment".to_string(),
+            title: "Equipment".to_string(),
+            default_open: true,
+            fields: vec![
+                ro_field("tool", "Equipped Tool", "Active tool and remaining durability", tool_str),
+                ro_field("cart", "Hitched Cart", "Currently hitched handcart entity", cart_str),
+            ],
+        });
+    }
+
+    // 4. Construction / Production / Ecology
+    if let Some(site) = sim.economy.construction_sites.get(&entity_id) {
+        let target_name = sim
+            .registry
+            .archetype(site.target_archetype)
+            .map(|a| a.labels.label(theme).to_string())
+            .unwrap_or_else(|| format!("Archetype({})", site.target_archetype.0));
+        let mut fields = vec![
+            ro_field("target", "Target", "Structure being constructed", target_name),
+            ro_field("work", "Work Progress", "Completed / total construction ticks", format!("{} / {}", site.work_done_ticks, site.work_total_ticks)),
+        ];
+        for (idx, (item, req_qty)) in site.required.iter().enumerate() {
+            let deliv: u32 = site
+                .delivered
+                .iter()
+                .filter(|s| s.item() == *item)
+                .map(|s| s.amount())
+                .sum();
+            fields.push(ro_field(
+                format!("mat_{idx}"),
+                format!("{item:?}"),
+                "Delivered / required construction material",
+                format!("{deliv} / {req_qty}"),
+            ));
+        }
+        sections.push(InspectorSection {
+            id: "sim_construction".to_string(),
+            title: "Construction Site".to_string(),
+            default_open: true,
+            fields,
+        });
+    }
+
+    if let Some(prod) = sim.economy.production.get(&entity_id) {
+        let recipe_str = prod
+            .active_recipe
+            .map(|r| format!("{r:?}"))
+            .unwrap_or_else(|| "Idle".to_string());
+        let mut fields = vec![
+            ro_field("recipe", "Active Recipe", "Currently active production recipe", recipe_str),
+            ro_field("progress", "Progress Ticks", "Current recipe work ticks", format!("{}", prod.progress_ticks)),
+            ro_field("workers", "Assigned Workers", "Workers operating this station", format!("{}", prod.assigned_workers.len())),
+        ];
+        if !prod.output_buffer.is_empty() {
+            let out_summary: Vec<String> = prod
+                .output_buffer
+                .iter()
+                .map(|s| format!("{:?} x{}", s.item(), s.amount()))
+                .collect();
+            fields.push(ro_field("outputs", "Output Buffer", "Completed items awaiting pickup", out_summary.join(", ")));
+        }
+        sections.push(InspectorSection {
+            id: "sim_production".to_string(),
+            title: "Production".to_string(),
+            default_open: true,
+            fields,
+        });
+    }
+
+    if let Some(eco) = sim.economy.deposit_ecology.get(&entity_id) {
+        let mut fields = Vec::new();
+        for (idx, (item, rem)) in eco.remaining_yields.iter().enumerate() {
+            fields.push(ro_field(
+                format!("yield_{idx}"),
+                format!("{item:?}"),
+                "Remaining harvestable yield",
+                format!("{rem}"),
+            ));
+        }
+        if eco.growth_accum_units > 0 {
+            fields.push(ro_field("growth", "Growth", "Sapling/flora growth progress", format!("{}", eco.growth_accum_units)));
+        }
+        sections.push(InspectorSection {
+            id: "sim_ecology".to_string(),
+            title: "Resource Deposit".to_string(),
+            default_open: true,
+            fields,
+        });
+    }
+
+    // 5. Active Task & Contracts
+    let mut task_fields = Vec::new();
+    if let Some(job) = sim.worker_jobs.get(&entity_id) {
+        task_fields.push(ro_field(
+            "worker_task",
+            "Worker Task",
+            "Autonomous/ordered worker task state",
+            format!("{:?}", job.task),
+        ));
+    }
+    let related_contracts: Vec<String> = sim
+        .contracts
+        .entries
+        .values()
+        .filter(|c| c.claimed_by == Some(entity_id) || c.kind.target_entity() == entity_id)
+        .map(|c| format!("#{} {:?}", c.id.0, c.kind))
+        .collect();
+    if !related_contracts.is_empty() {
+        task_fields.push(ro_field(
+            "contracts",
+            "Contracts",
+            "Active contracts claimed by or targeting this entity",
+            related_contracts.join("; "),
+        ));
+    }
+    if !task_fields.is_empty() {
+        sections.push(InspectorSection {
+            id: "sim_tasks".to_string(),
+            title: "Tasks & Contracts".to_string(),
+            default_open: true,
+            fields: task_fields,
+        });
+    }
+
+    sections
 }
 
 #[cfg(test)]
@@ -770,5 +1178,86 @@ mod tests {
             fog_amount_at_40 < 0.20,
             "fog_amount at 40 units ({fog_amount_at_40}) must not obscure the 3D scene"
         );
+    }
+
+    #[test]
+    fn procedural_stage_volumes_are_tightly_bounded_and_deduplicated() {
+        let mut assets = Assets::<VoxelVolumeAsset>::default();
+        let stage_volumes = build_all_stage_volumes(&mut assets);
+        let visuals = SimVisualAssets {
+            unit_volume: stage_volumes.get(&(ArchetypeId::PIONEER, 0)).cloned(),
+            structure_volume: stage_volumes.get(&(ArchetypeId::SHELTER, 0)).cloned(),
+            stage_volumes,
+        };
+
+        // Check every generated asset has max_depth <= 4 and ground-center origin_anchor.
+        for (&(arch, stage), handle) in &visuals.stage_volumes {
+            let vol = assets
+                .get(handle)
+                .expect("registered stage volume must exist in Assets");
+            assert!(
+                vol.svo.max_depth <= 4,
+                "archetype {arch:?} stage {stage} max_depth {} exceeds 4",
+                vol.svo.max_depth
+            );
+            let expected_anchor = Vec3::new(
+                vol.dimensions.x as f32 * 0.5,
+                0.0,
+                vol.dimensions.z as f32 * 0.5,
+            );
+            assert!(
+                (vol.origin_anchor - expected_anchor).length() < 1e-4,
+                "archetype {arch:?} stage {stage} anchor {:?} != expected {:?}",
+                vol.origin_anchor,
+                expected_anchor
+            );
+        }
+
+        // Verify fallback behavior: stage 200..202 on SHELTER falls back to STOCKPILE construction stage.
+        let bp_shelter = visuals.volume_for(ArchetypeId::SHELTER, 200).unwrap();
+        let bp_stockpile = visuals.volume_for(ArchetypeId::STOCKPILE, 200).unwrap();
+        assert_eq!(bp_shelter, bp_stockpile);
+
+        // Verify shadow-ray pruning & wind ray-bend flags.
+        let (clutter_flags, _) = compute_instance_flags_and_bend(ArchetypeId::LOOSE_STONE, 0, false);
+        assert_eq!(clutter_flags & VOLUME_FLAG_CAST_SHADOWS, 0);
+
+        let (tree_flags, tree_bend) = compute_instance_flags_and_bend(ArchetypeId::TIMBER_TREE, 0, false);
+        assert_ne!(tree_flags & VOLUME_FLAG_CAST_SHADOWS, 0);
+        assert_ne!(tree_flags & VOLUME_FLAG_ENABLE_RAY_BEND, 0);
+        assert!(tree_bend[0] > 0.0);
+
+        let (ripe_farm_flags, _) = compute_instance_flags_and_bend(ArchetypeId::FARM_PLOT, 3, false);
+        assert_ne!(ripe_farm_flags & VOLUME_FLAG_ENABLE_RAY_BEND, 0);
+    }
+
+    #[test]
+    fn build_sim_entity_inspector_sections_populates_live_sections() {
+        let mut sim = SimWorld::new(42, SimConfig::default());
+        let id = sim.entities.spawn(crate::EntitySpawnSpec {
+            archetype_id: ArchetypeId::PIONEER,
+            faction: crate::FactionId(1),
+            owner: crate::OwnerId::Faction(crate::FactionId(1)),
+            flags: crate::EntityFlags::MOBILE,
+            pos: WorldPos::from_whole_meters(4, 0, 6),
+            yaw: Bam16::ZERO,
+            max_speed_units_s: 3 * FIXED_SCALE as i32,
+            radius_units: FIXED_SCALE as i32 / 2,
+            sector_id: world_geo::SectorId::new(0, 0, 0),
+            control_mode: crate::ControlMode::Autonomous,
+            avatar_stance: crate::AvatarStance::SelfCareAndLocalLead,
+        });
+        sim.economy.storage.insert(id, crate::Inventory::new(4, 40));
+        sim.economy
+            .seed_item_into_storage(&sim.registry, id, crate::ItemKind::Timber, 2)
+            .unwrap();
+        sim.economy
+            .seed_tool_into_equipment(&sim.registry, id, crate::ItemKind::StoneAxe)
+            .unwrap();
+
+        let sections = build_sim_entity_inspector_sections(&sim, id, ThemeId::Medieval);
+        assert!(sections.iter().any(|s| s.id == "sim_identity"));
+        assert!(sections.iter().any(|s| s.id == "sim_storage"));
+        assert!(sections.iter().any(|s| s.id == "sim_equipment"));
     }
 }

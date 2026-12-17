@@ -8,6 +8,7 @@ use crate::fixed_math::{
     atan2_bam16, clamp_i32, isqrt_u128, lerp_i64_q15, sin_cos_q15, FIXED_SCALE, Q15_ONE,
 };
 use crate::topology::{world_pos_to_cube_face_uv, SectorId, SurfaceFrame, SurfaceTopology};
+use crate::wear::SurfaceWearMap;
 use crate::DEFAULT_SECTOR_SIZE_M;
 
 /// Geological substrate class exposed at or below the terrain surface.
@@ -375,6 +376,20 @@ impl ProceduralGeology {
         let mut sample = self.sample_base_watershed(frame, ux, uz, is_planet, near_pos);
         self.apply_edits(&mut sample, near_pos, is_planet, edits);
         Some(sample)
+    }
+
+    /// Evaluates deterministic layered surface geology (`Base + Watersheds + TerrainEditLog`)
+    /// near `pos` and overlays dynamic trample compaction from `wear`.
+    #[inline]
+    pub fn sample_surface_with_wear(
+        &self,
+        pos: WorldPos,
+        edits: &TerrainEditLog,
+        wear: &SurfaceWearMap,
+    ) -> SurfaceSample {
+        let mut sample = self.sample_surface(pos, edits).unwrap_or_default();
+        sample.trample_wear_q8 = sample.trample_wear_q8.max(wear.get_wear_q8(pos));
+        sample
     }
 
     fn sample_base_watershed(

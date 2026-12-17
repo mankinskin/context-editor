@@ -26,7 +26,14 @@ pub fn update_frame_metrics(
     *accum_secs += time.delta_secs();
     if *accum_secs >= 1.0 {
         *accum_secs -= 1.0;
+        #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
         bevy::log::info!(
+            "PERF_TELEMETRY fps={:.1} frame_ms={:.2}",
+            metrics.fps,
+            metrics.frame_ms
+        );
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "native-ui")))]
+        eprintln!(
             "PERF_TELEMETRY fps={:.1} frame_ms={:.2}",
             metrics.fps,
             metrics.frame_ms

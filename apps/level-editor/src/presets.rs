@@ -767,27 +767,32 @@ pub fn paint_r0_rts_sandbox(world: &mut World) {
     let edits_snapshot = sim.terrain_edits.clone();
     let terrain = sim_core::GeologyTerrainQuery::new(&geology, &edits_snapshot);
 
+    // Populate valley with P1 flora, mineral outcrops, and scatter nodes.
+    sim.populate_valley_ecology(&terrain, 40);
+
     let prot_pos = find_walkable_spawn(&terrain, river_x_m - 8, 0);
-    let worker_pos = find_walkable_spawn(&terrain, river_x_m + 8, 2);
+    let w1_pos = find_walkable_spawn(&terrain, river_x_m + 8, 2);
+    let w2_pos = find_walkable_spawn(&terrain, river_x_m + 6, -2);
+    let w3_pos = find_walkable_spawn(&terrain, river_x_m - 6, 4);
     let stockpile_pos = find_placeable_footprint(
         &terrain,
         river_x_m - 10,
         -6,
         sim_core::WorldPos::from_whole_meters(2, 2, 2),
     );
-    let house_pos = find_placeable_footprint(
+    let workbench_pos = find_placeable_footprint(
         &terrain,
         river_x_m + 10,
         -6,
         sim_core::WorldPos::from_whole_meters(2, 2, 2),
     );
-    let march_target = find_walkable_spawn(&terrain, river_x_m + 12, 4);
 
+    // 1 Protagonist + 3 Pioneers
     sim.enqueue_command(
         0,
         sim_core::FactionId(1),
         sim_core::SimCommand::SpawnEntity {
-            archetype_id: sim_core::ArchetypeId::COMMAND_UNIT,
+            archetype_id: sim_core::ArchetypeId::PROTAGONIST,
             pos: prot_pos,
             yaw: sim_core::Bam16::ZERO,
             flags: sim_core::EntityFlags::MOBILE,
@@ -795,23 +800,28 @@ pub fn paint_r0_rts_sandbox(world: &mut World) {
             radius_units: scale as i32 / 2,
         },
     );
+    for wpos in [w1_pos, w2_pos, w3_pos] {
+        sim.enqueue_command(
+            0,
+            sim_core::FactionId(1),
+            sim_core::SimCommand::SpawnEntity {
+                archetype_id: sim_core::ArchetypeId::PIONEER,
+                pos: wpos,
+                yaw: sim_core::Bam16::ZERO,
+                flags: sim_core::EntityFlags::MOBILE,
+                max_speed_units_s: (9 * scale as i32) / 2,
+                radius_units: (45 * scale as i32) / 100,
+            },
+        );
+    }
+
+    // Stockpile & Workbench blueprints/sites so autonomous pioneers immediately
+    // harvest valley ecology and haul materials.
     sim.enqueue_command(
         0,
         sim_core::FactionId(1),
-        sim_core::SimCommand::SpawnEntity {
-            archetype_id: sim_core::ArchetypeId::WORKER_UNIT,
-            pos: worker_pos,
-            yaw: sim_core::Bam16::ZERO,
-            flags: sim_core::EntityFlags::MOBILE,
-            max_speed_units_s: (9 * scale as i32) / 2,
-            radius_units: (45 * scale as i32) / 100,
-        },
-    );
-    sim.enqueue_command(
-        0,
-        sim_core::FactionId(1),
-        sim_core::SimCommand::PlaceStructure {
-            archetype_id: sim_core::ArchetypeId::STRUCTURE_STOCKPILE,
+        sim_core::SimCommand::PlaceBlueprint {
+            archetype_id: sim_core::ArchetypeId::STOCKPILE,
             pos: stockpile_pos,
             yaw: sim_core::Bam16::ZERO,
             snap_grid_fp: Some(scale),
@@ -820,32 +830,15 @@ pub fn paint_r0_rts_sandbox(world: &mut World) {
     sim.enqueue_command(
         0,
         sim_core::FactionId(1),
-        sim_core::SimCommand::PlaceStructure {
-            archetype_id: sim_core::ArchetypeId::STRUCTURE_HOUSE,
-            pos: house_pos,
+        sim_core::SimCommand::PlaceBlueprint {
+            archetype_id: sim_core::ArchetypeId::WORKBENCH,
+            pos: workbench_pos,
             yaw: sim_core::Bam16::from_radians_f32(0.4),
-            snap_grid_fp: None,
-        },
-    );
-    sim.enqueue_command(
-        1,
-        sim_core::FactionId(1),
-        sim_core::SimCommand::MoveUnits {
-            entity_ids: vec![
-                sim_core::SimEntityId {
-                    index: 0,
-                    generation: 0,
-                },
-                sim_core::SimEntityId {
-                    index: 1,
-                    generation: 0,
-                },
-            ],
-            target: march_target,
+            snap_grid_fp: Some(scale),
         },
     );
 
-    // Step 1 initial tick so entities are present immediately for inspection.
+    // Step 1 initial tick so entities, ecology, and blueprints are present immediately.
     sim.step(&terrain);
 
     {
@@ -1040,7 +1033,7 @@ mod tests {
 
         let sim = world.resource::<sim_core::SimWorldRes>();
         assert_eq!(sim.0.clock.tick, 1);
-        assert_eq!(sim.0.entities.active_count(), 4);
+        assert!(sim.0.entities.active_count() >= 100);
 
         let geology = cfg.geology();
         for pos in &sim.0.entities.positions {
@@ -1055,7 +1048,7 @@ mod tests {
 
         let telemetry = world.resource::<sim_core::SimTelemetry>();
         assert_eq!(telemetry.tick, 1);
-        assert_eq!(telemetry.entity_count, 4);
+        assert_eq!(telemetry.entity_count, sim.0.entities.active_count());
         assert_ne!(telemetry.state_hash, 0);
 
         let vw = world.resource::<VoxelWorld>();

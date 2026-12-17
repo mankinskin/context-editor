@@ -53,6 +53,14 @@ pub(super) struct BlueprintEntry {
     pub(super) sockets: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SimArchetypeEntry {
+    pub(super) id: u16,
+    pub(super) name: String,
+    pub(super) category: String,
+    pub(super) summary: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct LevelEditorSnapshot {
     pub(super) editor_enabled: bool,
@@ -94,6 +102,14 @@ pub(super) struct LevelEditorSnapshot {
     pub(super) sim_state_hash: u64,
     pub(super) sim_show_sector_grid: bool,
     pub(super) sim_surface_readout: SurfaceReadoutSnapshot,
+    pub(super) sim_conservation_ok: bool,
+    pub(super) sim_conservation_text: String,
+    pub(super) sim_open_contracts: usize,
+    pub(super) sim_worn_sectors: usize,
+    pub(super) sim_show_trample_wear: bool,
+    pub(super) sim_show_haul_routes: bool,
+    pub(super) sim_archetypes: Vec<SimArchetypeEntry>,
+    pub(super) sim_selected_archetype_id: Option<u16>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -154,6 +170,14 @@ impl Default for LevelEditorSnapshot {
             sim_state_hash: 0,
             sim_show_sector_grid: false,
             sim_surface_readout: SurfaceReadoutSnapshot::default(),
+            sim_conservation_ok: true,
+            sim_conservation_text: "CONSERVED · 0 items tracked".to_string(),
+            sim_open_contracts: 0,
+            sim_worn_sectors: 0,
+            sim_show_trample_wear: false,
+            sim_show_haul_routes: false,
+            sim_archetypes: Vec::new(),
+            sim_selected_archetype_id: None,
         }
     }
 }
@@ -216,6 +240,11 @@ pub(super) enum LevelEditorCommand {
     SimToggleSectorGrid,
     SimSpawnCrater,
     SimFlattenPad,
+    SimLoadCanonicalScenario(sim_core::CanonicalScenario),
+    SimToggleTrampleOverlay,
+    SimToggleHaulRoutes,
+    SimSelectArchetype(u16),
+    SimSpawnSelectedArchetype,
 }
 
 #[derive(Resource, Default)]
@@ -224,6 +253,9 @@ pub(super) struct SavedSvoSlot {
     pub(super) status: String,
     pub(super) show_test_gizmo: bool,
     pub(super) sim_show_sector_grid: bool,
+    pub(super) sim_show_trample_wear: bool,
+    pub(super) sim_show_haul_routes: bool,
+    pub(super) sim_selected_archetype_id: Option<u16>,
     pub(super) palette_open: bool,
     pub(super) blueprint_spawn_as_entity: bool,
 }

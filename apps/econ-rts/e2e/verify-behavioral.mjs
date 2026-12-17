@@ -31,7 +31,7 @@ function readHash(page) {
   return page.locator('#rts-state-hash').getAttribute('data-state-hash');
 }
 
-async function waitForTick(page, tick = TARGET_TICK) {
+async function waitForTick(page, tick = TARGET_TICK, timeout = 90_000) {
   await page.waitForFunction(
     (target) => {
       const text = document.querySelector('#rts-tick-badge')?.textContent ?? '';
@@ -39,7 +39,7 @@ async function waitForTick(page, tick = TARGET_TICK) {
       return match && Number(match[1]) >= target;
     },
     tick,
-    { timeout: 90_000 },
+    { timeout },
   );
 }
 
@@ -119,6 +119,23 @@ function nativeLockstepHash() {
   assert.equal(payload.ticks, TARGET_TICK, 'native fixture tick count');
   assert.equal(payload.state_hash, EXPECTED_NATIVE_HASH, 'authoritative Native hash fixture');
   log(`Native x86_64 ${payload.ticks}-tick state_hash() = ${payload.state_hash}`);
+  return payload.state_hash;
+}
+
+function nativeScenarioHash(scenario, expectedTicks) {
+  log(`running \`cargo run --quiet -p sim-core --example p0_lockstep_hash -- --scenario ${scenario}\``);
+  const result = spawnSync(
+    'cargo',
+    ['run', '--quiet', '-p', 'sim-core', '--example', 'p0_lockstep_hash', '--', '--scenario', scenario],
+    { cwd: WORKSPACE_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
+  );
+  assert.equal(result.status, 0, `native ${scenario} command exit code ${result.status}`);
+  const output = result.stdout.trim().split(/\r?\n/).at(-1);
+  const payload = JSON.parse(output);
+  assert.equal(payload.scenario, scenario, `native scenario name for ${scenario}`);
+  assert.equal(payload.ticks, expectedTicks, `native tick count for ${scenario}`);
+  assert.match(payload.state_hash, /^0x[0-9a-f]{16}$/i, `native state_hash format for ${scenario}`);
+  log(`Native x86_64 ${scenario} (${payload.ticks} ticks) state_hash() = ${payload.state_hash}`);
   return payload.state_hash;
 }
 
@@ -239,19 +256,112 @@ async function runWorkflows(page) {
   log(`screenshot: ${screenshotPath}`);
 }
 
+async function runScenarioParity(page, buttonSelector, targetTick, expectedHash, timeoutMs, scenarioName, browserErrors) {
+  await page.locator(buttonSelector).click();
+  try {
+    await waitForTick(page, targetTick, timeoutMs);
+  } catch (err) {
+    const tickText = await page.locator('#rts-tick-badge').innerText().catch(() => '(missing tick badge)');
+    const hash = await readHash(page).catch(() => '(missing hash)');
+    throw new Error(
+      `${scenarioName} waitForTick(${targetTick}) failed; observed ${tickText}, hash=${hash}; browser errors=${browserErrors.join(' | ')}; ${err.message}`,
+    );
+  }
+  const tickText = await page.locator('#rts-tick-badge').innerText();
+  const browserHash = await readHash(page);
+  assert.equal(
+    browserHash,
+    expectedHash,
+    `Browser WASM ${scenarioName} hash at tick ${targetTick} (${tickText}): expected ${expectedHash}, got ${browserHash}`,
+  );
+  log(`Browser wasm32 ${scenarioName} (${tickText}): state_hash() = ${browserHash}`);
+}
+
+async function runP1HudAndLedgerChecks(page) {
+  await page.locator('#btn-rts-scenario-sandbox').click();
+  await page.waitForFunction(
+    () => {
+      const text = document.querySelector('#rts-tick-badge')?.textContent ?? '';
+      const match = text.match(/\bTick\s+(\d+)/);
+      return match && Number(match[1]) < 1000;
+    },
+    null,
+    { timeout: 15_000 },
+  );
+  await waitFrames(page, 6);
+
+  const localStocks = page.locator('#bar-local-stocks');
+  await localStocks.waitFor({ state: 'visible', timeout: 8_000 });
+  const stocksText = await localStocks.innerText();
+  assert(
+    stocksText.includes('Known Stockpiles (Local Sum)'),
+    `#bar-local-stocks must display "Known Stockpiles (Local Sum)", got: ${stocksText}`,
+  );
+
+  const buildDrawer = page.locator('#drawer-build');
+  if (!(await buildDrawer.isVisible())) {
+    await page.locator('#btn-rts-build-drawer').click();
+    await buildDrawer.waitFor({ state: 'visible', timeout: 8_000 });
+  }
+
+  const themeToggle = page.locator('#btn-rts-theme-toggle');
+  const themeBefore = (await themeToggle.innerText()).trim();
+  const drawerBefore = (await buildDrawer.innerText()).trim();
+
+  await themeToggle.click();
+  await waitFrames(page, 3);
+  const themeAfter = (await themeToggle.innerText()).trim();
+  const drawerAfter = (await buildDrawer.innerText()).trim();
+  assert.notEqual(themeAfter, themeBefore, `theme label should toggle (${themeBefore} -> ${themeAfter})`);
+  assert(
+    (/Medieval/i.test(themeBefore) && /Futuristic/i.test(themeAfter))
+      || (/Futuristic/i.test(themeBefore) && /Medieval/i.test(themeAfter)),
+    `theme label should toggle between Medieval and Futuristic (${themeBefore} -> ${themeAfter})`,
+  );
+  assert.notEqual(drawerAfter, drawerBefore, 'build drawer labels should update on theme toggle');
+
+  await themeToggle.click();
+  await waitFrames(page, 3);
+  const themeRestored = (await themeToggle.innerText()).trim();
+  assert.equal(themeRestored, themeBefore, 'theme label should toggle back cleanly');
+
+  const ledgerBtn = page.locator('#btn-rts-ledger');
+  const ledgerPanel = page.locator('#panel-economy-ledger');
+  await ledgerBtn.click();
+  await ledgerPanel.waitFor({ state: 'visible', timeout: 8_000 });
+  const conservationBadge = page.locator('#rts-conservation-badge');
+  await conservationBadge.waitFor({ state: 'visible', timeout: 5_000 });
+  const conservationText = (await conservationBadge.innerText()).trim();
+  assert.match(conservationText, /conserved/i, `#rts-conservation-badge must report CONSERVED, got: ${conservationText}`);
+
+  const ledgerCloseBtn = page.locator('#btn-rts-ledger-close');
+  await ledgerCloseBtn.click();
+  await ledgerPanel.waitFor({ state: 'hidden', timeout: 8_000 });
+
+  await waitFrames(page, 4);
+  mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  const p1ScreenshotPath = path.join(SCREENSHOT_DIR, 'econ-rts-p1-upland-river-valley-hud.png');
+  await page.screenshot({ path: p1ScreenshotPath, fullPage: false });
+  log(`P1 HUD & Ledger verified; screenshot: ${p1ScreenshotPath}`);
+}
+
 async function main() {
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
     console.log('Usage: node verify-behavioral.mjs (run trunk build first; serves prebuilt dist/)');
     return;
   }
   if (process.argv.includes('--list') || process.argv.includes('-l')) {
-    console.log('Gate 1: Native == Browser WASM canonical 180-tick lockstep state_hash parity');
-    console.log('Gate 2: camera/raycast perturbation invariance');
-    console.log('Gate 3: possession, selection, build drawer, and terrain edit workflows');
+    console.log('Gate 1: Boot, valley HUD & possession/selection/build drawer/terrain edit workflows');
+    console.log('Gate 2: Native == Browser WASM canonical 180-tick P0 lockstep state_hash parity');
+    console.log('Gate 3: camera/raycast perturbation invariance');
+    console.log('Gate 4: Native == Browser WASM P1 canonical economy scenarios parity (01_bootstrap_loop @ 1000, 02_depletion_and_farming @ 4000)');
+    console.log('Gate 5: P1 Sandbox HUD, local stockpiles bar, dual-theme toggle, and economy ledger conservation');
     return;
   }
   ensureXvfb();
   const nativeHash = nativeLockstepHash();
+  const s01NativeHash = nativeScenarioHash('01_bootstrap_loop', 1000);
+  const s02NativeHash = nativeScenarioHash('02_depletion_and_farming', 4000);
   const server = await startPythonStaticServer();
   let browser;
   try {
@@ -284,11 +394,14 @@ async function main() {
     await runLockstep(page, nativeHash, false, errors);
     await runLockstep(page, nativeHash, true, errors);
     await runWorkflows(page);
+    await runScenarioParity(page, '#btn-rts-scenario-01', 1000, s01NativeHash, 90_000, '01_bootstrap_loop', errors);
+    await runScenarioParity(page, '#btn-rts-scenario-02', 4000, s02NativeHash, 120_000, '02_depletion_and_farming', errors);
+    await runP1HudAndLedgerChecks(page);
 
     assert.equal(errors.length, 0, `zero uncaught JS errors:\n${errors.join('\n')}`);
     assert.equal(wasmPanics.length, 0, `zero WASM panics:\n${wasmPanics.join('\n')}`);
     assert.equal(webgpuValidationErrors.length, 0, `zero WebGPU validation errors:\n${webgpuValidationErrors.join('\n')}`);
-    log('PASS: 3/3 behavioral gates; Native/WASM hashes bit-identical; zero JS/WASM/WebGPU errors');
+    log('PASS: 5/5 behavioral gates; Native/WASM P0+P1 hashes bit-identical; zero JS/WASM/WebGPU errors');
   } finally {
     if (browser) await browser.close().catch(() => {});
     await stopPythonStaticServer(server);
