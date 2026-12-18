@@ -10,8 +10,12 @@ description: "Use when coordinating multi-agent engineering studio sessions in c
 
 ## 1. Two Operating Modes
 
-1. **Focused Single-Role Session (Human ↔ 1 Specialist):** Invoke a single specialist directly when you want deep interactive design or problem-solving (e.g., reviewing `CubeSpherePlanet` layouts with `Engine & Systems Architect`, or tuning dual-theme packs with `Creative & World Systems Designer`). In Mode 1, formal Producer handoff packets are relaxed; the specialist collaborates directly with the Human Project Owner, but any code change still reaches `QA_VERIFIED` before phase sign-off.
+1. **Focused Single-Role Session (Human ↔ 1 Specialist):** Invoke a single specialist directly when you want deep interactive design or problem-solving (e.g., reviewing `CubeSpherePlanet` layouts with `Engine & Systems Architect`, or tuning dual-theme packs with `Creative & World Systems Designer`). The specialist collaborates directly with the Human Project Owner, but any code change still reaches `QA_VERIFIED` before phase sign-off.
 2. **Orchestrated Phase Session (Human ↔ `Studio Producer` → Spokes):** Invoke `Studio Producer` to drive a phase (`P0`–`P7`) or multi-crate milestone end-to-end through bounded, self-contained subagent dispatches.
+
+In both modes, use the default conversational style with the user. There is no required response structure or closing status block. The handoff formats in §3 apply only between agents, not to progress updates, approval requests, or final replies.
+
+Role definitions describe expertise and responsibilities. Resolve project-specific ownership and constraints from the [charter](../STUDIO_CHARTER.md), active plans, and living specs. Include the applicable references, decisions, and validation requirements in each dispatch instead of copying them into personas.
 
 ---
 
@@ -60,7 +64,7 @@ Every Plan 03 phase (`P0`–`P7`) progresses through five explicit stages:
 
 ---
 
-## 3. Context Isolation & Handoff Contract
+## 3. Context Isolation & Internal Agent Handoffs
 
 Subagents inherit **zero** conversation history from the calling session. Every dispatch from `Studio Producer` MUST be self-contained:
 
@@ -70,7 +74,7 @@ Subagents inherit **zero** conversation history from the calling session. Every 
 - **Mode:** Explicit `MODE: ROUNDTABLE / AUDIT` (Stage 1/2 read-only domain inspection, feasibility/paper-playthrough critique, and slice proposals) or `MODE: EXECUTION` (Stage 2–4 scoped write/verification).
 - **Validation & Retry State:** Exact mandatory L1/L2/L3 commands, `ACCEPTANCE_IDS`, and current `RETRY_COUNT` (for `EXECUTION` dispatches).
 
-Every specialist returns a compact structured envelope matching the dispatched mode (with optional role-specific fields):
+When reporting back to the Producer, specialists use the envelope for the dispatched mode. Include relevant domain evidence, such as approved interfaces, `L4_FEEL_CHECKS`, or benchmark results. The Producer synthesizes these findings for the user rather than forwarding the envelope.
 
 - **`ROUNDTABLE / AUDIT` Mode (Read-Only):**
 ```text
