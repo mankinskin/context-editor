@@ -44,6 +44,7 @@ pub use log_console::{
 };
 pub use projected_overlay::{
     badges_meaningfully_changed,
+    project_world_to_screen_px,
     project_world_to_screen_quantized,
     quantize_and_clip_projection,
     ProjectedBadge,

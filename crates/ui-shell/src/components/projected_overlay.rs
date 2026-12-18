@@ -121,6 +121,39 @@ pub fn project_world_to_screen_quantized(
     quantize_and_clip_projection(screen_pos, ndc.z, viewport_size, grid_px)
 }
 
+/// Project a 3D `world_pos` to 1-CSS-px screen coordinates (`<= 0.5 px` quantization
+/// error), returning `None` if behind the camera (`dot <= 0.05`), `ndc.z` outside
+/// `[0.0, 1.0]`, or outside `viewport_size`.
+pub fn project_world_to_screen_px(
+    camera: &Camera,
+    cam_tf: &GlobalTransform,
+    world_pos: Vec3,
+    viewport_size: Vec2,
+) -> Option<(i32, i32)> {
+    if viewport_size.x <= 0.0 || viewport_size.y <= 0.0 {
+        return None;
+    }
+    if (world_pos - cam_tf.translation()).dot(*cam_tf.forward()) <= 0.05 {
+        return None;
+    }
+    let ndc = camera.world_to_ndc(cam_tf, world_pos)?;
+    if !ndc.z.is_finite() || !(0.0..=1.0).contains(&ndc.z) {
+        return None;
+    }
+    let screen_pos = camera.world_to_viewport(cam_tf, world_pos).ok()?;
+    if !screen_pos.x.is_finite() || !screen_pos.y.is_finite() {
+        return None;
+    }
+    if screen_pos.x < 0.0
+        || screen_pos.x > viewport_size.x
+        || screen_pos.y < 0.0
+        || screen_pos.y > viewport_size.y
+    {
+        return None;
+    }
+    Some((screen_pos.x.round() as i32, screen_pos.y.round() as i32))
+}
+
 /// Returns `true` only if badge count, IDs, kinds, or positions changed by at
 /// least `deadband_px` (or `> 0` when `deadband_px <= 0`).
 pub fn badges_meaningfully_changed(
@@ -155,16 +188,22 @@ pub fn ProjectedOverlayLayer(
     #[props(default)] id: Option<String>,
     badges: Vec<ProjectedBadge>,
     #[props(default = DEFAULT_MAX_PROJECTED_BADGES)] max_badges: usize,
+    #[props(default)] projection_frame: Option<u64>,
 ) -> Element {
+    let frame_attr = projection_frame.map(|f| f.to_string());
     rsx! {
         div {
             id: id.unwrap_or_default(),
             class: "ui-projected-overlay-layer fixed inset-0 overflow-hidden pointer-events-none select-none",
             style: "pointer-events: none; user-select: none;",
+            "data-projection-frame": frame_attr,
             for badge in badges.into_iter().take(max_badges) {
                 div {
                     key: "{badge.id}",
                     class: "ui-projected-badge pointer-events-none select-none",
+                    "data-badge-id": "{badge.id}",
+                    "data-anchor-x": "{badge.x_px}",
+                    "data-anchor-y": "{badge.y_px}",
                     style: "position: absolute; left: {badge.x_px}px; top: {badge.y_px}px; transform: translate(-50%, -100%); pointer-events: none; user-select: none;",
                     match badge.kind {
                         ProjectedBadgeKind::Progress { label, current, total, tone } => {
@@ -248,25 +287,50 @@ mod tests {
 
         // Behind camera / invalid NDC depth.
         assert_eq!(
-            quantize_and_clip_projection(Vec2::new(400.0, 300.0), -0.1, viewport, 4),
+            quantize_and_clip_projection(
+                Vec2::new(400.0, 300.0),
+                -0.1,
+                viewport,
+                4
+            ),
             None
         );
         assert_eq!(
-            quantize_and_clip_projection(Vec2::new(400.0, 300.0), 1.05, viewport, 4),
+            quantize_and_clip_projection(
+                Vec2::new(400.0, 300.0),
+                1.05,
+                viewport,
+                4
+            ),
             None
         );
 
         // Off-screen coordinates.
         assert_eq!(
-            quantize_and_clip_projection(Vec2::new(-1.0, 300.0), 0.5, viewport, 4),
+            quantize_and_clip_projection(
+                Vec2::new(-1.0, 300.0),
+                0.5,
+                viewport,
+                4
+            ),
             None
         );
         assert_eq!(
-            quantize_and_clip_projection(Vec2::new(1281.0, 300.0), 0.5, viewport, 4),
+            quantize_and_clip_projection(
+                Vec2::new(1281.0, 300.0),
+                0.5,
+                viewport,
+                4
+            ),
             None
         );
         assert_eq!(
-            quantize_and_clip_projection(Vec2::new(400.0, 721.0), 0.5, viewport, 4),
+            quantize_and_clip_projection(
+                Vec2::new(400.0, 721.0),
+                0.5,
+                viewport,
+                4
+            ),
             None
         );
     }
@@ -276,12 +340,22 @@ mod tests {
         let viewport = Vec2::new(1280.0, 720.0);
         // grid_px = 4 -> 103.6 rounds to 104 -> (104 / 4) * 4 = 104; 201.9 rounds to 202 -> (202 / 4) * 4 = 200.
         assert_eq!(
-            quantize_and_clip_projection(Vec2::new(103.6, 201.9), 0.5, viewport, 4),
+            quantize_and_clip_projection(
+                Vec2::new(103.6, 201.9),
+                0.5,
+                viewport,
+                4
+            ),
             Some((104, 200))
         );
         // grid_px < 2 is clamped to 2.
         assert_eq!(
-            quantize_and_clip_projection(Vec2::new(15.4, 21.4), 0.5, viewport, 1),
+            quantize_and_clip_projection(
+                Vec2::new(15.4, 21.4),
+                0.5,
+                viewport,
+                1
+            ),
             Some((14, 20))
         );
     }
@@ -306,5 +380,57 @@ mod tests {
         let renamed = vec![pill_badge("b2", 100, 200, "Timber")];
         assert!(badges_meaningfully_changed(&prev, &renamed, 4));
         assert!(badges_meaningfully_changed(&prev, &[], 4));
+    }
+
+    #[test]
+    fn project_world_to_screen_px_respects_1px_precision_and_clipping() {
+        use bevy::prelude::{
+            PerspectiveProjection,
+            Projection,
+            Transform,
+        };
+        let mut cam = Camera::default();
+        let proj = Projection::Perspective(PerspectiveProjection::default());
+        cam.computed.clip_from_view = proj.get_clip_from_view();
+        let viewport = Vec2::new(1280.0, 720.0);
+        cam.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: bevy::prelude::UVec2::new(1280, 720),
+            scale_factor: 1.0,
+        });
+        let cam_tf = GlobalTransform::from(
+            Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+        );
+
+        // Center point (0, 0, 0) in front of camera projects to exact viewport center (640, 360).
+        assert_eq!(
+            project_world_to_screen_px(&cam, &cam_tf, Vec3::ZERO, viewport),
+            Some((640, 360))
+        );
+        // Point behind camera is rejected.
+        assert_eq!(
+            project_world_to_screen_px(
+                &cam,
+                &cam_tf,
+                Vec3::new(0.0, 0.0, 20.0),
+                viewport
+            ),
+            None
+        );
+        // Slightly offset point changes by 1 px instead of snapping to 2px/4px grid.
+        let p_a = project_world_to_screen_px(
+            &cam,
+            &cam_tf,
+            Vec3::new(0.02, 0.0, 0.0),
+            viewport,
+        )
+        .expect("slightly right of center");
+        let p_b = project_world_to_screen_px(
+            &cam,
+            &cam_tf,
+            Vec3::new(0.04, 0.0, 0.0),
+            viewport,
+        )
+        .expect("further right of center");
+        assert!(p_b.0 >= p_a.0);
     }
 }

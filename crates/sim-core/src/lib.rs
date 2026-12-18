@@ -6,12 +6,10 @@
 //! - Day/Night + Year/Season clock driving lighting and economic multipliers from tick 0.
 //! - Pure [`TerrainQuery`] boundary decoupling simulation from voxel/physics backends.
 
-#[cfg(feature = "bevy")]
-pub mod bevy_bridge;
-#[cfg(feature = "bevy")]
-pub mod procedural_meshes;
 pub mod archetype;
 pub mod behavior;
+#[cfg(feature = "bevy")]
+pub mod bevy_bridge;
 pub mod clock;
 pub mod command;
 pub mod contracts;
@@ -19,6 +17,8 @@ pub mod economy;
 pub mod entity;
 pub mod lockstep;
 pub mod picking;
+#[cfg(feature = "bevy")]
+pub mod procedural_meshes;
 pub mod rng;
 pub mod spatial_hash;
 pub mod terrain_query;
@@ -48,10 +48,13 @@ pub use world_geo::{
 pub use bevy_bridge::{
     build_sim_entity_inspector_sections,
     raycast_pick_target_bevy,
+    raycast_pick_target_bevy_interpolated,
+    raycast_terrain_target_bevy,
     render_vec3_to_world_pos,
     world_pos_to_render_vec3,
     BlueprintGhostPreview,
     FloatingOrigin,
+    PendingBlueprintVisual,
     SelectedSimEntities,
     SimBevyPlugin,
     SimControl,
@@ -59,6 +62,7 @@ pub use bevy_bridge::{
     SimSet,
     SimTelemetry,
     SimVisualAssets,
+    SimVisualInterpolation,
     SimWorldRes,
     VoxelTerrainQuery,
 };
@@ -75,7 +79,11 @@ pub use lockstep::{
     P0_LOCKSTEP_TARGET_TICK,
 };
 pub use picking::{
+    entity_pick_bounds,
     raycast_pick_target,
+    raycast_pick_target_filtered,
+    EntityPickBounds,
+    PickFilter,
     PickTarget,
 };
 
@@ -180,6 +188,8 @@ pub use terrain_query::{
     DEFAULT_WADE_LIMIT_FP,
 };
 pub use world::{
+    validate_blueprint_placement,
+    PlacementInvalidReason,
     SimConfig,
     SimWorld,
 };

@@ -17,14 +17,14 @@ pub mod native_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod perf;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use asset_store::discover_workspace_assets_dir;
 pub use asset_store::{
     is_valid_relative_uri,
     slugify_asset_uri,
     AssetStore,
     StorageBackend,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use asset_store::discover_workspace_assets_dir;
 pub use bridge::{
     set_ui_keyboard_captured,
     set_ui_pointer_dragging,
@@ -36,19 +36,21 @@ pub use bridge::{
     ui_pointer_over,
     ui_state_channel,
     use_ui_state,
+    use_ui_state_reactive,
     UiCommandSender,
     UiCommands,
     UiState,
     UiStateHandle,
 };
+#[cfg(target_arch = "wasm32")]
+pub use canvas::sync_canvas_resolution;
 pub use canvas::{
     canvas_window_plugin,
     window_plugin_from_config,
 };
-#[cfg(target_arch = "wasm32")]
-pub use canvas::sync_canvas_resolution;
 pub use components::{
     badges_meaningfully_changed,
+    project_world_to_screen_px,
     project_world_to_screen_quantized,
     ActionButton,
     ColorSwatch,
@@ -95,6 +97,13 @@ pub use kernel_introspect::{
 pub use native_ui::NativeUiPlugin;
 
 use bevy::prelude::*;
+
+/// `PostUpdate` system set for native UI rasterization so 3D-to-2D overlay
+/// projection systems can run `.before(NativeUiSet::Paint)` on the same frame.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NativeUiSet {
+    Paint,
+}
 
 /// Shared input-capture state updated each frame by the UI host.
 ///
@@ -148,11 +157,12 @@ pub fn launch_app(
     {
         dioxus::launch(root_ui);
         let mut app = App::new();
-        app.add_plugins(
-            DefaultPlugins.set(window_plugin_from_config(&config)),
-        );
+        app.add_plugins(DefaultPlugins.set(window_plugin_from_config(&config)));
         app.init_resource::<UiInputState>();
-        app.add_systems(PreUpdate, (sync_canvas_resolution, sync_ui_input_state));
+        app.add_systems(
+            PreUpdate,
+            (sync_canvas_resolution, sync_ui_input_state),
+        );
         configure_bevy(&mut app);
         app.run();
     }

@@ -143,6 +143,7 @@ pub fn sync_ui_input_state(
 struct UiStateInner<T> {
     value: RwLock<T>,
     version: AtomicU64,
+    wakers: Mutex<Vec<std::task::Waker>>,
 }
 
 /// Bevy-side resource for publishing typed state snapshots to the 2D UI.
@@ -166,11 +167,12 @@ impl<T: Send + Sync + 'static> Clone for UiStateHandle<T> {
 
 /// Create a linked `(UiState<T>, UiStateHandle<T>)` pair initialized with `initial`.
 pub fn ui_state_channel<T: Send + Sync + 'static>(
-    initial: T,
+    initial: T
 ) -> (UiState<T>, UiStateHandle<T>) {
     let inner = Arc::new(UiStateInner {
         value: RwLock::new(initial),
         version: AtomicU64::new(0),
+        wakers: Mutex::new(Vec::new()),
     });
     (
         UiState {
@@ -181,19 +183,39 @@ pub fn ui_state_channel<T: Send + Sync + 'static>(
 }
 
 impl<T: Send + Sync + 'static> UiState<T> {
-    /// Replace the shared snapshot and bump the version counter.
-    pub fn set(&self, next: T) {
+    /// Replace the shared snapshot and bump the version counter, waking any
+    /// reactive UI tasks awaiting changes.
+    pub fn set(
+        &self,
+        next: T,
+    ) {
         if let Ok(mut guard) = self.inner.value.write() {
             *guard = next;
             self.inner.version.fetch_add(1, Ordering::Release);
         }
+        self.wake_all();
     }
 
-    /// Mutate the shared snapshot in place and bump the version counter.
-    pub fn update(&self, f: impl FnOnce(&mut T)) {
+    /// Mutate the shared snapshot in place and bump the version counter, waking
+    /// any reactive UI tasks awaiting changes.
+    pub fn update(
+        &self,
+        f: impl FnOnce(&mut T),
+    ) {
         if let Ok(mut guard) = self.inner.value.write() {
             f(&mut guard);
             self.inner.version.fetch_add(1, Ordering::Release);
+        }
+        self.wake_all();
+    }
+
+    fn wake_all(&self) {
+        let wakers = match self.inner.wakers.lock() {
+            Ok(mut list) => std::mem::take(&mut *list),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        };
+        for waker in wakers {
+            waker.wake();
         }
     }
 
@@ -219,6 +241,13 @@ impl<T: Clone + Send + Sync + 'static> UiStateHandle<T> {
             .expect("UiState RwLock poisoned")
             .clone()
     }
+
+    /// Atomically return `(version, snapshot)` under the same read lock.
+    pub fn snapshot_with_version(&self) -> (u64, T) {
+        let guard = self.inner.value.read().expect("UiState RwLock poisoned");
+        let ver = self.inner.version.load(Ordering::Acquire);
+        (ver, guard.clone())
+    }
 }
 
 impl<T: Send + Sync + 'static> UiStateHandle<T> {
@@ -228,10 +257,76 @@ impl<T: Send + Sync + 'static> UiStateHandle<T> {
     }
 
     /// Borrow the latest state under a read lock without cloning.
-    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+    pub fn with<R>(
+        &self,
+        f: impl FnOnce(&T) -> R,
+    ) -> R {
         let guard = self.inner.value.read().expect("UiState RwLock poisoned");
         f(&guard)
     }
+
+    /// Asynchronously wait until the monotonic version differs from `last_version`,
+    /// returning the new version. Zero wakeups can be lost across threads.
+    pub async fn wait_for_change(
+        &self,
+        last_version: u64,
+    ) -> u64 {
+        std::future::poll_fn(|cx| {
+            let cur = self.version();
+            if cur != last_version {
+                return std::task::Poll::Ready(cur);
+            }
+            match self.inner.wakers.lock() {
+                Ok(mut list) => {
+                    // Re-check after acquiring the wakers lock so an intervening
+                    // `set`/`update` + `wake_all` cannot be missed.
+                    let cur2 = self.version();
+                    if cur2 != last_version {
+                        return std::task::Poll::Ready(cur2);
+                    }
+                    if !list.iter().any(|w| w.will_wake(cx.waker())) {
+                        list.push(cx.waker().clone());
+                    }
+                },
+                Err(_) => {
+                    let cur2 = self.version();
+                    if cur2 != last_version {
+                        return std::task::Poll::Ready(cur2);
+                    }
+                },
+            }
+            std::task::Poll::Pending
+        })
+        .await
+    }
+}
+
+/// Event-driven Dioxus hook that awaits [`UiStateHandle::wait_for_change`]
+/// without polling timers and updates a [`dioxus::prelude::Signal<T>`]
+/// immediately when Bevy writes new state.
+pub fn use_ui_state_reactive<T: Clone + Send + Sync + 'static>(
+    handle: UiStateHandle<T>
+) -> dioxus::prelude::Signal<T> {
+    use dioxus::prelude::*;
+    let mut init_ver = 0u64;
+    let mut snap = use_signal(|| {
+        let (v, val) = handle.snapshot_with_version();
+        init_ver = v;
+        val
+    });
+    use_future(move || {
+        let handle = handle.clone();
+        async move {
+            let mut last_ver = init_ver;
+            loop {
+                let next_ver = handle.wait_for_change(last_ver).await;
+                let (ver, val) = handle.snapshot_with_version();
+                last_ver = ver.max(next_ver);
+                snap.set(val);
+            }
+        }
+    });
+    snap
 }
 
 /// Dioxus hook that polls a [`UiStateHandle<T>`] at `poll_ms` intervals and
@@ -300,7 +395,10 @@ pub fn ui_command_channel<C: Send + 'static>(
 
 impl<C: Send + 'static> UiCommandSender<C> {
     /// Enqueue a command to be drained by Bevy on the next frame.
-    pub fn send(&self, cmd: C) {
+    pub fn send(
+        &self,
+        cmd: C,
+    ) {
         if let Ok(mut q) = self.queue.lock() {
             q.push_back(cmd);
         }
@@ -385,5 +483,53 @@ mod tests {
         app.update();
         assert_eq!(state_handle.snapshot().value, 0);
         assert_eq!(state_handle.version(), 3);
+    }
+
+    #[test]
+    fn wait_for_change_wakes_immediately_and_never_drops_wakeups() {
+        use std::{
+            future::Future,
+            sync::atomic::{
+                AtomicUsize,
+                Ordering,
+            },
+            task::{
+                Context,
+                Poll,
+                Wake,
+                Waker,
+            },
+        };
+
+        struct CountWake(AtomicUsize);
+        impl Wake for CountWake {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let (ui_state, handle) = ui_state_channel(10i32);
+        let wake_counter = Arc::new(CountWake(AtomicUsize::new(0)));
+        let waker = Waker::from(Arc::clone(&wake_counter));
+        let mut cx = Context::from_waker(&waker);
+
+        let mut fut = Box::pin(handle.wait_for_change(0));
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(wake_counter.0.load(Ordering::SeqCst), 0);
+
+        ui_state.set(42);
+        assert_eq!(wake_counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(1));
+
+        // Calling wait_for_change after version already advanced returns Ready immediately.
+        let mut fut2 = Box::pin(handle.wait_for_change(0));
+        assert_eq!(fut2.as_mut().poll(&mut cx), Poll::Ready(1));
+
+        // Update also wakes registered wakers.
+        let mut fut3 = Box::pin(handle.wait_for_change(1));
+        assert_eq!(fut3.as_mut().poll(&mut cx), Poll::Pending);
+        ui_state.update(|v| *v += 1);
+        assert_eq!(wake_counter.0.load(Ordering::SeqCst), 2);
+        assert_eq!(fut3.as_mut().poll(&mut cx), Poll::Ready(2));
     }
 }

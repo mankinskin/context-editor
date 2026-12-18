@@ -10,20 +10,46 @@ use world_geo::{
     WorldPos,
 };
 
-use crate::archetype::RecipeId;
-use crate::entity::{
-    AvatarStance,
-    ControlMode,
-    EntityFlags,
-    SimEntityId,
+use crate::{
+    archetype::RecipeId,
+    entity::{
+        AvatarStance,
+        ControlMode,
+        EntityFlags,
+        SimEntityId,
+    },
 };
 
 /// Faction identifier (`0` = neutral/environment, `1+` = player/AI factions).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
 pub struct FactionId(pub u16);
 
 /// Data-driven entity archetype identifier (covers both mobile units and stationary structures).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
 pub struct ArchetypeId(pub u32);
 
 /// Built-in R0/P0 + P1 canonical archetype IDs (backed by `p1_archetypes.ron`).
@@ -114,9 +140,7 @@ pub enum SimCommand {
         snap_grid_fp: Option<i64>,
     },
     /// Cancel an active construction site, spilling delivered materials into a `GroundPile`.
-    CancelConstruction {
-        site_id: SimEntityId,
-    },
+    CancelConstruction { site_id: SimEntityId },
     /// Queue or execute a hand-craft recipe on a unit (`CraftStoneAxe`, `CraftStonePick`).
     CraftHandRecipe {
         unit_id: SimEntityId,
@@ -203,7 +227,29 @@ impl CommandLog {
         self.pending.len()
     }
 
-    pub fn hash_into(&self, mut mix: impl FnMut(&[u8])) {
+    pub fn pending_commands(&self) -> &[StampedCommand] {
+        &self.pending
+    }
+
+    pub fn hash_into(
+        &self,
+        mut mix: impl FnMut(&[u8]),
+    ) {
+        fn mix_id(
+            mix: &mut impl FnMut(&[u8]),
+            id: SimEntityId,
+        ) {
+            mix(&id.index.to_le_bytes());
+            mix(&id.generation.to_le_bytes());
+        }
+        fn mix_pos(
+            mix: &mut impl FnMut(&[u8]),
+            p: WorldPos,
+        ) {
+            mix(&p.x.to_le_bytes());
+            mix(&p.y.to_le_bytes());
+            mix(&p.z.to_le_bytes());
+        }
         mix(&(self.pending.len() as u32).to_le_bytes());
         mix(&self.next_sequence.to_le_bytes());
         for sc in &self.pending {
@@ -214,20 +260,20 @@ impl CommandLog {
                 SimCommand::MoveUnits { entity_ids, target } => {
                     mix(&[0]);
                     mix(&(entity_ids.len() as u32).to_le_bytes());
-                    for id in entity_ids {
-                        mix(&id.index.to_le_bytes());
-                        mix(&id.generation.to_le_bytes());
+                    for &id in entity_ids {
+                        mix_id(&mut mix, id);
                     }
-                    mix(&target.x.to_le_bytes());
-                    mix(&target.y.to_le_bytes());
-                    mix(&target.z.to_le_bytes());
-                }
-                SimCommand::PlaceStructure { archetype_id, pos, yaw, snap_grid_fp } => {
+                    mix_pos(&mut mix, *target);
+                },
+                SimCommand::PlaceStructure {
+                    archetype_id,
+                    pos,
+                    yaw,
+                    snap_grid_fp,
+                } => {
                     mix(&[1]);
                     mix(&archetype_id.0.to_le_bytes());
-                    mix(&pos.x.to_le_bytes());
-                    mix(&pos.y.to_le_bytes());
-                    mix(&pos.z.to_le_bytes());
+                    mix_pos(&mut mix, *pos);
                     mix(&yaw.0.to_le_bytes());
                     if let Some(g) = snap_grid_fp {
                         mix(&[1]);
@@ -235,86 +281,441 @@ impl CommandLog {
                     } else {
                         mix(&[0]);
                     }
-                }
-                SimCommand::SpawnEntity { archetype_id, pos, yaw, flags, .. } => {
+                },
+                SimCommand::SpawnEntity {
+                    archetype_id,
+                    pos,
+                    yaw,
+                    flags,
+                    max_speed_units_s,
+                    radius_units,
+                } => {
                     mix(&[2]);
                     mix(&archetype_id.0.to_le_bytes());
-                    mix(&pos.x.to_le_bytes());
-                    mix(&pos.y.to_le_bytes());
-                    mix(&pos.z.to_le_bytes());
+                    mix_pos(&mut mix, *pos);
                     mix(&yaw.0.to_le_bytes());
                     mix(&flags.0.to_le_bytes());
-                }
-                SimCommand::SetClock { time_of_day_bam, day_of_year } => {
+                    mix(&max_speed_units_s.to_le_bytes());
+                    mix(&radius_units.to_le_bytes());
+                },
+                SimCommand::SetClock {
+                    time_of_day_bam,
+                    day_of_year,
+                } => {
                     mix(&[3]);
-                    mix(&time_of_day_bam.map_or(0, |b| b.0).to_le_bytes());
-                    mix(&day_of_year.unwrap_or(0).to_le_bytes());
-                }
-                SimCommand::DirectInput { entity_id, move_dir_q15, aim_yaw, primary_act, secondary_act } => {
+                    if let Some(b) = time_of_day_bam {
+                        mix(&[1]);
+                        mix(&b.0.to_le_bytes());
+                    } else {
+                        mix(&[0]);
+                    }
+                    if let Some(d) = day_of_year {
+                        mix(&[1]);
+                        mix(&d.to_le_bytes());
+                    } else {
+                        mix(&[0]);
+                    }
+                },
+                SimCommand::DirectInput {
+                    entity_id,
+                    move_dir_q15,
+                    aim_yaw,
+                    primary_act,
+                    secondary_act,
+                } => {
                     mix(&[4]);
-                    mix(&entity_id.index.to_le_bytes());
+                    mix_id(&mut mix, *entity_id);
                     mix(&move_dir_q15[0].to_le_bytes());
                     mix(&move_dir_q15[1].to_le_bytes());
                     mix(&aim_yaw.0.to_le_bytes());
                     mix(&[*primary_act as u8, *secondary_act as u8]);
-                }
+                },
                 SimCommand::SetControlMode { entity_id, mode } => {
                     mix(&[5]);
-                    mix(&entity_id.index.to_le_bytes());
+                    mix_id(&mut mix, *entity_id);
                     mix(&[*mode as u8]);
-                }
+                },
                 SimCommand::SetAvatarStance { entity_id, stance } => {
                     mix(&[6]);
-                    mix(&entity_id.index.to_le_bytes());
+                    mix_id(&mut mix, *entity_id);
                     mix(&[*stance as u8]);
-                }
-                SimCommand::ApplyTerrainEdit(_) => {
+                },
+                SimCommand::ApplyTerrainEdit(op) => {
                     mix(&[7]);
-                }
-                SimCommand::PlaceBlueprint { archetype_id, pos, yaw, .. } => {
+                    match *op {
+                        TerrainEditOp::SphereCarve { center, radius_fp } => {
+                            mix(&[0]);
+                            mix_pos(&mut mix, center);
+                            mix(&radius_fp.to_le_bytes());
+                        },
+                        TerrainEditOp::CraterImpact {
+                            center,
+                            radius_fp,
+                            depth_fp,
+                            rim_height_fp,
+                        } => {
+                            mix(&[1]);
+                            mix_pos(&mut mix, center);
+                            mix(&radius_fp.to_le_bytes());
+                            mix(&depth_fp.to_le_bytes());
+                            mix(&rim_height_fp.to_le_bytes());
+                        },
+                        TerrainEditOp::FlattenPad {
+                            center,
+                            half_extents_fp,
+                            target_y,
+                            yaw,
+                        } => {
+                            mix(&[2]);
+                            mix_pos(&mut mix, center);
+                            mix(&half_extents_fp[0].to_le_bytes());
+                            mix(&half_extents_fp[1].to_le_bytes());
+                            mix(&target_y.to_le_bytes());
+                            mix(&yaw.0.to_le_bytes());
+                        },
+                        TerrainEditOp::VoxelDelta { pos, material_id } => {
+                            mix(&[3]);
+                            mix_pos(&mut mix, pos);
+                            mix(&material_id.to_le_bytes());
+                        },
+                    }
+                },
+                SimCommand::PlaceBlueprint {
+                    archetype_id,
+                    pos,
+                    yaw,
+                    snap_grid_fp,
+                } => {
                     mix(&[8]);
                     mix(&archetype_id.0.to_le_bytes());
-                    mix(&pos.x.to_le_bytes());
-                    mix(&pos.y.to_le_bytes());
-                    mix(&pos.z.to_le_bytes());
+                    mix_pos(&mut mix, *pos);
                     mix(&yaw.0.to_le_bytes());
-                }
+                    if let Some(g) = snap_grid_fp {
+                        mix(&[1]);
+                        mix(&g.to_le_bytes());
+                    } else {
+                        mix(&[0]);
+                    }
+                },
                 SimCommand::CancelConstruction { site_id } => {
                     mix(&[9]);
-                    mix(&site_id.index.to_le_bytes());
-                    mix(&site_id.generation.to_le_bytes());
-                }
+                    mix_id(&mut mix, *site_id);
+                },
                 SimCommand::CraftHandRecipe { unit_id, recipe_id } => {
                     mix(&[10]);
-                    mix(&unit_id.index.to_le_bytes());
+                    mix_id(&mut mix, *unit_id);
                     mix(&recipe_id.0.to_le_bytes());
-                }
-                SimCommand::SetBuildingRecipe { building_id, recipe_id } => {
+                },
+                SimCommand::SetBuildingRecipe {
+                    building_id,
+                    recipe_id,
+                } => {
                     mix(&[11]);
-                    mix(&building_id.index.to_le_bytes());
+                    mix_id(&mut mix, *building_id);
                     mix(&recipe_id.0.to_le_bytes());
-                }
-                SimCommand::RepairTool { unit_id, workbench_id } => {
+                },
+                SimCommand::RepairTool {
+                    unit_id,
+                    workbench_id,
+                } => {
                     mix(&[12]);
-                    mix(&unit_id.index.to_le_bytes());
-                    mix(&workbench_id.index.to_le_bytes());
-                }
-                SimCommand::ContextualOrder { unit_ids, target_entity, target_pos } => {
+                    mix_id(&mut mix, *unit_id);
+                    mix_id(&mut mix, *workbench_id);
+                },
+                SimCommand::ContextualOrder {
+                    unit_ids,
+                    target_entity,
+                    target_pos,
+                } => {
                     mix(&[13]);
                     mix(&(unit_ids.len() as u32).to_le_bytes());
-                    for id in unit_ids {
-                        mix(&id.index.to_le_bytes());
+                    for &id in unit_ids {
+                        mix_id(&mut mix, id);
                     }
-                    mix(&target_entity.map_or(u32::MAX, |e| e.index).to_le_bytes());
-                    mix(&target_pos.x.to_le_bytes());
-                    mix(&target_pos.z.to_le_bytes());
-                }
-                SimCommand::PossessedAction { entity_id, interact_act, drop_act } => {
+                    if let Some(tid) = target_entity {
+                        mix(&[1]);
+                        mix_id(&mut mix, *tid);
+                    } else {
+                        mix(&[0]);
+                    }
+                    mix_pos(&mut mix, *target_pos);
+                },
+                SimCommand::PossessedAction {
+                    entity_id,
+                    interact_act,
+                    drop_act,
+                } => {
                     mix(&[14]);
-                    mix(&entity_id.index.to_le_bytes());
+                    mix_id(&mut mix, *entity_id);
                     mix(&[*interact_act as u8, *drop_act as u8]);
-                }
+                },
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hash_log(log: &CommandLog) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        log.hash_into(|bytes| {
+            for &b in bytes {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        });
+        h
+    }
+
+    #[test]
+    fn p1_7_command_log_hash_payload_sensitivity() {
+        let mut baseline = Vec::new();
+        let eid_a = SimEntityId {
+            index: 1,
+            generation: 0,
+        };
+        let eid_b = SimEntityId {
+            index: 1,
+            generation: 1,
+        };
+        let pos_a = WorldPos::new(1024, 512, -2048);
+
+        let pairs: Vec<(&str, SimCommand, SimCommand)> = vec![
+            (
+                "MoveUnits target_y",
+                SimCommand::MoveUnits {
+                    entity_ids: vec![eid_a],
+                    target: pos_a,
+                },
+                SimCommand::MoveUnits {
+                    entity_ids: vec![eid_a],
+                    target: WorldPos::new(1024, 513, -2048),
+                },
+            ),
+            (
+                "PlaceStructure yaw",
+                SimCommand::PlaceStructure {
+                    archetype_id: ArchetypeId::STOCKPILE,
+                    pos: pos_a,
+                    yaw: Bam16(0),
+                    snap_grid_fp: None,
+                },
+                SimCommand::PlaceStructure {
+                    archetype_id: ArchetypeId::STOCKPILE,
+                    pos: pos_a,
+                    yaw: Bam16(1),
+                    snap_grid_fp: None,
+                },
+            ),
+            (
+                "SpawnEntity speed",
+                SimCommand::SpawnEntity {
+                    archetype_id: ArchetypeId::PIONEER,
+                    pos: pos_a,
+                    yaw: Bam16(0),
+                    flags: EntityFlags::MOBILE,
+                    max_speed_units_s: 4000,
+                    radius_units: 450,
+                },
+                SimCommand::SpawnEntity {
+                    archetype_id: ArchetypeId::PIONEER,
+                    pos: pos_a,
+                    yaw: Bam16(0),
+                    flags: EntityFlags::MOBILE,
+                    max_speed_units_s: 4001,
+                    radius_units: 450,
+                },
+            ),
+            (
+                "SpawnEntity radius",
+                SimCommand::SpawnEntity {
+                    archetype_id: ArchetypeId::PIONEER,
+                    pos: pos_a,
+                    yaw: Bam16(0),
+                    flags: EntityFlags::MOBILE,
+                    max_speed_units_s: 4000,
+                    radius_units: 450,
+                },
+                SimCommand::SpawnEntity {
+                    archetype_id: ArchetypeId::PIONEER,
+                    pos: pos_a,
+                    yaw: Bam16(0),
+                    flags: EntityFlags::MOBILE,
+                    max_speed_units_s: 4000,
+                    radius_units: 451,
+                },
+            ),
+            (
+                "SetClock Option discriminant None vs Some(0)",
+                SimCommand::SetClock {
+                    time_of_day_bam: None,
+                    day_of_year: None,
+                },
+                SimCommand::SetClock {
+                    time_of_day_bam: Some(Bam16(0)),
+                    day_of_year: None,
+                },
+            ),
+            (
+                "DirectInput generation",
+                SimCommand::DirectInput {
+                    entity_id: eid_a,
+                    move_dir_q15: [0, 0],
+                    aim_yaw: Bam16(0),
+                    primary_act: false,
+                    secondary_act: false,
+                },
+                SimCommand::DirectInput {
+                    entity_id: eid_b,
+                    move_dir_q15: [0, 0],
+                    aim_yaw: Bam16(0),
+                    primary_act: false,
+                    secondary_act: false,
+                },
+            ),
+            (
+                "SetControlMode generation",
+                SimCommand::SetControlMode {
+                    entity_id: eid_a,
+                    mode: ControlMode::Autonomous,
+                },
+                SimCommand::SetControlMode {
+                    entity_id: eid_b,
+                    mode: ControlMode::Autonomous,
+                },
+            ),
+            (
+                "SetAvatarStance generation",
+                SimCommand::SetAvatarStance {
+                    entity_id: eid_a,
+                    stance: AvatarStance::HoldAndGuard,
+                },
+                SimCommand::SetAvatarStance {
+                    entity_id: eid_b,
+                    stance: AvatarStance::HoldAndGuard,
+                },
+            ),
+            (
+                "ApplyTerrainEdit payload",
+                SimCommand::ApplyTerrainEdit(TerrainEditOp::CraterImpact {
+                    center: pos_a,
+                    radius_fp: 4096,
+                    depth_fp: 2048,
+                    rim_height_fp: 512,
+                }),
+                SimCommand::ApplyTerrainEdit(TerrainEditOp::CraterImpact {
+                    center: pos_a,
+                    radius_fp: 4096,
+                    depth_fp: 2049,
+                    rim_height_fp: 512,
+                }),
+            ),
+            (
+                "PlaceBlueprint snap_grid_fp Option",
+                SimCommand::PlaceBlueprint {
+                    archetype_id: ArchetypeId::WELL,
+                    pos: pos_a,
+                    yaw: Bam16(0),
+                    snap_grid_fp: None,
+                },
+                SimCommand::PlaceBlueprint {
+                    archetype_id: ArchetypeId::WELL,
+                    pos: pos_a,
+                    yaw: Bam16(0),
+                    snap_grid_fp: Some(0),
+                },
+            ),
+            (
+                "CancelConstruction generation",
+                SimCommand::CancelConstruction { site_id: eid_a },
+                SimCommand::CancelConstruction { site_id: eid_b },
+            ),
+            (
+                "CraftHandRecipe generation",
+                SimCommand::CraftHandRecipe {
+                    unit_id: eid_a,
+                    recipe_id: RecipeId::CRAFT_STONE_AXE,
+                },
+                SimCommand::CraftHandRecipe {
+                    unit_id: eid_b,
+                    recipe_id: RecipeId::CRAFT_STONE_AXE,
+                },
+            ),
+            (
+                "SetBuildingRecipe generation",
+                SimCommand::SetBuildingRecipe {
+                    building_id: eid_a,
+                    recipe_id: RecipeId::COOK_BERRIES_RATIONS,
+                },
+                SimCommand::SetBuildingRecipe {
+                    building_id: eid_b,
+                    recipe_id: RecipeId::COOK_BERRIES_RATIONS,
+                },
+            ),
+            (
+                "RepairTool workbench generation",
+                SimCommand::RepairTool {
+                    unit_id: eid_a,
+                    workbench_id: eid_a,
+                },
+                SimCommand::RepairTool {
+                    unit_id: eid_a,
+                    workbench_id: eid_b,
+                },
+            ),
+            (
+                "ContextualOrder target_pos.y",
+                SimCommand::ContextualOrder {
+                    unit_ids: vec![eid_a],
+                    target_entity: Some(eid_a),
+                    target_pos: pos_a,
+                },
+                SimCommand::ContextualOrder {
+                    unit_ids: vec![eid_a],
+                    target_entity: Some(eid_a),
+                    target_pos: WorldPos::new(1024, 513, -2048),
+                },
+            ),
+            (
+                "ContextualOrder target_entity generation",
+                SimCommand::ContextualOrder {
+                    unit_ids: vec![eid_a],
+                    target_entity: Some(eid_a),
+                    target_pos: pos_a,
+                },
+                SimCommand::ContextualOrder {
+                    unit_ids: vec![eid_a],
+                    target_entity: Some(eid_b),
+                    target_pos: pos_a,
+                },
+            ),
+            (
+                "PossessedAction generation",
+                SimCommand::PossessedAction {
+                    entity_id: eid_a,
+                    interact_act: true,
+                    drop_act: false,
+                },
+                SimCommand::PossessedAction {
+                    entity_id: eid_b,
+                    interact_act: true,
+                    drop_act: false,
+                },
+            ),
+        ];
+
+        for (label, cmd_a, cmd_b) in pairs {
+            let mut log_a = CommandLog::default();
+            let mut log_b = CommandLog::default();
+            log_a.push(10, FactionId(1), cmd_a);
+            log_b.push(10, FactionId(1), cmd_b);
+            assert_eq!(log_a.pending_commands().len(), 1);
+            let ha = hash_log(&log_a);
+            let hb = hash_log(&log_b);
+            assert_ne!(ha, hb, "hash must differ for {label}");
+            baseline.push((label, ha));
         }
     }
 }

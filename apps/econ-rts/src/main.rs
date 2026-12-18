@@ -28,6 +28,7 @@ use ui_shell::{
     ui_command_channel,
     ui_state_channel,
     AppShellConfig,
+    NativeUiSet,
 };
 use voxel_render::{
     VoxelRenderPlugin,
@@ -41,10 +42,12 @@ use voxel_svo::{
 
 use interaction::{
     enforce_rts_camera_clearance,
+    project_rts_overlays,
     propose_rts_marquee_capture,
     push_rts_snapshot,
     setup_econ_rts,
     update_econ_rts,
+    ProjectedOverlayState,
     RtsBridge,
     RtsSelectionState,
     RtsSnapshot,
@@ -52,14 +55,23 @@ use interaction::{
     BRIDGE,
     ECON_RTS_CAPTURE_CHAIN,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use interaction::{
+    perf_bench_orbit_system,
+    perf_bench_setup_window_system,
+    perf_bench_telemetry_system,
+};
 use keymap::PROFILE_STRATEGIC_RTS;
 use ui::EconRtsHud;
 
 fn main() {
     let (ui_state, state_handle) = ui_state_channel(RtsSnapshot::default());
+    let (ui_overlays, overlay_handle) =
+        ui_state_channel(ProjectedOverlayState::default());
     let (ui_cmds, cmd_sender) = ui_command_channel::<RtsUiCmd>();
     let _ = BRIDGE.set(RtsBridge {
         state: state_handle,
+        overlays: overlay_handle,
         cmds: cmd_sender,
     });
 
@@ -74,9 +86,13 @@ fn main() {
             app.init_resource::<RegionPager>();
             app.init_resource::<RtsSelectionState>();
             app.insert_resource(ui_state);
+            app.insert_resource(ui_overlays);
             app.insert_resource(ui_cmds);
             app.add_plugins((
-                KernelInputPlugin::new(&PROFILE_STRATEGIC_RTS, ECON_RTS_CAPTURE_CHAIN),
+                KernelInputPlugin::new(
+                    &PROFILE_STRATEGIC_RTS,
+                    ECON_RTS_CAPTURE_CHAIN,
+                ),
                 VoxelVolumePlugin,
                 VoxelRenderPlugin,
                 DiagramRenderPlugin,
@@ -93,14 +109,38 @@ fn main() {
                 PreUpdate,
                 propose_rts_marquee_capture.in_set(InputSet::ProposeCapture),
             );
+            app.configure_sets(
+                Update,
+                SimSet::InputCapture.after(enforce_rts_camera_clearance),
+            );
             app.add_systems(
                 Update,
                 (
+                    enforce_rts_camera_clearance
+                        .after(camera_rig::camera_rig_orbit_and_ortho_system),
                     update_econ_rts.in_set(SimSet::CommandEnqueue),
-                    enforce_rts_camera_clearance.after(camera_rig::camera_rig_orbit_and_ortho_system),
                     push_rts_snapshot.in_set(SimSet::Telemetry),
                 ),
             );
+            app.add_systems(
+                PostUpdate,
+                project_rts_overlays
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(NativeUiSet::Paint),
+            );
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                app.add_systems(Startup, perf_bench_setup_window_system);
+                app.add_systems(
+                    Update,
+                    perf_bench_orbit_system
+                        .before(camera_rig::camera_rig_orbit_and_ortho_system),
+                );
+                app.add_systems(
+                    PostUpdate,
+                    perf_bench_telemetry_system.after(project_rts_overlays),
+                );
+            }
         },
     );
 }

@@ -23,6 +23,7 @@ pub fn ActionButton(
     #[props(default)] shortcut: Option<String>,
     #[props(default = false)] active: bool,
     #[props(default = false)] disabled: bool,
+    #[props(extends = GlobalAttributes)] attributes: Vec<Attribute>,
     onclick: EventHandler<MouseEvent>,
 ) -> Element {
     let mut hint_ctx = use_hover_hint();
@@ -59,6 +60,7 @@ pub fn ActionButton(
                     onclick.call(evt);
                 }
             },
+            ..attributes,
             span { "{label}" }
             if let Some(sc) = shortcut {
                 span { class: "action-btn-shortcut px-1 py-0.5 rounded bg-black/30 font-mono text-[10px] text-slate-300",

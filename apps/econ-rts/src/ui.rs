@@ -1,7 +1,9 @@
 //! Theme-agnostic `HudOverlayLayout` HUD & stable E2E DOM contract for `apps/econ-rts` (`P0.4b`, `P1.5a`).
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::{
+    collections::BTreeMap,
+    sync::OnceLock,
+};
 
 use dioxus::prelude::*;
 use sim_core::{
@@ -14,7 +16,7 @@ use sim_core::{
     ThemeId,
 };
 use ui_shell::{
-    use_ui_state,
+    use_ui_state_reactive,
     ActionButton,
     CommandPalette,
     DataTable,
@@ -30,6 +32,7 @@ use crate::{
     interaction::{
         bridge,
         RtsUiCmd,
+        E2E_BUILD_ID,
     },
     keymap::{
         palette_actions,
@@ -43,7 +46,10 @@ fn p1_registry() -> &'static ArchetypeRegistry {
     REG.get_or_init(ArchetypeRegistry::default_p1)
 }
 
-fn item_label(item: ItemKind, theme: ThemeId) -> &'static str {
+fn item_label(
+    item: ItemKind,
+    theme: ThemeId,
+) -> &'static str {
     p1_registry()
         .item(item)
         .map(|d| d.labels.label(theme))
@@ -76,9 +82,22 @@ const LOCAL_STOCK_ORDER: [ItemKind; 10] = [
 ];
 
 #[component]
+fn RtsProjectedOverlays() -> Element {
+    let ov_sig = use_ui_state_reactive(bridge().overlays.clone());
+    let ov = ov_sig.read();
+    rsx! {
+        ProjectedOverlayLayer {
+            id: Some("rts-projected-overlays".to_string()),
+            badges: ov.badges.clone(),
+            projection_frame: Some(ov.frame),
+        }
+    }
+}
+
+#[component]
 pub fn EconRtsHud() -> Element {
     let b = bridge();
-    let snap = use_ui_state(b.state.clone(), 60);
+    let snap = use_ui_state_reactive(b.state.clone());
     let s = snap();
     let send = |cmd: RtsUiCmd| b.cmds.send(cmd);
 
@@ -92,7 +111,11 @@ pub fn EconRtsHud() -> Element {
     };
 
     let default_hint = if s.is_possessed {
-        let view_label = if s.is_first_person { "1st-Person" } else { "3rd-Person" };
+        let view_label = if s.is_first_person {
+            "1st-Person"
+        } else {
+            "3rd-Person"
+        };
         format!(
             "POSSESSED ({view_label}) · WASD Move · LMB Hold Gather/Build · E Interact · Q Drop · C Hand-Craft · MMB Free-Look · V 1st/3rd · L Ledger · Ctrl+K Palette"
         )
@@ -108,14 +131,26 @@ pub fn EconRtsHud() -> Element {
         *role_counts.entry(item.role.clone()).or_insert(0) += 1;
     }
 
-    let stock_map: BTreeMap<ItemKind, u32> = s.local_stocks.iter().copied().collect();
+    let stock_map: BTreeMap<ItemKind, u32> =
+        s.local_stocks.iter().copied().collect();
     let non_zero_stocks: Vec<(ItemKind, u32)> = LOCAL_STOCK_ORDER
         .iter()
         .copied()
-        .filter_map(|k| stock_map.get(&k).copied().filter(|&v| v > 0).map(|v| (k, v)))
+        .filter_map(|k| {
+            stock_map
+                .get(&k)
+                .copied()
+                .filter(|&v| v > 0)
+                .map(|v| (k, v))
+        })
         .collect();
 
-    let buildable_archetypes: Vec<(ArchetypeId, String, String, Option<String>)> = [
+    let buildable_archetypes: Vec<(
+        ArchetypeId,
+        String,
+        String,
+        Option<String>,
+    )> = [
         ArchetypeId::STOCKPILE,
         ArchetypeId::CAMPFIRE,
         ArchetypeId::WORKBENCH,
@@ -171,12 +206,19 @@ pub fn EconRtsHud() -> Element {
         })
         .unwrap_or_default();
 
+    let paused_attr = if s.paused { "true" } else { "false" };
     rsx! {
-        ProjectedOverlayLayer {
-            id: Some("rts-projected-overlays".to_string()),
-            badges: s.projected_badges.clone(),
-        }
-        HudOverlayLayout {
+        div {
+            id: "rts-hud-root",
+            class: "pointer-events-none select-none",
+            style: "position: fixed; inset: 0; pointer-events: none; user-select: none;",
+            "data-e2e-build-id": E2E_BUILD_ID,
+            "data-e2e-tick": "{s.tick}",
+            "data-e2e-paused": "{paused_attr}",
+            "data-e2e-mode": "{s.camera_mode_attr}",
+            "data-e2e-selected-ids": "{s.selected_ids_attr}",
+            RtsProjectedOverlays {}
+            HudOverlayLayout {
             show_hint_bar: true,
             default_hint: default_hint,
             top_left: rsx! {
@@ -618,6 +660,8 @@ pub fn EconRtsHud() -> Element {
                             if let Some(suit) = s.placement_suitability.as_ref() {
                                 span {
                                     id: "badge-build-suitability",
+                                    "data-placement-status": "{s.placement_status}",
+                                    "data-placement-reason": "{s.placement_reason}",
                                     class: if suit == "Valid" {
                                         "px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300"
                                     } else {
@@ -626,7 +670,27 @@ pub fn EconRtsHud() -> Element {
                                     "{suit} ({s.placement_yaw_deg:.0}°)"
                                 }
                             } else {
-                                span { id: "badge-build-suitability", class: "text-slate-500", "Idle" }
+                                span {
+                                    id: "badge-build-suitability",
+                                    "data-placement-status": "{s.placement_status}",
+                                    "data-placement-reason": "{s.placement_reason}",
+                                    class: "text-slate-500",
+                                    "Idle"
+                                }
+                            }
+                        }
+                        if let Some(err) = s.placement_error.as_ref() {
+                            div {
+                                id: "badge-build-error",
+                                class: "px-2 py-1 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[11px]",
+                                "{err}"
+                            }
+                        }
+                        if s.pending_blueprint_count > 0 {
+                            div {
+                                id: "badge-pending-blueprints",
+                                class: "px-2 py-1 rounded bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[11px]",
+                                "Pending (Paused): {s.pending_blueprint_count}"
                             }
                         }
                         div { class: "flex flex-wrap items-center gap-1.5",
@@ -645,6 +709,7 @@ pub fn EconRtsHud() -> Element {
                                             label: format!("{label} ({costs})"),
                                             description: desc,
                                             active: active,
+                                            "data-archetype-id": "{aid.0}",
                                             onclick: move |_| send(RtsUiCmd::StartPlacement(Some(aid))),
                                         }
                                     }
@@ -815,6 +880,7 @@ pub fn EconRtsHud() -> Element {
             } else {
                 None
             },
+        }
         }
     }
 }

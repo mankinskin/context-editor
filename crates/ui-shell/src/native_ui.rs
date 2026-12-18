@@ -84,7 +84,10 @@ impl NativeUiPlugin {
         }
     }
 
-    pub fn with_stylesheet(mut self, css: Option<&'static str>) -> Self {
+    pub fn with_stylesheet(
+        mut self,
+        css: Option<&'static str>,
+    ) -> Self {
         self.extra_stylesheet = css;
         self
     }
@@ -113,7 +116,12 @@ impl Plugin for NativeUiPlugin {
                 .after(InputSystems)
                 .run_if(resource_exists::<UiTexture>),
         );
-        app.add_systems(PostUpdate, paint.run_if(resource_exists::<UiTexture>));
+        app.add_systems(
+            PostUpdate,
+            paint
+                .in_set(crate::NativeUiSet::Paint)
+                .run_if(resource_exists::<UiTexture>),
+        );
     }
 }
 
@@ -568,11 +576,13 @@ fn paint(
 mod tests {
     use super::*;
     use dioxus::prelude::*;
-    use std::sync::atomic::{
-        AtomicUsize,
-        Ordering,
+    use std::sync::{
+        atomic::{
+            AtomicUsize,
+            Ordering,
+        },
+        Mutex,
     };
-    use std::sync::Mutex;
 
     // `blitz_paint::paint_scene` stores layer-depth accounting in process-global
     // atomics (`LAYERS_USED`, `LAYER_DEPTH`) and resets them on every call, so
@@ -839,7 +849,12 @@ mod tests {
         let mut document = DioxusDocument::new(
             VirtualDom::new(hud_fixture),
             DocumentConfig {
-                viewport: Some(Viewport::new(1000, 700, 1.0, ColorScheme::Dark)),
+                viewport: Some(Viewport::new(
+                    1000,
+                    700,
+                    1.0,
+                    ColorScheme::Dark,
+                )),
                 ..default()
             },
         );
@@ -897,7 +912,12 @@ mod tests {
         let mut document = DioxusDocument::new(
             VirtualDom::new(workbench_fixture),
             DocumentConfig {
-                viewport: Some(Viewport::new(1000, 700, 1.0, ColorScheme::Dark)),
+                viewport: Some(Viewport::new(
+                    1000,
+                    700,
+                    1.0,
+                    ColorScheme::Dark,
+                )),
                 ..default()
             },
         );

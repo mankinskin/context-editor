@@ -5,14 +5,14 @@ use serde::{
     Deserialize,
     Serialize,
 };
-use world_geo::fixed_math::{
-    atan2_bam16,
-    isqrt_u128,
-    sin_cos_q15,
-    FIXED_SCALE,
-    Q15_ONE,
-};
 use world_geo::{
+    fixed_math::{
+        atan2_bam16,
+        isqrt_u128,
+        sin_cos_q15,
+        FIXED_SCALE,
+        Q15_ONE,
+    },
     Bam16,
     SubstrateKind,
     SurfaceTopology,
@@ -50,6 +50,7 @@ use crate::{
         CommandLog,
         FactionId,
         SimCommand,
+        StampedCommand,
     },
     contracts::{
         ContractKind,
@@ -110,6 +111,108 @@ impl Default for SimConfig {
     }
 }
 
+/// Reason a construction blueprint placement was rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PlacementInvalidReason {
+    NotBuildable,
+    OutOfBounds,
+    BlockedWater,
+    BlockedSteepSlope,
+    DryAquifer,
+    BarrenSoil,
+}
+
+impl PlacementInvalidReason {
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotBuildable => "Blocked: Not Buildable",
+            Self::OutOfBounds => "Blocked: Out of Bounds",
+            Self::BlockedWater => "Blocked: Water",
+            Self::BlockedSteepSlope => "Blocked: Steep Slope",
+            Self::DryAquifer => "Blocked: Dry Aquifer",
+            Self::BarrenSoil => "Blocked: Barren Soil",
+        }
+    }
+}
+
+/// Authoritative deterministic placement check shared by `SimCommand::PlaceBlueprint`,
+/// blueprint ghost previews, and UI pending-blueprint projection.
+pub fn validate_blueprint_placement(
+    registry: &ArchetypeRegistry,
+    terrain: &dyn TerrainQuery,
+    archetype_id: ArchetypeId,
+    pos: WorldPos,
+    snap_grid_fp: Option<i64>,
+    p0_compat_mode: bool,
+) -> Result<WorldPos, PlacementInvalidReason> {
+    let Some(arch) = registry.archetype(archetype_id) else {
+        return Err(PlacementInvalidReason::NotBuildable);
+    };
+    let Some(spec) = arch.build_spec.as_ref() else {
+        return Err(PlacementInvalidReason::NotBuildable);
+    };
+
+    let mut placed = snap_to_grid(pos, snap_grid_fp);
+    let Some(center_sample) = terrain.sample_surface(placed) else {
+        return Err(PlacementInvalidReason::OutOfBounds);
+    };
+    placed.y = center_sample.ground_y;
+
+    let hx = arch.footprint_half_extents_fp[0].abs();
+    let hy = arch.footprint_half_extents_fp[1].abs();
+    let hz = arch.footprint_half_extents_fp[2].abs();
+    let half_extents = WorldPos::new(hx, hy, hz);
+
+    let probes = [
+        placed,
+        WorldPos::new(placed.x - hx, placed.y, placed.z - hz),
+        WorldPos::new(placed.x + hx, placed.y, placed.z - hz),
+        WorldPos::new(placed.x - hx, placed.y, placed.z + hz),
+        WorldPos::new(placed.x + hx, placed.y, placed.z + hz),
+    ];
+    let mut min_y = i64::MAX;
+    let mut max_y = i64::MIN;
+    for p in probes {
+        let Some(s) = terrain.sample_surface(p) else {
+            return Err(PlacementInvalidReason::OutOfBounds);
+        };
+        if s.water_depth() > 0 {
+            return Err(PlacementInvalidReason::BlockedWater);
+        }
+        if s.ground_y < min_y {
+            min_y = s.ground_y;
+        }
+        if s.ground_y > max_y {
+            max_y = s.ground_y;
+        }
+    }
+    if max_y - min_y > 2 * FIXED_SCALE
+        || !terrain.can_place_footprint(placed, half_extents)
+    {
+        return Err(PlacementInvalidReason::BlockedSteepSlope);
+    }
+
+    if !p0_compat_mode {
+        if archetype_id == ArchetypeId::WELL
+            || spec.requires_water_table_max_q8.is_some()
+        {
+            if center_sample.substrate == SubstrateKind::Granite
+                || center_sample.water_table_depth_q8 > 4096
+            {
+                return Err(PlacementInvalidReason::DryAquifer);
+            }
+        }
+        if let Some(min_soil) = spec.requires_min_soil_depth_q8 {
+            if center_sample.soil_depth_q8 < min_soil {
+                return Err(PlacementInvalidReason::BarrenSoil);
+            }
+        }
+    }
+
+    Ok(placed)
+}
+
 /// Complete deterministic simulation state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimWorld {
@@ -142,7 +245,13 @@ pub struct SimWorld {
     #[serde(skip)]
     available_source_item_counts: [u32; 16],
     #[serde(skip)]
-    unclaimed_contracts: Vec<(crate::contracts::ContractId, ContractKind, WorldPos, i64, bool)>,
+    unclaimed_contracts: Vec<(
+        crate::contracts::ContractId,
+        ContractKind,
+        WorldPos,
+        i64,
+        bool,
+    )>,
     #[serde(skip)]
     well_emitters: Vec<(WorldPos, i64, u8)>,
     #[serde(skip)]
@@ -150,8 +259,15 @@ pub struct SimWorld {
 }
 
 impl SimWorld {
-    pub fn new(seed: u64, config: SimConfig) -> Self {
-        let clock = SimClock::new(config.tick_hz, config.ticks_per_day, config.days_per_year);
+    pub fn new(
+        seed: u64,
+        config: SimConfig,
+    ) -> Self {
+        let clock = SimClock::new(
+            config.tick_hz,
+            config.ticks_per_day,
+            config.days_per_year,
+        );
         let multipliers = clock.multipliers();
         Self {
             seed,
@@ -190,8 +306,55 @@ impl SimWorld {
         self.commands.push(exec_tick, faction, command);
     }
 
+    /// Read-only view of commands still queued in [`CommandLog`].
+    #[inline]
+    pub fn pending_commands(&self) -> &[StampedCommand] {
+        self.commands.pending_commands()
+    }
+
+    /// Return `true` if `target_id` is a valid target for an economic `ContextualOrder`
+    /// (handcart, active harvestable deposit, ground pile, construction site, production
+    /// building/workbench, or public stockpile).
+    pub fn is_economic_order_target(
+        &self,
+        target_id: SimEntityId,
+    ) -> bool {
+        let Some(slot) = self.entities.slot_of(target_id) else {
+            return false;
+        };
+        let tarch = self.entities.archetype_ids[slot];
+        let lc = self.entities.lifecycles[slot];
+        if tarch == ArchetypeId::HANDCART {
+            return true;
+        }
+        if lc == EntityLifecycle::Active
+            && self
+                .economy
+                .deposit_ecology
+                .get(&target_id)
+                .is_some_and(|d| {
+                    d.remaining_yields.iter().any(|&(_, rem)| rem > 0)
+                })
+        {
+            return true;
+        }
+        if self.economy.ground_piles.contains_key(&target_id)
+            || self.economy.construction_sites.contains_key(&target_id)
+            || self.economy.production.contains_key(&target_id)
+        {
+            return true;
+        }
+        self.registry
+            .archetype(tarch)
+            .and_then(|a| a.storage_spec)
+            .is_some_and(|s| s.is_public_stockpile)
+    }
+
     /// Advance the simulation by exactly one fixed deterministic tick (zero float ops).
-    pub fn step(&mut self, terrain: &dyn TerrainQuery) {
+    pub fn step(
+        &mut self,
+        terrain: &dyn TerrainQuery,
+    ) {
         let current_tick = self.clock.tick;
 
         // 1. Apply due commands in deterministic (exec_tick, faction, sequence) order.
@@ -274,22 +437,31 @@ impl SimWorld {
                     if let Some(slot) = self.entities.slot_of(id) {
                         if !self.entities.flags[slot].is_stationary() {
                             if !self.p0_compat_mode {
-                                if self.entities.control_modes[slot] == ControlMode::Autonomous {
+                                if self.entities.control_modes[slot]
+                                    == ControlMode::Autonomous
+                                {
                                     let fi = self
                                         .economy
                                         .faction_influence
                                         .entry(self.entities.factions[slot])
                                         .or_default();
-                                    if fi.direct_squad_members.len() < fi.retinue_cap as usize {
+                                    if fi.direct_squad_members.len()
+                                        < fi.retinue_cap as usize
+                                    {
                                         self.entities.control_modes[slot] =
                                             ControlMode::DirectSquad;
-                                        if !fi.direct_squad_members.contains(&id) {
+                                        if !fi
+                                            .direct_squad_members
+                                            .contains(&id)
+                                        {
                                             fi.direct_squad_members.push(id);
                                         }
                                     }
                                 }
-                                self.contracts
-                                    .release_claims_for_worker(id, &mut self.economy);
+                                self.contracts.release_claims_for_worker(
+                                    id,
+                                    &mut self.economy,
+                                );
                                 self.worker_jobs.insert(
                                     id,
                                     WorkerJobState {
@@ -302,7 +474,7 @@ impl SimWorld {
                         }
                     }
                 }
-            }
+            },
             SimCommand::PlaceStructure {
                 archetype_id,
                 pos,
@@ -323,7 +495,8 @@ impl SimWorld {
                         archetype_id,
                         faction,
                         owner: OwnerId::Faction(faction),
-                        flags: EntityFlags::STATIONARY.union(EntityFlags::STRUCTURE),
+                        flags: EntityFlags::STATIONARY
+                            .union(EntityFlags::STRUCTURE),
                         pos: placed,
                         yaw,
                         max_speed_units_s: 0,
@@ -333,7 +506,7 @@ impl SimWorld {
                         avatar_stance: AvatarStance::HoldAndGuard,
                     });
                 }
-            }
+            },
             SimCommand::SpawnEntity {
                 archetype_id,
                 mut pos,
@@ -365,7 +538,7 @@ impl SimWorld {
                 if !self.p0_compat_mode {
                     self.init_entity_economy_tables(id, archetype_id);
                 }
-            }
+            },
             SimCommand::SetClock {
                 time_of_day_bam,
                 day_of_year,
@@ -378,9 +551,15 @@ impl SimWorld {
                     .unwrap_or_else(|| self.clock.day_of_year() as u64);
                 let target_tick_in_day = match time_of_day_bam {
                     Some(bam) => ((bam.0 as u64 * tpd) / 65_536).min(tpd - 1),
-                    None => (self.clock.tick.saturating_add(self.clock.start_tick_offset)) % tpd,
+                    None =>
+                        (self
+                            .clock
+                            .tick
+                            .saturating_add(self.clock.start_tick_offset))
+                            % tpd,
                 };
-                let target_calendar = (cur_year_zero * dpy + target_day) * tpd + target_tick_in_day;
+                let target_calendar = (cur_year_zero * dpy + target_day) * tpd
+                    + target_tick_in_day;
                 let ticks_per_year = dpy * tpd;
                 let mut adjusted = target_calendar;
                 while adjusted < self.clock.tick {
@@ -388,54 +567,63 @@ impl SimWorld {
                 }
                 self.clock.start_tick_offset = adjusted - self.clock.tick;
                 self.multipliers = self.clock.multipliers();
-            }
+            },
             SimCommand::DirectInput {
                 entity_id,
                 move_dir_q15,
                 aim_yaw,
                 primary_act,
                 secondary_act,
-            } => {
+            } =>
                 if let Some(slot) = self.entities.slot_of(entity_id) {
-                    if self.entities.control_modes[slot] == ControlMode::Possessed {
-                        let prev = self.entities.direct_inputs[slot].unwrap_or_default();
-                        self.entities.direct_inputs[slot] = Some(DirectInputState {
-                            move_dir_q15,
-                            aim_yaw,
-                            primary_act,
-                            secondary_act,
-                            interact_act: prev.interact_act,
-                            drop_act: prev.drop_act,
-                        });
+                    if self.entities.control_modes[slot]
+                        == ControlMode::Possessed
+                    {
+                        let prev = self.entities.direct_inputs[slot]
+                            .unwrap_or_default();
+                        self.entities.direct_inputs[slot] =
+                            Some(DirectInputState {
+                                move_dir_q15,
+                                aim_yaw,
+                                primary_act,
+                                secondary_act,
+                                interact_act: prev.interact_act,
+                                drop_act: prev.drop_act,
+                            });
                         self.entities.move_targets[slot] = None;
                         self.entities.yaws[slot] = aim_yaw;
                     }
-                }
-            }
+                },
             SimCommand::PossessedAction {
                 entity_id,
                 interact_act,
                 drop_act,
-            } => {
+            } =>
                 if let Some(slot) = self.entities.slot_of(entity_id) {
-                    if self.entities.control_modes[slot] == ControlMode::Possessed {
-                        let mut st = self.entities.direct_inputs[slot].unwrap_or_default();
+                    if self.entities.control_modes[slot]
+                        == ControlMode::Possessed
+                    {
+                        let mut st = self.entities.direct_inputs[slot]
+                            .unwrap_or_default();
                         st.interact_act |= interact_act;
                         st.drop_act |= drop_act;
                         self.entities.direct_inputs[slot] = Some(st);
                     }
-                }
-            }
+                },
             SimCommand::SetControlMode { entity_id, mode } => {
                 if let Some(slot) = self.entities.slot_of(entity_id) {
                     let prev_mode = self.entities.control_modes[slot];
                     self.entities.control_modes[slot] = mode;
                     if !self.p0_compat_mode {
                         let faction = self.entities.factions[slot];
-                        if prev_mode == ControlMode::DirectSquad && mode != ControlMode::DirectSquad
+                        if prev_mode == ControlMode::DirectSquad
+                            && mode != ControlMode::DirectSquad
                         {
-                            if let Some(fi) = self.economy.faction_influence.get_mut(&faction) {
-                                fi.direct_squad_members.retain(|&m| m != entity_id);
+                            if let Some(fi) =
+                                self.economy.faction_influence.get_mut(&faction)
+                            {
+                                fi.direct_squad_members
+                                    .retain(|&m| m != entity_id);
                             }
                         } else if mode == ControlMode::DirectSquad
                             && prev_mode != ControlMode::DirectSquad
@@ -445,15 +633,18 @@ impl SimWorld {
                                 .faction_influence
                                 .entry(faction)
                                 .or_default();
-                            if fi.direct_squad_members.len() < fi.retinue_cap as usize
+                            if fi.direct_squad_members.len()
+                                < fi.retinue_cap as usize
                                 && !fi.direct_squad_members.contains(&entity_id)
                             {
                                 fi.direct_squad_members.push(entity_id);
                             }
                         }
                         if mode == ControlMode::Possessed {
-                            self.contracts
-                                .release_claims_for_worker(entity_id, &mut self.economy);
+                            self.contracts.release_claims_for_worker(
+                                entity_id,
+                                &mut self.economy,
+                            );
                             self.worker_jobs.insert(
                                 entity_id,
                                 WorkerJobState {
@@ -463,111 +654,86 @@ impl SimWorld {
                             );
                         }
                     }
-                    if prev_mode == ControlMode::Possessed && mode != ControlMode::Possessed {
+                    if prev_mode == ControlMode::Possessed
+                        && mode != ControlMode::Possessed
+                    {
                         self.entities.direct_inputs[slot] = None;
                         match self.entities.avatar_stances[slot] {
                             AvatarStance::HoldAndGuard => {
                                 self.entities.move_targets[slot] = None;
                                 self.entities.velocities[slot] = WorldVel::ZERO;
-                            }
+                            },
                             AvatarStance::SelfCareAndLocalLead
-                            | AvatarStance::FollowActiveOrder => {}
+                            | AvatarStance::FollowActiveOrder => {},
                         }
                     }
                 }
-            }
+            },
             SimCommand::SetAvatarStance { entity_id, stance } => {
                 if let Some(slot) = self.entities.slot_of(entity_id) {
                     self.entities.avatar_stances[slot] = stance;
                 }
-            }
+            },
             SimCommand::ApplyTerrainEdit(op) => {
                 self.terrain_edits.push(op);
-            }
+            },
             SimCommand::PlaceBlueprint {
                 archetype_id,
                 pos,
                 yaw,
                 snap_grid_fp,
             } => {
-                let mut placed = snap_to_grid(pos, snap_grid_fp);
-                if let Some(sample) = terrain.sample_surface(placed) {
-                    placed.y = sample.ground_y;
-                }
-                let (half_extents, radius_fp, build_spec) =
+                if let Ok(placed) = validate_blueprint_placement(
+                    &self.registry,
+                    terrain,
+                    archetype_id,
+                    pos,
+                    snap_grid_fp,
+                    self.p0_compat_mode,
+                ) {
                     if let Some(arch) = self.registry.archetype(archetype_id) {
-                        let hx = arch.footprint_half_extents_fp;
-                        (
-                            WorldPos::new(hx[0], hx[1], hx[2]),
-                            arch.radius_fp as i32,
-                            arch.build_spec.clone(),
-                        )
-                    } else {
-                        (
-                            WorldPos::from_whole_meters(1, 1, 1),
-                            FIXED_SCALE as i32,
-                            None,
-                        )
-                    };
-                if let Some(spec) = build_spec {
-                    let mut placement_ok = terrain.can_place_footprint(placed, half_extents);
-                    if placement_ok && !self.p0_compat_mode {
-                        if let Some(sample) = terrain.sample_surface(placed) {
-                            if archetype_id == ArchetypeId::WELL
-                                || spec.requires_water_table_max_q8.is_some()
-                            {
-                                if sample.substrate == SubstrateKind::Granite
-                                    || sample.water_table_depth_q8 > 4096
-                                {
-                                    placement_ok = false;
-                                }
+                        if let Some(spec) = arch.build_spec.clone() {
+                            let radius_fp = arch.radius_fp as i32;
+                            let sector_id = self.config.topology.sector_id_of(
+                                placed,
+                                self.config.sector_size_fp,
+                            );
+                            let site_id =
+                                self.entities.spawn(EntitySpawnSpec {
+                                    archetype_id,
+                                    faction,
+                                    owner: OwnerId::Faction(faction),
+                                    flags: EntityFlags::STATIONARY
+                                        .union(EntityFlags::STRUCTURE),
+                                    pos: placed,
+                                    yaw,
+                                    max_speed_units_s: 0,
+                                    radius_units: radius_fp,
+                                    sector_id,
+                                    control_mode: ControlMode::Autonomous,
+                                    avatar_stance: AvatarStance::HoldAndGuard,
+                                });
+                            if let Some(slot) = self.entities.slot_of(site_id) {
+                                self.entities.lifecycles[slot] =
+                                    EntityLifecycle::Blueprint;
                             }
-                            if let Some(min_soil) = spec.requires_min_soil_depth_q8 {
-                                if sample.soil_depth_q8 < min_soil {
-                                    placement_ok = false;
-                                }
-                            }
-                        } else {
-                            placement_ok = false;
+                            self.economy.construction_sites.insert(
+                                site_id,
+                                ConstructionSiteState {
+                                    target_archetype: archetype_id,
+                                    required: spec.costs,
+                                    delivered: Vec::new(),
+                                    reserved_incoming: Default::default(),
+                                    work_done_ticks: 0,
+                                    work_total_ticks: spec.work_ticks,
+                                    pad_flattened: false,
+                                    prioritized: false,
+                                },
+                            );
                         }
-                    }
-                    if placement_ok {
-                        let sector_id = self
-                            .config
-                            .topology
-                            .sector_id_of(placed, self.config.sector_size_fp);
-                        let site_id = self.entities.spawn(EntitySpawnSpec {
-                            archetype_id,
-                            faction,
-                            owner: OwnerId::Faction(faction),
-                            flags: EntityFlags::STATIONARY.union(EntityFlags::STRUCTURE),
-                            pos: placed,
-                            yaw,
-                            max_speed_units_s: 0,
-                            radius_units: radius_fp,
-                            sector_id,
-                            control_mode: ControlMode::Autonomous,
-                            avatar_stance: AvatarStance::HoldAndGuard,
-                        });
-                        if let Some(slot) = self.entities.slot_of(site_id) {
-                            self.entities.lifecycles[slot] = EntityLifecycle::Blueprint;
-                        }
-                        self.economy.construction_sites.insert(
-                            site_id,
-                            ConstructionSiteState {
-                                target_archetype: archetype_id,
-                                required: spec.costs,
-                                delivered: Vec::new(),
-                                reserved_incoming: Default::default(),
-                                work_done_ticks: 0,
-                                work_total_ticks: spec.work_ticks,
-                                pad_flattened: false,
-                                prioritized: false,
-                            },
-                        );
                     }
                 }
-            }
+            },
             SimCommand::CancelConstruction { site_id } => {
                 if let Some(slot) = self.entities.slot_of(site_id) {
                     let pos = self.entities.positions[slot];
@@ -582,7 +748,8 @@ impl SimWorld {
                             archetype_id: ArchetypeId::GROUND_PILE,
                             faction: FactionId(0),
                             owner: OwnerId::None,
-                            flags: EntityFlags::STATIONARY.union(EntityFlags::GROUND_PILE),
+                            flags: EntityFlags::STATIONARY
+                                .union(EntityFlags::GROUND_PILE),
                             pos,
                             yaw: world_geo::Bam16::ZERO,
                             max_speed_units_s: 0,
@@ -591,17 +758,16 @@ impl SimWorld {
                             control_mode: ControlMode::Autonomous,
                             avatar_stance: AvatarStance::HoldAndGuard,
                         });
-                        let _ = self.economy.cancel_construction_spill(site_id, pile_id);
+                        let _ = self
+                            .economy
+                            .cancel_construction_spill(site_id, pile_id);
                     } else {
                         self.economy.construction_sites.remove(&site_id);
                     }
                     self.entities.despawn(site_id);
                 }
-            }
-            SimCommand::CraftHandRecipe {
-                unit_id,
-                recipe_id,
-            } => {
+            },
+            SimCommand::CraftHandRecipe { unit_id, recipe_id } => {
                 if let Some(slot) = self.entities.slot_of(unit_id) {
                     if self
                         .registry
@@ -615,8 +781,10 @@ impl SimWorld {
                                 continue;
                             }
                             if let Some(pslot) = self.entities.slot_of(pid) {
-                                if dist_sq_xz(pos, self.entities.positions[pslot])
-                                    <= HAND_CRAFT_PILE_RANGE_SQ
+                                if dist_sq_xz(
+                                    pos,
+                                    self.entities.positions[pslot],
+                                ) <= HAND_CRAFT_PILE_RANGE_SQ
                                 {
                                     nearby_piles.push(pid);
                                 }
@@ -643,7 +811,7 @@ impl SimWorld {
                         }
                     }
                 }
-            }
+            },
             SimCommand::SetBuildingRecipe {
                 building_id,
                 recipe_id,
@@ -651,12 +819,14 @@ impl SimWorld {
                 if self.entities.slot_of(building_id).is_some()
                     && self.registry.recipe(recipe_id).is_some()
                 {
-                    if let Some(prod) = self.economy.production.get_mut(&building_id) {
+                    if let Some(prod) =
+                        self.economy.production.get_mut(&building_id)
+                    {
                         prod.active_recipe = Some(recipe_id);
                         prod.progress_ticks = 0;
                     }
                 }
-            }
+            },
             SimCommand::RepairTool {
                 unit_id,
                 workbench_id,
@@ -668,21 +838,28 @@ impl SimWorld {
                     let upos = self.entities.positions[uslot];
                     let wpos = self.entities.positions[wslot];
                     if dist_sq_xz(upos, wpos) <= INTERACT_RANGE_SQ {
-                        self.try_repair_unit_tool_near_workbench(unit_id, workbench_id);
+                        self.try_repair_unit_tool_near_workbench(
+                            unit_id,
+                            workbench_id,
+                        );
                     } else {
-                        self.contracts
-                            .release_claims_for_worker(unit_id, &mut self.economy);
+                        self.contracts.release_claims_for_worker(
+                            unit_id,
+                            &mut self.economy,
+                        );
                         self.worker_jobs.insert(
                             unit_id,
                             WorkerJobState {
-                                task: WorkerTask::RepairingAtWorkbench { workbench_id },
+                                task: WorkerTask::RepairingAtWorkbench {
+                                    workbench_id,
+                                },
                                 last_assigned_tick: self.clock.tick,
                             },
                         );
                         self.entities.move_targets[uslot] = Some(wpos);
                     }
                 }
-            }
+            },
             SimCommand::ContextualOrder {
                 mut unit_ids,
                 target_entity,
@@ -690,12 +867,19 @@ impl SimWorld {
             } => {
                 unit_ids.sort();
                 unit_ids.dedup();
-                self.handle_contextual_order(&unit_ids, target_entity, target_pos);
-            }
+                self.handle_contextual_order(
+                    &unit_ids,
+                    target_entity,
+                    target_pos,
+                );
+            },
         }
     }
 
-    fn step_movement(&mut self, terrain: &dyn TerrainQuery) {
+    fn step_movement(
+        &mut self,
+        terrain: &dyn TerrainQuery,
+    ) {
         let len = self.entities.capacity_len();
         if len == 0 {
             return;
@@ -706,7 +890,8 @@ impl SimWorld {
 
         // Reuse scratch buffer for deterministic simultaneous separation.
         self.prev_positions.clear();
-        self.prev_positions.extend_from_slice(&self.entities.positions);
+        self.prev_positions
+            .extend_from_slice(&self.entities.positions);
 
         // Build deterministic SpatialHashGrid over all alive entities.
         self.spatial_hash.clear();
@@ -718,12 +903,14 @@ impl SimWorld {
         self.spatial_hash.finalize();
 
         for i in 0..len {
-            if !self.entities.alive[i] || self.entities.flags[i].is_stationary() {
+            if !self.entities.alive[i] || self.entities.flags[i].is_stationary()
+            {
                 continue;
             }
 
             let cur = self.prev_positions[i];
-            let base_max_speed = self.entities.max_speeds_units_s[i].max(0) as i64;
+            let base_max_speed =
+                self.entities.max_speeds_units_s[i].max(0) as i64;
             let mut has_hitched_cart = false;
             let max_speed = if !self.p0_compat_mode {
                 let id = self.entities.id_at(i);
@@ -759,8 +946,10 @@ impl SimWorld {
                 if let Some(input) = self.entities.direct_inputs[i] {
                     let ix = input.move_dir_q15[0] as i64;
                     let iz = input.move_dir_q15[1] as i64;
-                    let mag_sq = (ix.unsigned_abs() as u128) * (ix.unsigned_abs() as u128)
-                        + (iz.unsigned_abs() as u128) * (iz.unsigned_abs() as u128);
+                    let mag_sq = (ix.unsigned_abs() as u128)
+                        * (ix.unsigned_abs() as u128)
+                        + (iz.unsigned_abs() as u128)
+                            * (iz.unsigned_abs() as u128);
                     let mag = isqrt_u128(mag_sq);
                     if mag > 0 {
                         let denom = if mag > Q15_ONE as u64 {
@@ -768,8 +957,10 @@ impl SimWorld {
                         } else {
                             Q15_ONE as i128
                         };
-                        desired_vx = ((ix as i128 * max_speed as i128) / denom) as i64;
-                        desired_vz = ((iz as i128 * max_speed as i128) / denom) as i64;
+                        desired_vx =
+                            ((ix as i128 * max_speed as i128) / denom) as i64;
+                        desired_vz =
+                            ((iz as i128 * max_speed as i128) / denom) as i64;
                     }
                     self.entities.yaws[i] = input.aim_yaw;
                 }
@@ -784,8 +975,10 @@ impl SimWorld {
                     let dist = isqrt_u128(dist_sq).max(1) as i64;
                     let max_step_speed = dist.saturating_mul(tick_hz);
                     let speed = max_speed.min(max_step_speed);
-                    desired_vx = ((dx as i128 * speed as i128) / dist as i128) as i64;
-                    desired_vz = ((dz as i128 * speed as i128) / dist as i128) as i64;
+                    desired_vx =
+                        ((dx as i128 * speed as i128) / dist as i128) as i64;
+                    desired_vz =
+                        ((dz as i128 * speed as i128) / dist as i128) as i64;
                 }
             }
 
@@ -798,7 +991,9 @@ impl SimWorld {
                     return;
                 }
                 let other = self.prev_positions[j];
-                let min_dist = (radius as i64 + self.entities.radii_units[j] as i64).max(1);
+                let min_dist = (radius as i64
+                    + self.entities.radii_units[j] as i64)
+                    .max(1);
                 let dx = cur.x - other.x;
                 let dz = cur.z - other.z;
                 let d_sq = (dx.unsigned_abs() as u128).pow(2)
@@ -815,11 +1010,11 @@ impl SimWorld {
                             2 => {
                                 sep_x += dir * push_mag;
                                 sep_z -= dir * push_mag;
-                            }
+                            },
                             _ => {
                                 sep_x -= dir * push_mag;
                                 sep_z += dir * push_mag;
-                            }
+                            },
                         }
                     } else {
                         let dist = isqrt_u128(d_sq).max(1) as i64;
@@ -827,7 +1022,8 @@ impl SimWorld {
                         // push = (overlap / min_dist) * (max_speed * 3 / 4)
                         // sep += (d / dist) * push
                         let denom = (min_dist as i128) * (dist as i128) * 4;
-                        let num_scale = (overlap as i128) * (max_speed as i128) * 3;
+                        let num_scale =
+                            (overlap as i128) * (max_speed as i128) * 3;
                         sep_x += ((dx as i128 * num_scale) / denom) as i64;
                         sep_z += ((dz as i128 * num_scale) / denom) as i64;
                     }
@@ -847,8 +1043,8 @@ impl SimWorld {
                 }
 
                 // Clamp velocity magnitude to max_speed.
-                let vel_sq =
-                    (vx.unsigned_abs() as u128).pow(2) + (vz.unsigned_abs() as u128).pow(2);
+                let vel_sq = (vx.unsigned_abs() as u128).pow(2)
+                    + (vz.unsigned_abs() as u128).pow(2);
                 let max_speed_sq = (max_speed as u128) * (max_speed as u128);
                 if vel_sq > max_speed_sq && max_speed > 0 {
                     let vel_len = isqrt_u128(vel_sq).max(1) as i128;
@@ -859,11 +1055,17 @@ impl SimWorld {
 
             let step_x = vx / tick_hz;
             let step_z = vz / tick_hz;
-            if step_x == 0 && step_z == 0 && self.clock.tick > 1 && self.terrain_edits.is_empty() {
-                self.entities.velocities[i] = WorldVel::new(vx as i32, 0, vz as i32);
+            if step_x == 0
+                && step_z == 0
+                && self.clock.tick > 1
+                && self.terrain_edits.is_empty()
+            {
+                self.entities.velocities[i] =
+                    WorldVel::new(vx as i32, 0, vz as i32);
                 continue;
             }
-            let candidate = WorldPos::new(cur.x + step_x, cur.y, cur.z + step_z);
+            let candidate =
+                WorldPos::new(cur.x + step_x, cur.y, cur.z + step_z);
 
             if terrain.is_walkable(candidate, radius) {
                 let ground_y = terrain
@@ -871,12 +1073,17 @@ impl SimWorld {
                     .map_or(candidate.y, |s| s.ground_y);
                 let new_pos = WorldPos::new(candidate.x, ground_y, candidate.z);
                 self.entities.positions[i] = new_pos;
-                self.entities.velocities[i] = WorldVel::new(vx as i32, 0, vz as i32);
-                if control_mode != ControlMode::Possessed && (vx != 0 || vz != 0) {
+                self.entities.velocities[i] =
+                    WorldVel::new(vx as i32, 0, vz as i32);
+                if control_mode != ControlMode::Possessed
+                    && (vx != 0 || vz != 0)
+                {
                     self.entities.yaws[i] = atan2_bam16(vz, vx);
                 }
                 if !self.p0_compat_mode {
-                    if (vx != 0 || vz != 0) && (self.clock.tick + i as u64) % 4 == 0 {
+                    if (vx != 0 || vz != 0)
+                        && (self.clock.tick + i as u64) % 4 == 0
+                    {
                         let wear_delta = if has_hitched_cart { 3 } else { 1 };
                         self.surface_wear.add_wear(new_pos, wear_delta);
                     }
@@ -888,18 +1095,24 @@ impl SimWorld {
                                 .get(&eid)
                                 .and_then(|e| e.hitched_cart)
                             {
-                                if let Some(cslot) = self.entities.slot_of(cart_id) {
+                                if let Some(cslot) =
+                                    self.entities.slot_of(cart_id)
+                                {
                                     let yaw = self.entities.yaws[i];
                                     let (sin_q15, cos_q15) = sin_cos_q15(yaw);
                                     let cx = new_pos.x
-                                        - (cos_q15 as i64 * CART_TRAIL_DIST_FP) / Q15_ONE as i64;
+                                        - (cos_q15 as i64 * CART_TRAIL_DIST_FP)
+                                            / Q15_ONE as i64;
                                     let cz = new_pos.z
-                                        - (sin_q15 as i64 * CART_TRAIL_DIST_FP) / Q15_ONE as i64;
-                                    let cprobe = WorldPos::new(cx, new_pos.y, cz);
+                                        - (sin_q15 as i64 * CART_TRAIL_DIST_FP)
+                                            / Q15_ONE as i64;
+                                    let cprobe =
+                                        WorldPos::new(cx, new_pos.y, cz);
                                     let cy = terrain
                                         .sample_surface(cprobe)
                                         .map_or(new_pos.y, |s| s.ground_y);
-                                    self.entities.positions[cslot] = WorldPos::new(cx, cy, cz);
+                                    self.entities.positions[cslot] =
+                                        WorldPos::new(cx, cy, cz);
                                     self.entities.yaws[cslot] = yaw;
                                 }
                             }
@@ -934,7 +1147,7 @@ impl SimWorld {
             SurfaceTopology::CubeSpherePlanet { radius_mm } => {
                 mix(&mut h, &[1u8]);
                 mix(&mut h, &radius_mm.to_le_bytes());
-            }
+            },
         }
         mix(&mut h, &self.config.sector_size_fp.to_le_bytes());
 
@@ -960,12 +1173,12 @@ impl SimWorld {
                 OwnerId::Faction(f) => {
                     mix(&mut h, &[1u8]);
                     mix(&mut h, &f.0.to_le_bytes());
-                }
+                },
                 OwnerId::Entity(eid) => {
                     mix(&mut h, &[2u8]);
                     mix(&mut h, &eid.index.to_le_bytes());
                     mix(&mut h, &eid.generation.to_le_bytes());
-                }
+                },
             }
             mix(&mut h, &self.entities.flags[i].0.to_le_bytes());
             let p = self.entities.positions[i];
@@ -984,7 +1197,7 @@ impl SimWorld {
                     mix(&mut h, &t.x.to_le_bytes());
                     mix(&mut h, &t.y.to_le_bytes());
                     mix(&mut h, &t.z.to_le_bytes());
-                }
+                },
             }
             mix(&mut h, &self.entities.max_speeds_units_s[i].to_le_bytes());
             mix(&mut h, &self.entities.radii_units[i].to_le_bytes());
@@ -1001,11 +1214,17 @@ impl SimWorld {
                     mix(&mut h, &di.move_dir_q15[0].to_le_bytes());
                     mix(&mut h, &di.move_dir_q15[1].to_le_bytes());
                     mix(&mut h, &di.aim_yaw.0.to_le_bytes());
-                    mix(&mut h, &[di.primary_act as u8, di.secondary_act as u8]);
+                    mix(
+                        &mut h,
+                        &[di.primary_act as u8, di.secondary_act as u8],
+                    );
                     if !self.p0_compat_mode {
-                        mix(&mut h, &[di.interact_act as u8, di.drop_act as u8]);
+                        mix(
+                            &mut h,
+                            &[di.interact_act as u8, di.drop_act as u8],
+                        );
                     }
-                }
+                },
             }
             if !self.p0_compat_mode {
                 mix(&mut h, &[self.entities.lifecycles[i] as u8]);
@@ -1028,7 +1247,10 @@ impl SimWorld {
     /// Any items held in `storage`, `equipment.equipped_tool`, `production` buffers, or
     /// `construction_sites.delivered` are spilled into a physical `GROUND_PILE` at the
     /// entity's position so `verify_mass_conservation()` remains exact.
-    pub fn despawn_entity_conserved(&mut self, id: SimEntityId) -> bool {
+    pub fn despawn_entity_conserved(
+        &mut self,
+        id: SimEntityId,
+    ) -> bool {
         let Some(slot) = self.entities.slot_of(id) else {
             return false;
         };
@@ -1038,12 +1260,15 @@ impl SimWorld {
         // Detach hitch links on both sides.
         if let Some(eq) = self.economy.equipment.get(&id).cloned() {
             if let Some(cart_id) = eq.hitched_cart {
-                if let Some(cart_eq) = self.economy.equipment.get_mut(&cart_id) {
+                if let Some(cart_eq) = self.economy.equipment.get_mut(&cart_id)
+                {
                     cart_eq.hitch_owner = None;
                 }
             }
             if let Some(owner_id) = eq.hitch_owner {
-                if let Some(owner_eq) = self.economy.equipment.get_mut(&owner_id) {
+                if let Some(owner_eq) =
+                    self.economy.equipment.get_mut(&owner_id)
+                {
                     owner_eq.hitched_cart = None;
                 }
             }
@@ -1079,7 +1304,8 @@ impl SimWorld {
             }
         }
         self.economy.deposit_ecology.remove(&id);
-        self.contracts.release_claims_for_worker(id, &mut self.economy);
+        self.contracts
+            .release_claims_for_worker(id, &mut self.economy);
         self.worker_jobs.remove(&id);
         for fi in self.economy.faction_influence.values_mut() {
             fi.direct_squad_members.retain(|&m| m != id);
@@ -1114,16 +1340,27 @@ impl SimWorld {
 
     /// Verify exact integer mass conservation across `MassLedger` and all live physical holdings.
     #[inline]
-    pub fn verify_mass_conservation(&self) -> Result<(), MassConservationError> {
+    pub fn verify_mass_conservation(
+        &self
+    ) -> Result<(), MassConservationError> {
         self.economy.verify_mass_conservation()
     }
 
     /// Convenience helper to query an entity's world position by [`SimEntityId`].
-    pub fn entity_position(&self, id: SimEntityId) -> Option<WorldPos> {
-        self.entities.slot_of(id).map(|i| self.entities.positions[i])
+    pub fn entity_position(
+        &self,
+        id: SimEntityId,
+    ) -> Option<WorldPos> {
+        self.entities
+            .slot_of(id)
+            .map(|i| self.entities.positions[i])
     }
 
-    pub fn init_entity_economy_tables(&mut self, id: SimEntityId, archetype_id: ArchetypeId) {
+    pub fn init_entity_economy_tables(
+        &mut self,
+        id: SimEntityId,
+        archetype_id: ArchetypeId,
+    ) {
         let Some(arch) = self.registry.archetype(archetype_id).cloned() else {
             return;
         };
@@ -1139,14 +1376,13 @@ impl SimWorld {
             self.economy.equipment.entry(id).or_default();
         }
         if let Some(hs) = arch.harvest_spec {
-            self.economy
-                .deposit_ecology
-                .entry(id)
-                .or_insert_with(|| DepositEcologyState {
+            self.economy.deposit_ecology.entry(id).or_insert_with(|| {
+                DepositEcologyState {
                     remaining_yields: hs.yields,
                     growth_accum_units: 0,
                     fruit_regrow_ticks: 0,
-                });
+                }
+            });
         }
         if let Some(ps) = arch.production_spec {
             if !ps.is_hand_craft {
@@ -1157,17 +1393,16 @@ impl SimWorld {
                 } else {
                     None
                 };
-                self.economy
-                    .production
-                    .entry(id)
-                    .or_insert_with(|| ProductionState {
+                self.economy.production.entry(id).or_insert_with(|| {
+                    ProductionState {
                         active_recipe: default_recipe,
                         input_buffer: Vec::new(),
                         output_buffer: Vec::new(),
                         progress_ticks: 0,
                         assigned_workers: Vec::new(),
                         craft_quota: None,
-                    });
+                    }
+                });
             }
         }
     }
@@ -1218,7 +1453,8 @@ impl SimWorld {
                             }
                         }
                     }
-                    if arch.storage_spec.is_some_and(|s| s.is_public_stockpile) {
+                    if arch.storage_spec.is_some_and(|s| s.is_public_stockpile)
+                    {
                         self.stockpile_grid.insert(pos, i as u32);
                         self.stockpile_slots.push(i as u32);
                         if let Some(id) = self.entities.id_at(i) {
@@ -1227,17 +1463,22 @@ impl SimWorld {
                                     let avail = inv.available_to_take(item);
                                     if avail > 0 {
                                         let idx = item.as_u16() as usize;
-                                        self.available_source_item_counts[idx] =
-                                            self.available_source_item_counts[idx]
-                                                .saturating_add(avail);
+                                        self.available_source_item_counts
+                                            [idx] = self
+                                            .available_source_item_counts[idx]
+                                            .saturating_add(avail);
                                     }
                                 }
                             }
                         }
                     }
                     if let Some(em) = arch.emitter_spec {
-                        if em.moisture_floor_q8 > 0 && em.moisture_aura_radius_fp > 0 {
-                            let radius = em.moisture_aura_radius_fp.max(10 * FIXED_SCALE);
+                        if em.moisture_floor_q8 > 0
+                            && em.moisture_aura_radius_fp > 0
+                        {
+                            let radius = em
+                                .moisture_aura_radius_fp
+                                .max(10 * FIXED_SCALE);
                             let floor = em.moisture_floor_q8.max(160);
                             self.well_emitters.push((pos, radius, floor));
                         }
@@ -1250,7 +1491,10 @@ impl SimWorld {
         self.stockpile_grid.finalize();
     }
 
-    fn find_nearest_stockpile(&self, pos: WorldPos) -> Option<SimEntityId> {
+    fn find_nearest_stockpile(
+        &self,
+        pos: WorldPos,
+    ) -> Option<SimEntityId> {
         let mut best: Option<(u128, SimEntityId)> = None;
         self.stockpile_grid.for_each_neighbor_3x3(pos, |slot_u32| {
             let slot = slot_u32 as usize;
@@ -1290,12 +1534,9 @@ impl SimWorld {
         self.pile_grid.for_each_neighbor_3x3(pos, |slot_u32| {
             let slot = slot_u32 as usize;
             if let Some(id) = self.entities.id_at(slot) {
-                if self
-                    .economy
-                    .ground_piles
-                    .get(&id)
-                    .is_some_and(|p| p.stacks.iter().any(|s| s.item() == item && s.amount() > 0))
-                {
+                if self.economy.ground_piles.get(&id).is_some_and(|p| {
+                    p.stacks.iter().any(|s| s.item() == item && s.amount() > 0)
+                }) {
                     let d2 = dist_sq_xz(pos, self.entities.positions[slot]);
                     if best.is_none_or(|(bd, bid, _)| (d2, id) < (bd, bid)) {
                         best = Some((d2, id, true));
@@ -1324,7 +1565,11 @@ impl SimWorld {
         }
         // Fallback scan for distant sources.
         for (&pid, pile) in &self.economy.ground_piles {
-            if pile.stacks.iter().any(|s| s.item() == item && s.amount() > 0) {
+            if pile
+                .stacks
+                .iter()
+                .any(|s| s.item() == item && s.amount() > 0)
+            {
                 if let Some(slot) = self.entities.slot_of(pid) {
                     let d2 = dist_sq_xz(pos, self.entities.positions[slot]);
                     if best.is_none_or(|(bd, bid, _)| (d2, pid) < (bd, bid)) {
@@ -1417,7 +1662,9 @@ impl SimWorld {
     ) -> bool {
         let mut sources = vec![unit_id, workbench_id];
         if let Some(slot) = self.entities.slot_of(workbench_id) {
-            if let Some(sp) = self.find_nearest_stockpile(self.entities.positions[slot]) {
+            if let Some(sp) =
+                self.find_nearest_stockpile(self.entities.positions[slot])
+            {
                 sources.push(sp);
             }
         }
@@ -1433,7 +1680,10 @@ impl SimWorld {
         false
     }
 
-    fn step_possessed_actions(&mut self, terrain: &dyn TerrainQuery) {
+    fn step_possessed_actions(
+        &mut self,
+        terrain: &dyn TerrainQuery,
+    ) {
         let len = self.entities.capacity_len();
         for i in 0..len {
             if !self.entities.alive[i]
@@ -1471,7 +1721,11 @@ impl SimWorld {
         }
     }
 
-    fn handle_possessed_interact(&mut self, unit_id: SimEntityId, pos: WorldPos) {
+    fn handle_possessed_interact(
+        &mut self,
+        unit_id: SimEntityId,
+        pos: WorldPos,
+    ) {
         // Find nearest interactable within INTERACT_RANGE_SQ (2.8m).
         let mut best_pile: Option<(u128, SimEntityId)> = None;
         self.pile_grid.for_each_neighbor_3x3(pos, |slot_u32| {
@@ -1490,7 +1744,9 @@ impl SimWorld {
                 .economy
                 .ground_piles
                 .get(&pile_id)
-                .map(|p| p.stacks.iter().map(|s| (s.item(), s.amount())).collect())
+                .map(|p| {
+                    p.stacks.iter().map(|s| (s.item(), s.amount())).collect()
+                })
                 .unwrap_or_default();
             let cart_id = self
                 .economy
@@ -1578,8 +1834,11 @@ impl SimWorld {
         }
         if self.economy.production.contains_key(&tid) {
             self.deposit_carried_to_production(unit_id, tid);
-            self.economy
-                .transfer_production_output_to_storage(&self.registry, tid, unit_id);
+            self.economy.transfer_production_output_to_storage(
+                &self.registry,
+                tid,
+                unit_id,
+            );
             return;
         }
         // Public stockpile: deposit non-tool resources, or withdraw if carrying none.
@@ -1622,7 +1881,11 @@ impl SimWorld {
         }
     }
 
-    fn toggle_hitch_cart(&mut self, unit_id: SimEntityId, cart_id: SimEntityId) {
+    fn toggle_hitch_cart(
+        &mut self,
+        unit_id: SimEntityId,
+        cart_id: SimEntityId,
+    ) {
         let cur_cart = self
             .economy
             .equipment
@@ -1643,12 +1906,24 @@ impl SimWorld {
                 .and_then(|e| e.hitch_owner)
                 .is_none()
         {
-            self.economy.equipment.entry(unit_id).or_default().hitched_cart = Some(cart_id);
-            self.economy.equipment.entry(cart_id).or_default().hitch_owner = Some(unit_id);
+            self.economy
+                .equipment
+                .entry(unit_id)
+                .or_default()
+                .hitched_cart = Some(cart_id);
+            self.economy
+                .equipment
+                .entry(cart_id)
+                .or_default()
+                .hitch_owner = Some(unit_id);
         }
     }
 
-    fn deposit_carried_to_construction(&mut self, unit_id: SimEntityId, site_id: SimEntityId) {
+    fn deposit_carried_to_construction(
+        &mut self,
+        unit_id: SimEntityId,
+        site_id: SimEntityId,
+    ) {
         let mut carriers = vec![unit_id];
         if let Some(cid) = self
             .economy
@@ -1673,7 +1948,11 @@ impl SimWorld {
                             .map(|s| s.amount())
                             .sum();
                         let miss = req.saturating_sub(del);
-                        if miss > 0 { Some((item, miss)) } else { None }
+                        if miss > 0 {
+                            Some((item, miss))
+                        } else {
+                            None
+                        }
                     })
                     .collect()
             })
@@ -1701,7 +1980,11 @@ impl SimWorld {
         }
     }
 
-    fn deposit_carried_to_production(&mut self, unit_id: SimEntityId, building_id: SimEntityId) {
+    fn deposit_carried_to_production(
+        &mut self,
+        unit_id: SimEntityId,
+        building_id: SimEntityId,
+    ) {
         let needed: Vec<(ItemKind, u32)> = self
             .economy
             .production
@@ -1719,7 +2002,11 @@ impl SimWorld {
                                 .map(|s| s.amount())
                                 .sum();
                             let miss = req.saturating_sub(have);
-                            if miss > 0 { Some((item, miss)) } else { None }
+                            if miss > 0 {
+                                Some((item, miss))
+                            } else {
+                                None
+                            }
                         })
                         .collect(),
                 )
@@ -1733,9 +2020,12 @@ impl SimWorld {
                 .map_or(0, |inv| inv.count_of(item));
             let take = avail.min(miss);
             if take > 0 {
-                let _ = self
-                    .economy
-                    .deliver_to_production_input(unit_id, building_id, item, take);
+                let _ = self.economy.deliver_to_production_input(
+                    unit_id,
+                    building_id,
+                    item,
+                    take,
+                );
             }
         }
     }
@@ -1752,7 +2042,8 @@ impl SimWorld {
             if let Some(slot) = self.entities.slot_of(site_id) {
                 let d2 = dist_sq_xz(pos, self.entities.positions[slot]);
                 if d2 <= INTERACT_RANGE_SQ
-                    && best_site.is_none_or(|(bd, bid)| (d2, site_id) < (bd, bid))
+                    && best_site
+                        .is_none_or(|(bd, bid)| (d2, site_id) < (bd, bid))
                 {
                     best_site = Some((d2, site_id));
                 }
@@ -1760,21 +2051,20 @@ impl SimWorld {
         }
         if let Some((_, site_id)) = best_site {
             self.deposit_carried_to_construction(unit_id, site_id);
-            let all_delivered = self
-                .economy
-                .construction_sites
-                .get(&site_id)
-                .is_some_and(|site| {
-                    site.required.iter().all(|&(item, req)| {
-                        let del: u32 = site
-                            .delivered
-                            .iter()
-                            .filter(|s| s.item() == item)
-                            .map(|s| s.amount())
-                            .sum();
-                        del >= req
-                    })
-                });
+            let all_delivered =
+                self.economy.construction_sites.get(&site_id).is_some_and(
+                    |site| {
+                        site.required.iter().all(|&(item, req)| {
+                            let del: u32 = site
+                                .delivered
+                                .iter()
+                                .filter(|s| s.item() == item)
+                                .map(|s| s.amount())
+                                .sum();
+                            del >= req
+                        })
+                    },
+                );
             if all_delivered {
                 self.apply_construction_work_tick(site_id, 1, terrain);
             }
@@ -1795,15 +2085,21 @@ impl SimWorld {
             }
         });
         if let Some((_, node_id)) = best_node {
-            let mut progress = match self.worker_jobs.get(&unit_id).map(|j| j.task) {
-                Some(WorkerTask::HarvestingNode {
-                    node_id: prev_n,
-                    progress_ticks,
-                    ..
-                }) if prev_n == node_id => progress_ticks,
-                _ => 0,
-            };
-            let done = self.advance_harvest_node(unit_id, node_id, &mut progress, terrain);
+            let mut progress =
+                match self.worker_jobs.get(&unit_id).map(|j| j.task) {
+                    Some(WorkerTask::HarvestingNode {
+                        node_id: prev_n,
+                        progress_ticks,
+                        ..
+                    }) if prev_n == node_id => progress_ticks,
+                    _ => 0,
+                };
+            let done = self.advance_harvest_node(
+                unit_id,
+                node_id,
+                &mut progress,
+                terrain,
+            );
             self.worker_jobs.insert(
                 unit_id,
                 WorkerJobState {
@@ -1863,7 +2159,9 @@ impl SimWorld {
             if let Some(t) = tool {
                 if let Some(tdef) = self.registry.item(t.item()) {
                     if tdef.tool_class == Some(req_tc) && !t.is_broken_tool() {
-                        speed_pm = tdef.effective_work_speed_permille(t.durability()) as u32;
+                        speed_pm = tdef
+                            .effective_work_speed_permille(t.durability())
+                            as u32;
                         used_tool = true;
                     }
                 }
@@ -1889,7 +2187,9 @@ impl SimWorld {
             .deposit_ecology
             .get(&node_id)
             .map(|d| {
-                if arch_id == ArchetypeId::IRON_OUTCROP || arch_id == ArchetypeId::STONE_OUTCROP {
+                if arch_id == ArchetypeId::IRON_OUTCROP
+                    || arch_id == ArchetypeId::STONE_OUTCROP
+                {
                     // Mine 2 units per swing cycle on finite outcrops until exhausted.
                     d.remaining_yields
                         .iter()
@@ -1909,16 +2209,14 @@ impl SimWorld {
 
         for (item, amt) in yields {
             // Try worker storage first, then hitched cart, then a GroundPile at node_pos.
-            let target_storage = if self
-                .economy
-                .storage
-                .get(&worker_id)
-                .is_some_and(|inv| inv.current_mass(&self.registry) < inv.max_mass)
-            {
-                Some(worker_id)
-            } else {
-                cart_id
-            };
+            let target_storage =
+                if self.economy.storage.get(&worker_id).is_some_and(|inv| {
+                    inv.current_mass(&self.registry) < inv.max_mass
+                }) {
+                    Some(worker_id)
+                } else {
+                    cart_id
+                };
 
             let mut fallback_pile = None;
             let res = self.economy.harvest_from_deposit(
@@ -1939,7 +2237,8 @@ impl SimWorld {
                     archetype_id: ArchetypeId::GROUND_PILE,
                     faction: FactionId(0),
                     owner: OwnerId::None,
-                    flags: EntityFlags::STATIONARY.union(EntityFlags::GROUND_PILE),
+                    flags: EntityFlags::STATIONARY
+                        .union(EntityFlags::GROUND_PILE),
                     pos: node_pos,
                     yaw: Bam16::ZERO,
                     max_speed_units_s: 0,
@@ -1983,7 +2282,8 @@ impl SimWorld {
             if let Some(dep_arch) = hs.depleted_archetype {
                 self.entities.archetype_ids[nslot] = dep_arch;
                 if dep_arch == ArchetypeId::EXHAUSTED_VEIN {
-                    self.entities.lifecycles[nslot] = EntityLifecycle::Exhausted;
+                    self.entities.lifecycles[nslot] =
+                        EntityLifecycle::Exhausted;
                 } else if dep_arch == ArchetypeId::TREE_STUMP {
                     if let Some(stump_hs) = self
                         .registry
@@ -2001,7 +2301,9 @@ impl SimWorld {
                     }
                 }
             } else if arch.ecology_spec.is_some_and(|e| !e.is_finite) {
-                if let Some(dep) = self.economy.deposit_ecology.get_mut(&node_id) {
+                if let Some(dep) =
+                    self.economy.deposit_ecology.get_mut(&node_id)
+                {
                     dep.growth_accum_units = 0;
                 }
             } else {
@@ -2012,10 +2314,9 @@ impl SimWorld {
         } else {
             *progress = 0;
             // Continue harvesting multi-yield nodes unless worker storage is full.
-            self.economy
-                .storage
-                .get(&worker_id)
-                .is_some_and(|inv| inv.current_mass(&self.registry) >= inv.max_mass)
+            self.economy.storage.get(&worker_id).is_some_and(|inv| {
+                inv.current_mass(&self.registry) >= inv.max_mass
+            })
         }
     }
 
@@ -2033,13 +2334,15 @@ impl SimWorld {
         let target_arch = self.entities.archetype_ids[slot];
 
         let (need_flatten, hx, hz) = {
-            let Some(site) = self.economy.construction_sites.get(&site_id) else {
+            let Some(site) = self.economy.construction_sites.get(&site_id)
+            else {
                 return;
             };
             let arch = self.registry.archetype(site.target_archetype);
-            let fp = arch.map_or([FIXED_SCALE, FIXED_SCALE, FIXED_SCALE], |a| {
-                a.footprint_half_extents_fp
-            });
+            let fp = arch
+                .map_or([FIXED_SCALE, FIXED_SCALE, FIXED_SCALE], |a| {
+                    a.footprint_half_extents_fp
+                });
             let flatten = arch
                 .and_then(|a| a.build_spec.as_ref())
                 .is_some_and(|b| b.flatten_pad);
@@ -2049,7 +2352,8 @@ impl SimWorld {
         if let Some(site) = self.economy.construction_sites.get_mut(&site_id) {
             if !site.pad_flattened {
                 site.pad_flattened = true;
-                self.entities.lifecycles[slot] = EntityLifecycle::UnderConstruction;
+                self.entities.lifecycles[slot] =
+                    EntityLifecycle::UnderConstruction;
                 if need_flatten {
                     self.terrain_edits.push(TerrainEditOp::FlattenPad {
                         center: pos,
@@ -2057,11 +2361,11 @@ impl SimWorld {
                         target_y: pos.y,
                         yaw,
                     });
-                    self.surface_wear
-                        .set_footprint_wear_min(pos, [hx, hz], 96);
+                    self.surface_wear.set_footprint_wear_min(pos, [hx, hz], 96);
 
                     // Clear overlapping Scatter / TREE_SAPLING / TREE_STUMP inside footprint.
-                    let edge_pos = WorldPos::new(pos.x + hx + FIXED_SCALE, pos.y, pos.z);
+                    let edge_pos =
+                        WorldPos::new(pos.x + hx + FIXED_SCALE, pos.y, pos.z);
                     let mut to_clear = Vec::new();
                     for j in 0..self.entities.capacity_len() {
                         if !self.entities.alive[j] {
@@ -2083,12 +2387,16 @@ impl SimWorld {
                             continue;
                         }
                         let opos = self.entities.positions[j];
-                        if (opos.x - pos.x).abs() <= hx && (opos.z - pos.z).abs() <= hz {
+                        if (opos.x - pos.x).abs() <= hx
+                            && (opos.z - pos.z).abs() <= hz
+                        {
                             to_clear.push(oid);
                         }
                     }
                     for oid in to_clear {
-                        if let Some(dep) = self.economy.deposit_ecology.remove(&oid) {
+                        if let Some(dep) =
+                            self.economy.deposit_ecology.remove(&oid)
+                        {
                             for (item, amt) in dep.remaining_yields {
                                 if amt > 0 {
                                     self.economy
@@ -2114,8 +2422,11 @@ impl SimWorld {
             }
         }
 
-        let completed = if let Some(site) = self.economy.construction_sites.get_mut(&site_id) {
-            site.work_done_ticks = site.work_done_ticks.saturating_add(work_ticks);
+        let completed = if let Some(site) =
+            self.economy.construction_sites.get_mut(&site_id)
+        {
+            site.work_done_ticks =
+                site.work_done_ticks.saturating_add(work_ticks);
             let all_delivered = site.required.iter().all(|&(item, req)| {
                 let del: u32 = site
                     .delivered
@@ -2136,6 +2447,20 @@ impl SimWorld {
                 self.entities.lifecycles[slot] = EntityLifecycle::Active;
             }
             self.init_entity_economy_tables(site_id, target_arch);
+        }
+    }
+
+    fn release_from_direct_squad(
+        &mut self,
+        uid: SimEntityId,
+        slot: usize,
+    ) {
+        if self.entities.control_modes[slot] == ControlMode::DirectSquad {
+            self.entities.control_modes[slot] = ControlMode::Autonomous;
+            let faction = self.entities.factions[slot];
+            if let Some(fi) = self.economy.faction_influence.get_mut(&faction) {
+                fi.direct_squad_members.retain(|&m| m != uid);
+            }
         }
     }
 
@@ -2162,14 +2487,16 @@ impl SimWorld {
 
             let Some(tid) = target_entity else {
                 // Terrain move -> promotes up to retinue_cap (5) into DirectSquad.
-                if self.entities.control_modes[uslot] == ControlMode::Autonomous {
+                if self.entities.control_modes[uslot] == ControlMode::Autonomous
+                {
                     let fi = self
                         .economy
                         .faction_influence
                         .entry(self.entities.factions[uslot])
                         .or_default();
                     if fi.direct_squad_members.len() < fi.retinue_cap as usize {
-                        self.entities.control_modes[uslot] = ControlMode::DirectSquad;
+                        self.entities.control_modes[uslot] =
+                            ControlMode::DirectSquad;
                         if !fi.direct_squad_members.contains(&uid) {
                             fi.direct_squad_members.push(uid);
                         }
@@ -2192,10 +2519,12 @@ impl SimWorld {
             let tpos = self.entities.positions[tslot];
             let tarch = self.entities.archetype_ids[tslot];
 
-            // All entity-targeted ContextualOrders consume 0 DirectSquad slots!
+            // All entity-targeted economic ContextualOrders consume 0 DirectSquad slots
+            // and return DirectSquad workers to ControlMode::Autonomous.
             if tarch == ArchetypeId::HANDCART {
                 if !cart_assigned {
                     cart_assigned = true;
+                    self.release_from_direct_squad(uid, uslot);
                     self.worker_jobs.insert(
                         uid,
                         WorkerJobState {
@@ -2208,6 +2537,7 @@ impl SimWorld {
             } else if self.economy.deposit_ecology.contains_key(&tid)
                 && self.entities.lifecycles[tslot] == EntityLifecycle::Active
             {
+                self.release_from_direct_squad(uid, uslot);
                 self.worker_jobs.insert(
                     uid,
                     WorkerJobState {
@@ -2228,6 +2558,7 @@ impl SimWorld {
                     .get(&tid)
                     .and_then(|p| p.stacks.first().copied())
                 {
+                    self.release_from_direct_squad(uid, uslot);
                     let dest = self
                         .find_needing_destination_for_item(tpos, first.item())
                         .or_else(|| self.find_nearest_stockpile(tpos));
@@ -2246,21 +2577,25 @@ impl SimWorld {
                     );
                     self.entities.move_targets[uslot] = Some(tpos);
                 }
-            } else if let Some(site) = self.economy.construction_sites.get(&tid).cloned() {
+            } else if let Some(site) =
+                self.economy.construction_sites.get(&tid).cloned()
+            {
+                self.release_from_direct_squad(uid, uslot);
                 // Check if worker carries any needed item or needs to fetch it.
-                let missing: Option<(ItemKind, u32)> = site.required.iter().find_map(|&(k, req)| {
-                    let del: u32 = site
-                        .delivered
-                        .iter()
-                        .filter(|s| s.item() == k)
-                        .map(|s| s.amount())
-                        .sum();
-                    if req > del {
-                        Some((k, req - del))
-                    } else {
-                        None
-                    }
-                });
+                let missing: Option<(ItemKind, u32)> =
+                    site.required.iter().find_map(|&(k, req)| {
+                        let del: u32 = site
+                            .delivered
+                            .iter()
+                            .filter(|s| s.item() == k)
+                            .map(|s| s.amount())
+                            .sum();
+                        if req > del {
+                            Some((k, req - del))
+                        } else {
+                            None
+                        }
+                    });
                 if let Some((item, qty)) = missing {
                     let carried = self
                         .economy
@@ -2281,7 +2616,8 @@ impl SimWorld {
                             },
                         );
                         self.entities.move_targets[uslot] = Some(tpos);
-                    } else if let Some((src, _)) = self.find_nearest_source_with_item(tpos, item)
+                    } else if let Some((src, _)) =
+                        self.find_nearest_source_with_item(tpos, item)
                     {
                         let spos = self.entity_position(src).unwrap_or(tpos);
                         self.worker_jobs.insert(
@@ -2298,6 +2634,15 @@ impl SimWorld {
                             },
                         );
                         self.entities.move_targets[uslot] = Some(spos);
+                    } else {
+                        self.worker_jobs.insert(
+                            uid,
+                            WorkerJobState {
+                                task: WorkerTask::Idle,
+                                last_assigned_tick: tick,
+                            },
+                        );
+                        self.entities.move_targets[uslot] = Some(tpos);
                     }
                 } else {
                     self.worker_jobs.insert(
@@ -2313,16 +2658,48 @@ impl SimWorld {
                     self.entities.move_targets[uslot] = Some(tpos);
                 }
             } else if self.economy.production.contains_key(&tid) {
-                self.worker_jobs.insert(
-                    uid,
-                    WorkerJobState {
-                        task: WorkerTask::OperatingBuilding {
-                            building_id: tid,
-                            contract_id: None,
+                self.release_from_direct_squad(uid, uslot);
+                let is_idle_workbench = tarch == ArchetypeId::WORKBENCH
+                    && self
+                        .economy
+                        .production
+                        .get(&tid)
+                        .is_some_and(|p| p.active_recipe.is_none());
+                let has_damaged_tool = self
+                    .economy
+                    .equipment
+                    .get(&uid)
+                    .and_then(|eq| eq.equipped_tool.as_ref())
+                    .is_some_and(|tool| {
+                        let max_dur = self
+                            .registry
+                            .item(tool.item())
+                            .and_then(|d| d.max_durability)
+                            .unwrap_or(0);
+                        tool.durability().is_some_and(|d| d < max_dur)
+                    });
+                if is_idle_workbench && has_damaged_tool {
+                    self.worker_jobs.insert(
+                        uid,
+                        WorkerJobState {
+                            task: WorkerTask::RepairingAtWorkbench {
+                                workbench_id: tid,
+                            },
+                            last_assigned_tick: tick,
                         },
-                        last_assigned_tick: tick,
-                    },
-                );
+                    );
+                } else {
+                    self.worker_jobs.insert(
+                        uid,
+                        WorkerJobState {
+                            task: WorkerTask::OperatingBuilding {
+                                building_id: tid,
+                                contract_id: None,
+                            },
+                            last_assigned_tick: tick,
+                        },
+                    );
+                }
                 self.entities.move_targets[uslot] = Some(tpos);
             } else if self
                 .registry
@@ -2330,11 +2707,11 @@ impl SimWorld {
                 .and_then(|a| a.storage_spec)
                 .is_some_and(|s| s.is_public_stockpile)
             {
-                if let Some(first) = self
-                    .economy
-                    .storage
-                    .get(&uid)
-                    .and_then(|inv| inv.slots.iter().find(|s| !s.item().is_tool()).copied())
+                self.release_from_direct_squad(uid, uslot);
+                if let Some(first) =
+                    self.economy.storage.get(&uid).and_then(|inv| {
+                        inv.slots.iter().find(|s| !s.item().is_tool()).copied()
+                    })
                 {
                     self.worker_jobs.insert(
                         uid,
@@ -2348,8 +2725,16 @@ impl SimWorld {
                             last_assigned_tick: tick,
                         },
                     );
-                    self.entities.move_targets[uslot] = Some(tpos);
+                } else {
+                    self.worker_jobs.insert(
+                        uid,
+                        WorkerJobState {
+                            task: WorkerTask::Idle,
+                            last_assigned_tick: tick,
+                        },
+                    );
                 }
+                self.entities.move_targets[uslot] = Some(tpos);
             }
         }
     }
@@ -2385,10 +2770,15 @@ impl SimWorld {
         best.map(|(_, id)| id)
     }
 
-    fn step_worker_jobs(&mut self, terrain: &dyn TerrainQuery, current_tick: u64) {
+    fn step_worker_jobs(
+        &mut self,
+        terrain: &dyn TerrainQuery,
+        current_tick: u64,
+    ) {
         let len = self.entities.capacity_len();
         for i in 0..len {
-            if !self.entities.alive[i] || self.entities.flags[i].is_stationary() {
+            if !self.entities.alive[i] || self.entities.flags[i].is_stationary()
+            {
                 continue;
             }
             if self.entities.control_modes[i] != ControlMode::Autonomous {
@@ -2405,12 +2795,18 @@ impl SimWorld {
 
             match task {
                 WorkerTask::Idle => {
-                    if self.entities.avatar_stances[i] != AvatarStance::HoldAndGuard
+                    if self.entities.avatar_stances[i]
+                        != AvatarStance::HoldAndGuard
                         && (current_tick + i as u64) % 8 == 0
                     {
-                        self.assign_autonomous_job(worker_id, i, pos, current_tick);
+                        self.assign_autonomous_job(
+                            worker_id,
+                            i,
+                            pos,
+                            current_tick,
+                        );
                     }
-                }
+                },
                 WorkerTask::MovingToPickup {
                     source,
                     item,
@@ -2419,8 +2815,10 @@ impl SimWorld {
                     contract_id,
                 } => {
                     let Some(spos) = self.entity_position(source) else {
-                        self.contracts
-                            .release_claims_for_worker(worker_id, &mut self.economy);
+                        self.contracts.release_claims_for_worker(
+                            worker_id,
+                            &mut self.economy,
+                        );
                         self.worker_jobs.insert(
                             worker_id,
                             WorkerJobState {
@@ -2453,13 +2851,14 @@ impl SimWorld {
                                 .get(&worker_id)
                                 .and_then(|e| e.hitched_cart)
                             {
-                                picked += self.economy.transfer_pile_to_storage(
-                                    &self.registry,
-                                    source,
-                                    cid,
-                                    item,
-                                    qty - picked,
-                                );
+                                picked +=
+                                    self.economy.transfer_pile_to_storage(
+                                        &self.registry,
+                                        source,
+                                        cid,
+                                        item,
+                                        qty - picked,
+                                    );
                             }
                         }
                         if self
@@ -2495,7 +2894,8 @@ impl SimWorld {
                     }
 
                     if picked > 0 {
-                        let final_dest = dest.or_else(|| self.find_nearest_stockpile(pos));
+                        let final_dest =
+                            dest.or_else(|| self.find_nearest_stockpile(pos));
                         if let Some(d_id) = final_dest {
                             if let Some(dpos) = self.entity_position(d_id) {
                                 self.worker_jobs.insert(
@@ -2515,8 +2915,10 @@ impl SimWorld {
                             }
                         }
                     }
-                    self.contracts
-                        .release_claims_for_worker(worker_id, &mut self.economy);
+                    self.contracts.release_claims_for_worker(
+                        worker_id,
+                        &mut self.economy,
+                    );
                     self.worker_jobs.insert(
                         worker_id,
                         WorkerJobState {
@@ -2524,7 +2926,7 @@ impl SimWorld {
                             last_assigned_tick: current_tick,
                         },
                     );
-                }
+                },
                 WorkerTask::MovingToDeliver {
                     dest,
                     item,
@@ -2532,8 +2934,10 @@ impl SimWorld {
                     contract_id: _,
                 } => {
                     let Some(dpos) = self.entity_position(dest) else {
-                        self.contracts
-                            .release_claims_for_worker(worker_id, &mut self.economy);
+                        self.contracts.release_claims_for_worker(
+                            worker_id,
+                            &mut self.economy,
+                        );
                         self.worker_jobs.insert(
                             worker_id,
                             WorkerJobState {
@@ -2570,13 +2974,13 @@ impl SimWorld {
                             continue;
                         }
                         if self.economy.construction_sites.contains_key(&dest) {
-                            let _ = self
-                                .economy
-                                .deliver_to_construction(carrier, dest, item, amt);
+                            let _ = self.economy.deliver_to_construction(
+                                carrier, dest, item, amt,
+                            );
                         } else if self.economy.production.contains_key(&dest) {
-                            let _ = self
-                                .economy
-                                .deliver_to_production_input(carrier, dest, item, amt);
+                            let _ = self.economy.deliver_to_production_input(
+                                carrier, dest, item, amt,
+                            );
                         } else if self.economy.storage.contains_key(&dest) {
                             let _ = self.economy.transfer_storage_to_storage(
                                 &self.registry,
@@ -2587,8 +2991,10 @@ impl SimWorld {
                             );
                         }
                     }
-                    self.contracts
-                        .release_claims_for_worker(worker_id, &mut self.economy);
+                    self.contracts.release_claims_for_worker(
+                        worker_id,
+                        &mut self.economy,
+                    );
                     self.worker_jobs.insert(
                         worker_id,
                         WorkerJobState {
@@ -2596,11 +3002,13 @@ impl SimWorld {
                             last_assigned_tick: current_tick,
                         },
                     );
-                }
+                },
                 WorkerTask::WorkingSite { site_id, .. } => {
                     let Some(spos) = self.entity_position(site_id) else {
-                        self.contracts
-                            .release_claims_for_worker(worker_id, &mut self.economy);
+                        self.contracts.release_claims_for_worker(
+                            worker_id,
+                            &mut self.economy,
+                        );
                         self.worker_jobs.insert(
                             worker_id,
                             WorkerJobState {
@@ -2611,8 +3019,10 @@ impl SimWorld {
                         continue;
                     };
                     if !self.economy.construction_sites.contains_key(&site_id) {
-                        self.contracts
-                            .release_claims_for_worker(worker_id, &mut self.economy);
+                        self.contracts.release_claims_for_worker(
+                            worker_id,
+                            &mut self.economy,
+                        );
                         self.worker_jobs.insert(
                             worker_id,
                             WorkerJobState {
@@ -2630,8 +3040,10 @@ impl SimWorld {
                     }
                     self.apply_construction_work_tick(site_id, 1, terrain);
                     if !self.economy.construction_sites.contains_key(&site_id) {
-                        self.contracts
-                            .release_claims_for_worker(worker_id, &mut self.economy);
+                        self.contracts.release_claims_for_worker(
+                            worker_id,
+                            &mut self.economy,
+                        );
                         self.worker_jobs.insert(
                             worker_id,
                             WorkerJobState {
@@ -2640,7 +3052,7 @@ impl SimWorld {
                             },
                         );
                     }
-                }
+                },
                 WorkerTask::HarvestingNode {
                     node_id,
                     mut progress_ticks,
@@ -2648,8 +3060,10 @@ impl SimWorld {
                     contract_id,
                 } => {
                     let Some(npos) = self.entity_position(node_id) else {
-                        self.contracts
-                            .release_claims_for_worker(worker_id, &mut self.economy);
+                        self.contracts.release_claims_for_worker(
+                            worker_id,
+                            &mut self.economy,
+                        );
                         self.worker_jobs.insert(
                             worker_id,
                             WorkerJobState {
@@ -2665,23 +3079,40 @@ impl SimWorld {
                         }
                         continue;
                     }
-                    let done =
-                        self.advance_harvest_node(worker_id, node_id, &mut progress_ticks, terrain);
+                    let done = self.advance_harvest_node(
+                        worker_id,
+                        node_id,
+                        &mut progress_ticks,
+                        terrain,
+                    );
                     if done {
-                        self.contracts
-                            .release_claims_for_worker(worker_id, &mut self.economy);
+                        self.contracts.release_claims_for_worker(
+                            worker_id,
+                            &mut self.economy,
+                        );
                         if auto_haul {
-                            if let Some(first) = self
-                                .economy
-                                .storage
-                                .get(&worker_id)
-                                .and_then(|inv| inv.slots.iter().find(|s| !s.item().is_tool()).copied())
+                            if let Some(first) =
+                                self.economy.storage.get(&worker_id).and_then(
+                                    |inv| {
+                                        inv.slots
+                                            .iter()
+                                            .find(|s| !s.item().is_tool())
+                                            .copied()
+                                    },
+                                )
                             {
                                 let dest = self
-                                    .find_needing_destination_for_item(pos, first.item())
-                                    .or_else(|| self.find_nearest_stockpile(pos));
+                                    .find_needing_destination_for_item(
+                                        pos,
+                                        first.item(),
+                                    )
+                                    .or_else(|| {
+                                        self.find_nearest_stockpile(pos)
+                                    });
                                 if let Some(d_id) = dest {
-                                    if let Some(dpos) = self.entity_position(d_id) {
+                                    if let Some(dpos) =
+                                        self.entity_position(d_id)
+                                    {
                                         self.worker_jobs.insert(
                                             worker_id,
                                             WorkerJobState {
@@ -2694,7 +3125,8 @@ impl SimWorld {
                                                 last_assigned_tick: current_tick,
                                             },
                                         );
-                                        self.entities.move_targets[i] = Some(dpos);
+                                        self.entities.move_targets[i] =
+                                            Some(dpos);
                                         continue;
                                     }
                                 }
@@ -2721,11 +3153,13 @@ impl SimWorld {
                             },
                         );
                     }
-                }
+                },
                 WorkerTask::OperatingBuilding { building_id, .. } => {
                     let Some(bpos) = self.entity_position(building_id) else {
-                        self.contracts
-                            .release_claims_for_worker(worker_id, &mut self.economy);
+                        self.contracts.release_claims_for_worker(
+                            worker_id,
+                            &mut self.economy,
+                        );
                         self.worker_jobs.insert(
                             worker_id,
                             WorkerJobState {
@@ -2741,15 +3175,19 @@ impl SimWorld {
                         }
                         continue;
                     }
-                    if let Some(prod) = self.economy.production.get_mut(&building_id) {
+                    if let Some(prod) =
+                        self.economy.production.get_mut(&building_id)
+                    {
                         if !prod.assigned_workers.contains(&worker_id) {
                             prod.assigned_workers.push(worker_id);
                         }
                         // If recipe finished or no active recipe, release worker.
                         if prod.active_recipe.is_none() {
                             prod.assigned_workers.retain(|&w| w != worker_id);
-                            self.contracts
-                                .release_claims_for_worker(worker_id, &mut self.economy);
+                            self.contracts.release_claims_for_worker(
+                                worker_id,
+                                &mut self.economy,
+                            );
                             self.worker_jobs.insert(
                                 worker_id,
                                 WorkerJobState {
@@ -2759,7 +3197,7 @@ impl SimWorld {
                             );
                         }
                     }
-                }
+                },
                 WorkerTask::HitchingCart { cart_id } => {
                     let Some(cpos) = self.entity_position(cart_id) else {
                         self.worker_jobs.insert(
@@ -2785,7 +3223,7 @@ impl SimWorld {
                             last_assigned_tick: current_tick,
                         },
                     );
-                }
+                },
                 WorkerTask::RepairingAtWorkbench { workbench_id } => {
                     let Some(wpos) = self.entity_position(workbench_id) else {
                         self.worker_jobs.insert(
@@ -2803,7 +3241,10 @@ impl SimWorld {
                         }
                         continue;
                     }
-                    self.try_repair_unit_tool_near_workbench(worker_id, workbench_id);
+                    self.try_repair_unit_tool_near_workbench(
+                        worker_id,
+                        workbench_id,
+                    );
                     self.worker_jobs.insert(
                         worker_id,
                         WorkerJobState {
@@ -2811,7 +3252,7 @@ impl SimWorld {
                             last_assigned_tick: current_tick,
                         },
                     );
-                }
+                },
             }
         }
     }
@@ -2824,11 +3265,10 @@ impl SimWorld {
         current_tick: u64,
     ) {
         // 1. If worker already carries non-tool resources and there is a needing site/stockpile, deliver!
-        if let Some(first) = self
-            .economy
-            .storage
-            .get(&worker_id)
-            .and_then(|inv| inv.slots.iter().find(|s| !s.item().is_tool()).copied())
+        if let Some(first) =
+            self.economy.storage.get(&worker_id).and_then(|inv| {
+                inv.slots.iter().find(|s| !s.item().is_tool()).copied()
+            })
         {
             let dest = self
                 .find_needing_destination_for_item(worker_pos, first.item())
@@ -2854,8 +3294,13 @@ impl SimWorld {
         }
 
         // 2. Pick highest-utility unclaimed contract from ContractLedger.
-        let mut best_contract: Option<(i64, usize, crate::contracts::ContractId, ContractKind, WorldPos)> =
-            None;
+        let mut best_contract: Option<(
+            i64,
+            usize,
+            crate::contracts::ContractId,
+            ContractKind,
+            WorldPos,
+        )> = None;
         for (idx, &(cid, kind, target_pos, prio_score, claimed)) in
             self.unclaimed_contracts.iter().enumerate()
         {
@@ -2870,9 +3315,9 @@ impl SimWorld {
             // Check source availability for Haul contracts before claiming.
             let feasible = match kind {
                 ContractKind::HaulToConstruction { item, .. }
-                | ContractKind::HaulToProduction { item, .. } => {
-                    self.available_source_item_counts[item.as_u16() as usize] > 0
-                }
+                | ContractKind::HaulToProduction { item, .. } =>
+                    self.available_source_item_counts[item.as_u16() as usize]
+                        > 0,
                 _ => true,
             };
             if !feasible {
@@ -2881,7 +3326,8 @@ impl SimWorld {
             let d2 = dist_sq_xz(worker_pos, target_pos);
             if let Some((best_score, _, _, _, _)) = best_contract {
                 let max_dist_m = (prio_score - best_score) as u128;
-                let max_d_fp = (max_dist_m + 1).saturating_mul(FIXED_SCALE as u128);
+                let max_d_fp =
+                    (max_dist_m + 1).saturating_mul(FIXED_SCALE as u128);
                 if d2 > max_d_fp.saturating_mul(max_d_fp) {
                     continue;
                 }
@@ -2902,20 +3348,32 @@ impl SimWorld {
                     item,
                     qty_needed,
                 } => {
-                    if let Some((src, is_pile)) = self.find_nearest_source_with_item(worker_pos, item)
+                    if let Some((src, is_pile)) =
+                        self.find_nearest_source_with_item(worker_pos, item)
                     {
                         self.unclaimed_contracts[uc_idx].4 = true;
                         let rqty = qty_needed.min(4);
                         self.contracts.claim(cid, worker_id, Some(src), rqty);
                         if !is_pile {
-                            if let Some(inv) = self.economy.storage.get_mut(&src) {
-                                *inv.reserved_out.entry(item).or_default() += rqty;
+                            if let Some(inv) =
+                                self.economy.storage.get_mut(&src)
+                            {
+                                *inv.reserved_out.entry(item).or_default() +=
+                                    rqty;
                                 let idx = item.as_u16() as usize;
-                                self.available_source_item_counts[idx] =
-                                    self.available_source_item_counts[idx].saturating_sub(rqty);
+                                self.available_source_item_counts[idx] = self
+                                    .available_source_item_counts[idx]
+                                    .saturating_sub(rqty);
                             }
-                            if let Some(site) = self.economy.construction_sites.get_mut(&site_id) {
-                                *site.reserved_incoming.entry(item).or_default() += rqty;
+                            if let Some(site) = self
+                                .economy
+                                .construction_sites
+                                .get_mut(&site_id)
+                            {
+                                *site
+                                    .reserved_incoming
+                                    .entry(item)
+                                    .or_default() += rqty;
                             }
                         }
                         let spos = self.entity_position(src).unwrap_or(tpos);
@@ -2935,7 +3393,7 @@ impl SimWorld {
                         self.entities.move_targets[worker_slot] = Some(spos);
                         return;
                     }
-                }
+                },
                 ContractKind::BuildStructure { site_id } => {
                     self.unclaimed_contracts[uc_idx].4 = true;
                     self.contracts.claim(cid, worker_id, None, 0);
@@ -2951,23 +3409,28 @@ impl SimWorld {
                     );
                     self.entities.move_targets[worker_slot] = Some(tpos);
                     return;
-                }
+                },
                 ContractKind::HaulToProduction {
                     building_id,
                     item,
                     qty_needed,
                 } => {
-                    if let Some((src, is_pile)) = self.find_nearest_source_with_item(worker_pos, item)
+                    if let Some((src, is_pile)) =
+                        self.find_nearest_source_with_item(worker_pos, item)
                     {
                         self.unclaimed_contracts[uc_idx].4 = true;
                         let rqty = qty_needed.min(4);
                         self.contracts.claim(cid, worker_id, Some(src), rqty);
                         if !is_pile {
-                            if let Some(inv) = self.economy.storage.get_mut(&src) {
-                                *inv.reserved_out.entry(item).or_default() += rqty;
+                            if let Some(inv) =
+                                self.economy.storage.get_mut(&src)
+                            {
+                                *inv.reserved_out.entry(item).or_default() +=
+                                    rqty;
                                 let idx = item.as_u16() as usize;
-                                self.available_source_item_counts[idx] =
-                                    self.available_source_item_counts[idx].saturating_sub(rqty);
+                                self.available_source_item_counts[idx] = self
+                                    .available_source_item_counts[idx]
+                                    .saturating_sub(rqty);
                             }
                         }
                         let spos = self.entity_position(src).unwrap_or(tpos);
@@ -2987,7 +3450,7 @@ impl SimWorld {
                         self.entities.move_targets[worker_slot] = Some(spos);
                         return;
                     }
-                }
+                },
                 ContractKind::OperateProduction { building_id } => {
                     self.unclaimed_contracts[uc_idx].4 = true;
                     self.contracts.claim(cid, worker_id, None, 0);
@@ -3003,7 +3466,7 @@ impl SimWorld {
                     );
                     self.entities.move_targets[worker_slot] = Some(tpos);
                     return;
-                }
+                },
                 ContractKind::ClearGroundPile { pile_id, item } => {
                     if let Some(dest) = self.find_nearest_stockpile(tpos) {
                         self.unclaimed_contracts[uc_idx].4 = true;
@@ -3024,7 +3487,7 @@ impl SimWorld {
                         self.entities.move_targets[worker_slot] = Some(tpos);
                         return;
                     }
-                }
+                },
                 ContractKind::HarvestTarget { node_id } => {
                     self.unclaimed_contracts[uc_idx].4 = true;
                     self.contracts.claim(cid, worker_id, None, 0);
@@ -3042,12 +3505,15 @@ impl SimWorld {
                     );
                     self.entities.move_targets[worker_slot] = Some(tpos);
                     return;
-                }
+                },
             }
         }
     }
 
-    fn compute_well_moisture_at(&self, pos: WorldPos) -> u8 {
+    fn compute_well_moisture_at(
+        &self,
+        pos: WorldPos,
+    ) -> u8 {
         let mut best = 0u8;
         for &(wpos, radius, floor) in &self.well_emitters {
             let r_sq = (radius as u128) * (radius as u128);
@@ -3058,24 +3524,35 @@ impl SimWorld {
         best
     }
 
-    fn compute_u128_growth_q10(&self, pos: WorldPos, terrain: &dyn TerrainQuery) -> u32 {
+    fn compute_u128_growth_q10(
+        &self,
+        pos: WorldPos,
+        terrain: &dyn TerrainQuery,
+    ) -> u32 {
         let Some(sample) = terrain.sample_surface(pos) else {
             return 0;
         };
         let well_moisture_q8 = self.compute_well_moisture_at(pos);
-        let depth_pm = ((sample.soil_depth_q8 as u128 * 1000) / 384).clamp(400, 1200);
-        let fert_pm = ((sample.soil_fertility_q8 as u128 * 1000) / 200).clamp(200, 1250);
+        let depth_pm =
+            ((sample.soil_depth_q8 as u128 * 1000) / 384).clamp(400, 1200);
+        let fert_pm =
+            ((sample.soil_fertility_q8 as u128 * 1000) / 200).clamp(200, 1250);
         let eff_moist = sample.moisture_q8.max(well_moisture_q8);
         let moist_pm = ((eff_moist as u128 * 1000) / 180).clamp(300, 1250);
         let season_pm = self.multipliers.seasonal_growth_permille as u128;
-        let growth_q10 =
-            (1024u128 * season_pm * depth_pm * fert_pm * moist_pm) / 1_000_000_000_000u128;
+        let growth_q10 = (1024u128 * season_pm * depth_pm * fert_pm * moist_pm)
+            / 1_000_000_000_000u128;
         growth_q10 as u32
     }
 
-    fn step_production_and_ecology(&mut self, terrain: &dyn TerrainQuery, _current_tick: u64) {
+    fn step_production_and_ecology(
+        &mut self,
+        terrain: &dyn TerrainQuery,
+        _current_tick: u64,
+    ) {
         // 1. Production buildings & FarmPlots.
-        let prod_ids: Vec<SimEntityId> = self.economy.production.keys().copied().collect();
+        let prod_ids: Vec<SimEntityId> =
+            self.economy.production.keys().copied().collect();
         for bid in prod_ids {
             let Some(slot) = self.entities.slot_of(bid) else {
                 continue;
@@ -3128,14 +3605,16 @@ impl SimWorld {
                 let threshold_q10 = rec.work_ticks.saturating_mul(1024);
                 let mut completed = false;
                 if let Some(prod) = self.economy.production.get_mut(&bid) {
-                    prod.progress_ticks = prod.progress_ticks.saturating_add(g_q10);
+                    prod.progress_ticks =
+                        prod.progress_ticks.saturating_add(g_q10);
                     if prod.progress_ticks >= threshold_q10 {
                         prod.progress_ticks = 0;
                         completed = true;
                     }
                 }
                 if completed {
-                    if let Some(mut prod) = self.economy.production.remove(&bid) {
+                    if let Some(mut prod) = self.economy.production.remove(&bid)
+                    {
                         let _ = self.economy.execute_recipe(
                             &self.registry,
                             rid,
@@ -3156,7 +3635,8 @@ impl SimWorld {
                 }
                 if completed {
                     let mut spawned_arch = None;
-                    if let Some(mut prod) = self.economy.production.remove(&bid) {
+                    if let Some(mut prod) = self.economy.production.remove(&bid)
+                    {
                         if self
                             .economy
                             .execute_recipe(
@@ -3178,18 +3658,25 @@ impl SimWorld {
                         self.economy.production.insert(bid, prod);
                     }
                     if let Some(s_arch) = spawned_arch {
-                        let mut spawn_pos = WorldPos::new(pos.x + 2 * FIXED_SCALE, pos.y, pos.z);
-                        if let Some(sample) = terrain.sample_surface(spawn_pos) {
+                        let mut spawn_pos = WorldPos::new(
+                            pos.x + 2 * FIXED_SCALE,
+                            pos.y,
+                            pos.z,
+                        );
+                        if let Some(sample) = terrain.sample_surface(spawn_pos)
+                        {
                             spawn_pos.y = sample.ground_y;
                         }
-                        let sector_id = self
-                            .config
-                            .topology
-                            .sector_id_of(spawn_pos, self.config.sector_size_fp);
+                        let sector_id = self.config.topology.sector_id_of(
+                            spawn_pos,
+                            self.config.sector_size_fp,
+                        );
                         let new_id = self.entities.spawn(EntitySpawnSpec {
                             archetype_id: s_arch,
                             faction: self.entities.factions[slot],
-                            owner: OwnerId::Faction(self.entities.factions[slot]),
+                            owner: OwnerId::Faction(
+                                self.entities.factions[slot],
+                            ),
                             flags: EntityFlags::MOBILE,
                             pos: spawn_pos,
                             yaw: Bam16::ZERO,
@@ -3206,7 +3693,8 @@ impl SimWorld {
         }
 
         // 2. Ecological growth & regrowth (TREE_SAPLING, TREE_STUMP, BERRY_BUSH, REEDS).
-        let eco_ids: Vec<SimEntityId> = self.economy.deposit_ecology.keys().copied().collect();
+        let eco_ids: Vec<SimEntityId> =
+            self.economy.deposit_ecology.keys().copied().collect();
         for eid in eco_ids {
             let Some(slot) = self.entities.slot_of(eid) else {
                 continue;
@@ -3218,22 +3706,25 @@ impl SimWorld {
             let pos = self.entities.positions[slot];
 
             if arch_id == ArchetypeId::TREE_STUMP {
-                let should_check = self
-                    .economy
-                    .deposit_ecology
-                    .get_mut(&eid)
-                    .is_some_and(|dep| {
-                        dep.growth_accum_units = dep.growth_accum_units.saturating_add(1);
-                        dep.growth_accum_units >= 2400
-                    });
+                let should_check =
+                    self.economy.deposit_ecology.get_mut(&eid).is_some_and(
+                        |dep| {
+                            dep.growth_accum_units =
+                                dep.growth_accum_units.saturating_add(1);
+                            dep.growth_accum_units >= 2400
+                        },
+                    );
                 if should_check {
                     let has_parent = self.has_mature_tree_within_12m(pos);
                     let deep_soil = terrain
                         .sample_surface(pos)
                         .is_some_and(|s| s.soil_depth_q8 >= 96);
                     if has_parent && deep_soil {
-                        self.entities.archetype_ids[slot] = ArchetypeId::TREE_SAPLING;
-                        if let Some(dep) = self.economy.deposit_ecology.get_mut(&eid) {
+                        self.entities.archetype_ids[slot] =
+                            ArchetypeId::TREE_SAPLING;
+                        if let Some(dep) =
+                            self.economy.deposit_ecology.get_mut(&eid)
+                        {
                             dep.growth_accum_units = 0;
                             dep.remaining_yields.clear();
                         }
@@ -3242,9 +3733,11 @@ impl SimWorld {
             } else if arch_id == ArchetypeId::TREE_SAPLING {
                 let g_q10 = self.compute_u128_growth_q10(pos, terrain);
                 if let Some(dep) = self.economy.deposit_ecology.get_mut(&eid) {
-                    dep.growth_accum_units = dep.growth_accum_units.saturating_add(g_q10);
+                    dep.growth_accum_units =
+                        dep.growth_accum_units.saturating_add(g_q10);
                     if dep.growth_accum_units >= 2400 * 1024 {
-                        self.entities.archetype_ids[slot] = ArchetypeId::TIMBER_TREE;
+                        self.entities.archetype_ids[slot] =
+                            ArchetypeId::TIMBER_TREE;
                         dep.growth_accum_units = 0;
                         if let Some(hs) = self
                             .registry
@@ -3255,7 +3748,9 @@ impl SimWorld {
                         }
                     }
                 }
-            } else if arch_id == ArchetypeId::BERRY_BUSH || arch_id == ArchetypeId::REEDS {
+            } else if arch_id == ArchetypeId::BERRY_BUSH
+                || arch_id == ArchetypeId::REEDS
+            {
                 let needs_regrow = self
                     .economy
                     .deposit_ecology
@@ -3268,12 +3763,18 @@ impl SimWorld {
                         .and_then(|a| a.ecology_spec)
                     {
                         let g_q10 = self.compute_u128_growth_q10(pos, terrain);
-                        if let Some(dep) = self.economy.deposit_ecology.get_mut(&eid) {
-                            dep.growth_accum_units = dep.growth_accum_units.saturating_add(g_q10);
-                            let threshold_q10 = eco.growth_ticks_threshold.saturating_mul(1024);
+                        if let Some(dep) =
+                            self.economy.deposit_ecology.get_mut(&eid)
+                        {
+                            dep.growth_accum_units =
+                                dep.growth_accum_units.saturating_add(g_q10);
+                            let threshold_q10 =
+                                eco.growth_ticks_threshold.saturating_mul(1024);
                             if dep.growth_accum_units >= threshold_q10 {
                                 dep.growth_accum_units = 0;
-                                if let Some((item, qty)) = eco.seasonal_fruit_item {
+                                if let Some((item, qty)) =
+                                    eco.seasonal_fruit_item
+                                {
                                     dep.remaining_yields.push((item, qty));
                                 }
                             }
@@ -3284,7 +3785,10 @@ impl SimWorld {
         }
     }
 
-    fn has_mature_tree_within_12m(&self, pos: WorldPos) -> bool {
+    fn has_mature_tree_within_12m(
+        &self,
+        pos: WorldPos,
+    ) -> bool {
         let r_sq = (12 * FIXED_SCALE as u128) * (12 * FIXED_SCALE as u128);
         let mut found = false;
         self.resource_grid.for_each_neighbor_3x3(pos, |slot_u32| {
@@ -3303,16 +3807,22 @@ impl SimWorld {
 
     /// Deterministically populate an upland river valley around `(0, 0)` with flora,
     /// mineral outcrops, and 0-tech gatherable scatter (`LooseStone`, `FallenBranch`, `Reeds`).
-    pub fn populate_valley_ecology(&mut self, terrain: &dyn TerrainQuery, radius_m: i32) {
+    pub fn populate_valley_ecology(
+        &mut self,
+        terrain: &dyn TerrainQuery,
+        radius_m: i32,
+    ) {
         let step_m = 4;
         let mut z_m = -radius_m;
         while z_m <= radius_m {
             let mut x_m = -radius_m;
             while x_m <= radius_m {
-                let probe = WorldPos::from_whole_meters(x_m as i64, 0, z_m as i64);
+                let probe =
+                    WorldPos::from_whole_meters(x_m as i64, 0, z_m as i64);
                 if let Some(sample) = terrain.sample_surface(probe) {
                     if sample.water_depth() == 0 {
-                        let pos = WorldPos::new(probe.x, sample.ground_y, probe.z);
+                        let pos =
+                            WorldPos::new(probe.x, sample.ground_y, probe.z);
                         let roll = (self.rng.next_u64() % 100) as u32;
                         let arch = if sample.canopy_q8 > 90 && roll < 38 {
                             Some(ArchetypeId::TIMBER_TREE)
@@ -3345,7 +3855,9 @@ impl SimWorld {
                             let radius_fp = self
                                 .registry
                                 .archetype(arch_id)
-                                .map_or(FIXED_SCALE as i32 / 2, |a| a.radius_fp as i32);
+                                .map_or(FIXED_SCALE as i32 / 2, |a| {
+                                    a.radius_fp as i32
+                                });
                             let sector_id = self
                                 .config
                                 .topology
@@ -3354,7 +3866,8 @@ impl SimWorld {
                                 archetype_id: arch_id,
                                 faction: FactionId(0),
                                 owner: OwnerId::None,
-                                flags: EntityFlags::STATIONARY.union(EntityFlags::FLORA),
+                                flags: EntityFlags::STATIONARY
+                                    .union(EntityFlags::FLORA),
                                 pos,
                                 yaw: Bam16::ZERO,
                                 max_speed_units_s: 0,
@@ -3387,6 +3900,7 @@ mod tests {
     };
     use world_geo::{
         Bam16,
+        GeologyConfig,
         ProceduralGeology,
         TerrainEditOp,
     };
@@ -3394,8 +3908,10 @@ mod tests {
     #[test]
     fn deterministic_lockstep_mixed_command_replay_1000_ticks() {
         let run = || {
-            let terrain = FlatTerrainQuery::bounded(2 * FIXED_SCALE, 200 * FIXED_SCALE);
-            let mut world = SimWorld::new(0x1234_5678_ABCD_EF01, SimConfig::default());
+            let terrain =
+                FlatTerrainQuery::bounded(2 * FIXED_SCALE, 200 * FIXED_SCALE);
+            let mut world =
+                SimWorld::new(0x1234_5678_ABCD_EF01, SimConfig::default());
 
             world.enqueue_command(
                 0,
@@ -3542,10 +4058,16 @@ mod tests {
 
         assert_ne!(world_a.state_hash(), world_b.state_hash());
         let sample_a = geology
-            .sample_surface(WorldPos::from_whole_meters(40, 0, 10), &world_a.terrain_edits)
+            .sample_surface(
+                WorldPos::from_whole_meters(40, 0, 10),
+                &world_a.terrain_edits,
+            )
             .unwrap();
         let sample_b = geology
-            .sample_surface(WorldPos::from_whole_meters(40, 0, 10), &world_b.terrain_edits)
+            .sample_surface(
+                WorldPos::from_whole_meters(40, 0, 10),
+                &world_b.terrain_edits,
+            )
             .unwrap();
         assert!(sample_b.ground_y < sample_a.ground_y);
     }
@@ -3562,7 +4084,11 @@ mod tests {
             for idx in 0..2_000i64 {
                 let gx = (idx % 40) - 20;
                 let gz = (idx / 40) - 25;
-                let pos = WorldPos::new(gx * (FIXED_SCALE / 2), 0, gz * (FIXED_SCALE / 2));
+                let pos = WorldPos::new(
+                    gx * (FIXED_SCALE / 2),
+                    0,
+                    gz * (FIXED_SCALE / 2),
+                );
                 world.enqueue_command(
                     0,
                     FactionId(1),
@@ -3585,7 +4111,10 @@ mod tests {
 
         let (hash_a, world_a) = run();
         let (hash_b, _) = run();
-        assert_eq!(hash_a, hash_b, "2,000-unit SpatialHashGrid separation must be bit-identical");
+        assert_eq!(
+            hash_a, hash_b,
+            "2,000-unit SpatialHashGrid separation must be bit-identical"
+        );
         assert_eq!(world_a.entities.active_count(), 2_000);
 
         // Verify units spread out significantly from initial tight 0.5m spacing toward ~1.0m separation.
@@ -3715,16 +4244,18 @@ mod tests {
 
     #[test]
     fn p1_state_hash_is_sensitive_to_all_p1_tables_and_surface_wear() {
-        use crate::archetype::ItemKind;
-        use crate::economy::{
-            ConstructionSiteState,
-            DepositEcologyState,
-            EquipmentSlots,
-            GroundPileState,
-            Inventory,
-            ProductionState,
+        use crate::{
+            archetype::ItemKind,
+            economy::{
+                ConstructionSiteState,
+                DepositEcologyState,
+                EquipmentSlots,
+                GroundPileState,
+                Inventory,
+                ProductionState,
+            },
+            lockstep::run_p0_lockstep_headless,
         };
-        use crate::lockstep::run_p0_lockstep_headless;
         use std::collections::BTreeMap;
 
         // P0 lockstep hash must remain bit-exact.
@@ -3808,5 +4339,386 @@ mod tests {
         for pair in hashes.windows(2) {
             assert_ne!(pair[0], pair[1]);
         }
+    }
+
+    #[test]
+    fn contextual_order_direct_squad_to_autonomous_harvest_and_repair() {
+        let terrain = FlatTerrainQuery::default();
+        let mut world = SimWorld::new(101, SimConfig::default());
+        let faction = FactionId(1);
+        let sector_id = world_geo::SectorId::new(0, 0, 0);
+
+        let worker_id = world.entities.spawn(EntitySpawnSpec {
+            archetype_id: ArchetypeId::PIONEER,
+            faction,
+            owner: OwnerId::Faction(faction),
+            flags: EntityFlags::MOBILE,
+            pos: WorldPos::ZERO,
+            yaw: Bam16::ZERO,
+            max_speed_units_s: 4608,
+            radius_units: 460,
+            sector_id,
+            control_mode: ControlMode::Autonomous,
+            avatar_stance: AvatarStance::SelfCareAndLocalLead,
+        });
+        world.init_entity_economy_tables(worker_id, ArchetypeId::PIONEER);
+
+        let tree_pos = WorldPos::from_whole_meters(2, 0, 0);
+        let tree_id = world.entities.spawn(EntitySpawnSpec {
+            archetype_id: ArchetypeId::TIMBER_TREE,
+            faction: FactionId(0),
+            owner: OwnerId::None,
+            flags: EntityFlags::STATIONARY.union(EntityFlags::FLORA),
+            pos: tree_pos,
+            yaw: Bam16::ZERO,
+            max_speed_units_s: 0,
+            radius_units: 600,
+            sector_id,
+            control_mode: ControlMode::Autonomous,
+            avatar_stance: AvatarStance::HoldAndGuard,
+        });
+        world.init_entity_economy_tables(tree_id, ArchetypeId::TIMBER_TREE);
+        assert!(world.is_economic_order_target(tree_id));
+
+        // Bare-terrain move promotes worker to DirectSquad and consumes a retinue slot.
+        world.enqueue_command(
+            0,
+            faction,
+            SimCommand::ContextualOrder {
+                unit_ids: vec![worker_id],
+                target_entity: None,
+                target_pos: WorldPos::from_whole_meters(1, 0, 0),
+            },
+        );
+        world.step(&terrain);
+        let slot = world.entities.slot_of(worker_id).unwrap();
+        assert_eq!(
+            world.entities.control_modes[slot],
+            ControlMode::DirectSquad
+        );
+        assert_eq!(
+            world.economy.faction_influence[&faction].direct_squad_members,
+            vec![worker_id]
+        );
+
+        // Entity-targeted harvest returns DirectSquad worker to Autonomous and frees retinue slot.
+        world.enqueue_command(
+            world.clock.tick,
+            faction,
+            SimCommand::ContextualOrder {
+                unit_ids: vec![worker_id],
+                target_entity: Some(tree_id),
+                target_pos: tree_pos,
+            },
+        );
+        world.step(&terrain);
+        let slot = world.entities.slot_of(worker_id).unwrap();
+        assert_eq!(world.entities.control_modes[slot], ControlMode::Autonomous);
+        assert!(world.economy.faction_influence[&faction]
+            .direct_squad_members
+            .is_empty());
+        assert!(matches!(
+            world.worker_jobs.get(&worker_id).map(|j| j.task),
+            Some(WorkerTask::HarvestingNode { node_id, .. }) if node_id == tree_id
+        ));
+
+        // Step until harvest completes and worker yields timber.
+        for _ in 0..150 {
+            world.step(&terrain);
+        }
+        let harvested: u64 = world
+            .economy
+            .ledger
+            .get(&ItemKind::Timber)
+            .map_or(0, |c| c.harvested_from_world);
+        assert!(harvested > 0, "Autonomous worker must complete harvest");
+
+        // Idle workbench + damaged tool triggers RepairingAtWorkbench and returns to Autonomous.
+        let wb_pos = WorldPos::from_whole_meters(4, 0, 0);
+        let wb_id = world.entities.spawn(EntitySpawnSpec {
+            archetype_id: ArchetypeId::WORKBENCH,
+            faction,
+            owner: OwnerId::Faction(faction),
+            flags: EntityFlags::STATIONARY.union(EntityFlags::STRUCTURE),
+            pos: wb_pos,
+            yaw: Bam16::ZERO,
+            max_speed_units_s: 0,
+            radius_units: 1024,
+            sector_id,
+            control_mode: ControlMode::Autonomous,
+            avatar_stance: AvatarStance::HoldAndGuard,
+        });
+        world.init_entity_economy_tables(wb_id, ArchetypeId::WORKBENCH);
+        world
+            .economy
+            .seed_tool_into_equipment(
+                &world.registry,
+                worker_id,
+                ItemKind::StoneAxe,
+            )
+            .unwrap();
+        if let Some(tool) = world
+            .economy
+            .equipment
+            .get_mut(&worker_id)
+            .and_then(|e| e.equipped_tool.as_mut())
+        {
+            tool.set_durability(Some(10));
+        }
+
+        world.enqueue_command(
+            world.clock.tick,
+            faction,
+            SimCommand::SetControlMode {
+                entity_id: worker_id,
+                mode: ControlMode::DirectSquad,
+            },
+        );
+        world.enqueue_command(
+            world.clock.tick,
+            faction,
+            SimCommand::ContextualOrder {
+                unit_ids: vec![worker_id],
+                target_entity: Some(wb_id),
+                target_pos: wb_pos,
+            },
+        );
+        world.step(&terrain);
+        let slot = world.entities.slot_of(worker_id).unwrap();
+        assert_eq!(world.entities.control_modes[slot], ControlMode::Autonomous);
+        assert_eq!(
+            world.worker_jobs.get(&worker_id).map(|j| j.task),
+            Some(WorkerTask::RepairingAtWorkbench {
+                workbench_id: wb_id
+            })
+        );
+    }
+
+    #[test]
+    fn contextual_order_direct_squad_to_autonomous_construction_without_materials(
+    ) {
+        let terrain = FlatTerrainQuery::default();
+        let mut world = SimWorld::new(202, SimConfig::default());
+        let faction = FactionId(1);
+        let sector_id = world_geo::SectorId::new(0, 0, 0);
+
+        let worker_id = world.entities.spawn(EntitySpawnSpec {
+            archetype_id: ArchetypeId::PIONEER,
+            faction,
+            owner: OwnerId::Faction(faction),
+            flags: EntityFlags::MOBILE,
+            pos: WorldPos::ZERO,
+            yaw: Bam16::ZERO,
+            max_speed_units_s: 4608,
+            radius_units: 460,
+            sector_id,
+            control_mode: ControlMode::DirectSquad,
+            avatar_stance: AvatarStance::SelfCareAndLocalLead,
+        });
+        world.init_entity_economy_tables(worker_id, ArchetypeId::PIONEER);
+        world
+            .economy
+            .faction_influence
+            .entry(faction)
+            .or_default()
+            .direct_squad_members
+            .push(worker_id);
+
+        let site_pos = WorldPos::from_whole_meters(6, 0, 0);
+        world.enqueue_command(
+            0,
+            faction,
+            SimCommand::PlaceBlueprint {
+                archetype_id: ArchetypeId::STOCKPILE,
+                pos: site_pos,
+                yaw: Bam16::ZERO,
+                snap_grid_fp: Some(FIXED_SCALE),
+            },
+        );
+        world.step(&terrain);
+
+        let site_id = *world.economy.construction_sites.keys().next().unwrap();
+        assert!(world.is_economic_order_target(site_id));
+
+        // Issue ContextualOrder to construction site when no materials are available yet:
+        // DirectSquad worker returns to Autonomous Idle and moves toward site_pos.
+        world.enqueue_command(
+            world.clock.tick,
+            faction,
+            SimCommand::ContextualOrder {
+                unit_ids: vec![worker_id],
+                target_entity: Some(site_id),
+                target_pos: site_pos,
+            },
+        );
+        world.step(&terrain);
+
+        let slot = world.entities.slot_of(worker_id).unwrap();
+        assert_eq!(world.entities.control_modes[slot], ControlMode::Autonomous);
+        assert!(world.economy.faction_influence[&faction]
+            .direct_squad_members
+            .is_empty());
+        assert_eq!(
+            world.worker_jobs.get(&worker_id).map(|j| j.task),
+            Some(WorkerTask::Idle)
+        );
+        assert_eq!(world.entities.move_targets[slot], Some(site_pos));
+
+        // Now timber becomes available as a GroundPile; within 16 ticks step_worker_jobs assigns haul.
+        let pile2_id = world.entities.spawn(EntitySpawnSpec {
+            archetype_id: ArchetypeId::GROUND_PILE,
+            faction: FactionId(0),
+            owner: OwnerId::None,
+            flags: EntityFlags::STATIONARY.union(EntityFlags::GROUND_PILE),
+            pos: WorldPos::from_whole_meters(5, 0, 2),
+            yaw: Bam16::ZERO,
+            max_speed_units_s: 0,
+            radius_units: (FIXED_SCALE as i32) / 3,
+            sector_id,
+            control_mode: ControlMode::Autonomous,
+            avatar_stance: AvatarStance::HoldAndGuard,
+        });
+        world.economy.ground_piles.insert(
+            pile2_id,
+            GroundPileState {
+                stacks: vec![ItemStack::new_internal(
+                    ItemKind::Timber,
+                    4,
+                    None,
+                )],
+                dragged_by: None,
+                decay_ticks_remaining: None,
+            },
+        );
+
+        for _ in 0..8 {
+            world.step(&terrain);
+        }
+        let haul_task = world.worker_jobs.get(&worker_id).map(|j| j.task);
+        assert!(
+            matches!(haul_task, Some(WorkerTask::MovingToPickup { .. })),
+            "worker should autonomously claim haul for missing construction materials, got {haul_task:?}"
+        );
+
+        for _ in 0..16 {
+            world.step(&terrain);
+        }
+        let build_task = world.worker_jobs.get(&worker_id).map(|j| j.task);
+        assert!(
+            matches!(
+                build_task,
+                Some(WorkerTask::MovingToDeliver { .. } | WorkerTask::WorkingSite { .. })
+            ),
+            "worker should proceed to deliver/build construction site, got {build_task:?}"
+        );
+    }
+
+    #[test]
+    fn validate_blueprint_placement_parity_and_reasons() {
+        let registry = ArchetypeRegistry::default_p1();
+        let geology = ProceduralGeology::new(GeologyConfig::default());
+        let edits = TerrainEditLog::new();
+        let terrain = GeologyTerrainQuery::new(&geology, &edits);
+
+        // Non-buildable archetype
+        assert_eq!(
+            validate_blueprint_placement(
+                &registry,
+                &terrain,
+                ArchetypeId::PIONEER,
+                WorldPos::ZERO,
+                None,
+                false,
+            ),
+            Err(PlacementInvalidReason::NotBuildable)
+        );
+        assert_eq!(
+            PlacementInvalidReason::NotBuildable.label(),
+            "Blocked: Not Buildable"
+        );
+        assert_eq!(
+            PlacementInvalidReason::OutOfBounds.label(),
+            "Blocked: Out of Bounds"
+        );
+        assert_eq!(
+            PlacementInvalidReason::BlockedWater.label(),
+            "Blocked: Water"
+        );
+        assert_eq!(
+            PlacementInvalidReason::BlockedSteepSlope.label(),
+            "Blocked: Steep Slope"
+        );
+        assert_eq!(
+            PlacementInvalidReason::DryAquifer.label(),
+            "Blocked: Dry Aquifer"
+        );
+        assert_eq!(
+            PlacementInvalidReason::BarrenSoil.label(),
+            "Blocked: Barren Soil"
+        );
+
+        // Out of bounds on bounded flat terrain
+        let bounded = FlatTerrainQuery::bounded(0, 10 * FIXED_SCALE);
+        assert_eq!(
+            validate_blueprint_placement(
+                &registry,
+                &bounded,
+                ArchetypeId::STOCKPILE,
+                WorldPos::from_whole_meters(9, 0, 0),
+                Some(FIXED_SCALE),
+                false,
+            ),
+            Err(PlacementInvalidReason::OutOfBounds)
+        );
+
+        // Water check on ProceduralGeology river center
+        let river_x = geology.river_center_x_fp(0);
+        assert_eq!(
+            validate_blueprint_placement(
+                &registry,
+                &terrain,
+                ArchetypeId::STOCKPILE,
+                WorldPos::new(river_x, 0, 0),
+                None,
+                false,
+            ),
+            Err(PlacementInvalidReason::BlockedWater)
+        );
+
+        // Valid placement parity with SimCommand::PlaceBlueprint
+        let mut dry_pos = None;
+        for dx in 6..=40 {
+            let p = WorldPos::new(river_x + dx * FIXED_SCALE, 0, 0);
+            if let Ok(placed) = validate_blueprint_placement(
+                &registry,
+                &terrain,
+                ArchetypeId::STOCKPILE,
+                p,
+                Some(FIXED_SCALE),
+                false,
+            ) {
+                dry_pos = Some((p, placed));
+                break;
+            }
+        }
+        let (probe_pos, expected_placed) =
+            dry_pos.expect("expected valid dry bank stockpile site");
+        let mut world = SimWorld::new(7, SimConfig::default());
+        world.enqueue_command(
+            0,
+            FactionId(1),
+            SimCommand::PlaceBlueprint {
+                archetype_id: ArchetypeId::STOCKPILE,
+                pos: probe_pos,
+                yaw: Bam16::ZERO,
+                snap_grid_fp: Some(FIXED_SCALE),
+            },
+        );
+        assert_eq!(world.pending_commands().len(), 1);
+        world.step(&terrain);
+        assert_eq!(world.pending_commands().len(), 0);
+        assert_eq!(world.economy.construction_sites.len(), 1);
+        let site_id = *world.economy.construction_sites.keys().next().unwrap();
+        assert_eq!(world.entity_position(site_id), Some(expected_placed));
     }
 }
