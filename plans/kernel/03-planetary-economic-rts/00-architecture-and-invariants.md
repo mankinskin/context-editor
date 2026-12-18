@@ -1,6 +1,6 @@
 # 0.0 — Architecture, Locked Invariants & Canonical Scenarios
 
-> Parent: [Plan 03 Index](./README.md) · [All Plans](../README.md)
+> Parent: [Plan 03 Index](./README.md) · [Kernel Track](../README.md)
 
 ---
 

@@ -74,4 +74,4 @@ Level & Asset Editor           Planetary Economic RTS         Context Graph View
 
 ---
 
-*Back to [All Plans](../README.md)*
+*Back to [Kernel Track](../README.md)*

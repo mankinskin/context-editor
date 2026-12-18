@@ -99,7 +99,7 @@ ticket move --help   # verify exact flags for source/dest store paths
 ```
 
 After moving:
-1. Close/supersede `e7da478e` pointing to `plans/02-platform-evolution-and-apps/README.md`.
+1. Close/supersede `e7da478e` pointing to `plans/kernel/02-platform-evolution-and-apps/README.md`.
 2. Split & cancel `e4ff45b1` into focused Phase 2 tickets (light tools, entity inspector, asset blueprints).
 3. Re-triage `9d754852` against the current DDA ray-marcher.
 4. Keep `20670af1`, `bf84b044`, `c826b457`, `95416cf9`, `76f0bfec` active as the first Phase 2 implementation backlog.

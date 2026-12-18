@@ -1,6 +1,6 @@
 # 4.3 — Optional Post-Prototype RTS Extensions & Polish
 
-> Parent: [Plan 04 Index](./README.md) · [All Plans](../README.md)
+> Parent: [Plan 04 Index](./README.md) · [Kernel Track](../README.md)
 > **Status: Deferred (Post-Plan 03)**
 
 ---

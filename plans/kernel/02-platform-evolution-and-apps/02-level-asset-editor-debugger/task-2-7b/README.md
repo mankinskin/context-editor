@@ -2,7 +2,7 @@
 
 > Parent: [Phase 2 Execution Tasks](../03-execution-tasks-and-blueprint-spec.md) · [Phase 2 Index](../README.md) · [1.2 Shared 3D Rendering](../../01-shared-kernel-and-platform/02-rendering-svdag-and-diagrams.md)
 >
-> Research basis: [DEFORMABLE_SVO_ENTITIES.md](../../../../research/DEFORMABLE_SVO_ENTITIES.md)
+> Research basis: [DEFORMABLE_SVO_ENTITIES.md](../../../../../research/DEFORMABLE_SVO_ENTITIES.md)
 
 ---
 

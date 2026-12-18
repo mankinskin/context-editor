@@ -37,7 +37,7 @@ These low-risk housekeeping changes clean up the workspace before Phase 1 featur
    - Currently `apps/graph-editor/dist/`, `apps/strategy-rpg/dist/`, `apps/svo-demo/dist/`, and `sandbox-app/dist/` contain committed `.wasm` and `.js` bundles (~45 tracked build artifacts).
    - Remove them from git tracking (`git rm -r --cached */dist apps/*/dist`) and add `dist/` to `.gitignore`.
 2. **Promote `sandbox-app/` → `apps/level-editor/`:**
-   - Aligns the workspace layout with `plans/01-modular-platform-refactoring` and puts all applications uniformly under `apps/`.
+   - Aligns the workspace layout with `plans/kernel/01-modular-platform-refactoring` and puts all applications uniformly under `apps/`.
    - Fix stale doc-comment references to `context_editor_kernel` (e.g., `sandbox-app/src/presets.rs`) and keep `e2e/` visual baseline tooling intact.
 3. **Triage `crates/experimental/`:**
    - Delete genuinely dead/superseded splat/glass archaeology (`splat/particle_splat.rs`, `render/glass.rs`, `ui/world_panel.rs` if superseded by `ui-shell` Dioxus overlay) once verified unused.

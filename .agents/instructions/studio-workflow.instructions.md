@@ -4,7 +4,7 @@ description: "Use when coordinating multi-agent engineering studio sessions in c
 
 # Studio Workflow Instructions — `context-editor`
 
-> Governed by [STUDIO_CHARTER.md](../STUDIO_CHARTER.md) and aligned with [Plan 03](../../plans/03-planetary-economic-rts/README.md) and [VERIFICATION-STRATEGY.md](../../plans/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md).
+> Governed by [STUDIO_CHARTER.md](../STUDIO_CHARTER.md) and aligned with [Plan 03](../../plans/kernel/03-planetary-economic-rts/README.md) and [VERIFICATION-STRATEGY.md](../../plans/kernel/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md).
 
 ---
 
@@ -31,7 +31,7 @@ Every Plan 03 phase (`P0`–`P7`) progresses through five explicit stages:
      - *Architecture, Worldbuilding & UX Synthesis:* `Engine & Systems Architect` (invariants, crate DAG, fixed-point/WASM budgets), `Creative & World Systems Designer` (ecology, geology/hydrology, real-economy supply chains, dual-theme parity), and `Gameplay & UX Designer` (protagonist-to-empire journey, camera/control ergonomics, HUD hierarchy, paper playthrough).
      - *Design & Implementation Research:* For an unresolved design assumption or implementation choice, ask the `Researcher` to compare approaches against the current design and constraints using public evidence. Preserve source links and uncertainties when reconciling findings with the owning specialists.
   2. **Producer Reconciliation & Human Gate A (`ask_user`):** `Studio Producer` synthesizes the specialists' structured briefs, resolves cross-domain tensions (e.g., UX controls vs. `kernel-input` capture, ecology/water mechanics vs. `sim-core` determinism), proposes the disjoint slice breakdown, and presents open decisions to the Human Project Owner via `ask_user`.
-  3. **Delegated Plan Drafting:** After Human Gate A sign-off, `Studio Producer` dispatches `Engine & Systems Architect` (at T2/T3 for mechanical Markdown drafting or T1 when locking technical schemas) with an explicit `WRITE_SCOPE` in `plans/` to update the phase documents (obeying the Just-in-Time Deepening Rule in [Plan 03](../../plans/03-planetary-economic-rts/README.md)) and create/update `.workflow-tools/ticket/` items. `Studio Producer` never bulk-reads code or edits `plans/` directly at T0.
+  3. **Delegated Plan Drafting:** After Human Gate A sign-off, `Studio Producer` dispatches `Engine & Systems Architect` (at T2/T3 for mechanical Markdown drafting or T1 when locking technical schemas) with an explicit `WRITE_SCOPE` in `plans/` to update the phase documents (obeying the Just-in-Time Deepening Rule in [Plan 03](../../plans/kernel/03-planetary-economic-rts/README.md)) and create/update `.workflow-tools/ticket/` items. `Studio Producer` never bulk-reads code or edits `plans/` directly at T0.
 - **Human Gate A (Scope, Defaults & Vision):** Human approves the deepened phase scope, phase-specific acceptance matrix, and UX/creative defaults before Stage 2/3 code implementation begins.
 
 ### Stage 2 — Architecture & Contract Gate
@@ -49,7 +49,7 @@ Every Plan 03 phase (`P0`–`P7`) progresses through five explicit stages:
 
 ### Stage 4 — Verification & Perf Gate
 - **Owner:** `QA, Determinism & Perf Director` (dispatched and mediated by `Studio Producer`).
-- **Action:** Executes the active phase's mandatory exit criteria plus the applicable layers from [VERIFICATION-STRATEGY.md](../../plans/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md):
+- **Action:** Executes the active phase's mandatory exit criteria plus the applicable layers from [VERIFICATION-STRATEGY.md](../../plans/kernel/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md):
   - **L1:** `cargo test -p sim-core --features bevy`, targeted crate tests, **runtime Native-vs-WASM `state_hash()` parity** (plus camera-perturbation check), `cargo check --workspace --target wasm32-unknown-unknown`, Native link check (`cargo test --workspace --no-run`), and `spec-mcp/spec_health`.
   - **L2:** Targeted Playwright behavioral E2E (`verify-behavioral.mjs`), visual baselines (when rendering changes), and subsystem-specific benchmarks (frame time, `20 Hz` Micro tick time, WASM macro memory `< 15 MB`, `BrickPool` VRAM).
   - **L3:** Live browser sanity check (`trunk serve` → Playwright/browser interaction on both affected apps, zero console/WASM/WebGPU errors, visual screenshot confirmation, clean server PID shutdown).

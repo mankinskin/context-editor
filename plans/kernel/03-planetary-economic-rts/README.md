@@ -57,4 +57,4 @@ Human Gate A dispositions (`D1`–`D7`) for all 10 concerns reported during the 
 
 ---
 
-*Back to [All Plans](../README.md)*
+*Back to [Kernel Track](../README.md)*

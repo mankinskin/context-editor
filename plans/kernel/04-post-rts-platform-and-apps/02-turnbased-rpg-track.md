@@ -1,6 +1,6 @@
 # 4.2 — Turn-Based Tactical RPG Track (`apps/turnbased-rpg`)
 
-> Parent: [Plan 04 Index](./README.md) · [All Plans](../README.md)
+> Parent: [Plan 04 Index](./README.md) · [Kernel Track](../README.md)
 > **Status: Paused Secondary Track**
 
 ---

@@ -28,7 +28,7 @@ Planned kernel upgrades (ordered by ROI):
 
 ### 1.1 Unified Dynamic Voxel Entities (`VoxelVolumeAsset`, GPU Instance TLAS & Segmented Bone Volumes)
 
-> Informed by [DEFORMABLE_SVO_ENTITIES.md](../../../research/DEFORMABLE_SVO_ENTITIES.md).
+> Informed by [DEFORMABLE_SVO_ENTITIES.md](../../../../research/DEFORMABLE_SVO_ENTITIES.md).
 
 **Design rule — no per-frame revoxelization:** Dynamic entities are **never** rasterized/revoxelized into the static global `VoxelWorld` SVO each frame (which would stall dirty-chunk rebuilds, break sub-voxel rotation, and destroy material/damage continuity). Instead, static terrain stays in `VoxelWorld`, while movable, animated, and destructible objects live as **transformed local SVO instances** traced in the same `svo_ray_march.wgsl` compute pass:
 
@@ -55,7 +55,7 @@ Planned kernel upgrades (ordered by ROI):
 
 ### 1.2 Hybrid World HashDAG + Transform-Invariant Local Volumes (High-Detail Scale)
 
-> Informed by [DEFORMABLE_SVO_ENTITIES.md](../../../research/DEFORMABLE_SVO_ENTITIES.md) (1 cm city memory math & SVDAG tradeoffs).
+> Informed by [DEFORMABLE_SVO_ENTITIES.md](../../../../research/DEFORMABLE_SVO_ENTITIES.md) (1 cm city memory math & SVDAG tradeoffs).
 
 At high detail (e.g., 1 cm tabletop props inside a 500 m × 500 m × 50 m city), dense storage is ~23 TiB and sparse surface bricks are ~56–140 GiB, but a **hybrid architecture** fits the active working set into a **1–2 GiB GPU VRAM budget**:
 

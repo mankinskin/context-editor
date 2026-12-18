@@ -19,7 +19,7 @@ Plan 02 closed with the initial `sim-core` / `econ-rts` / `level-editor` R0 boot
 
 ### `P0.0` — Architecture & Spec Contract Gate (Stage 2)
 - **Owner:** `Engine & Systems Architect` (+ `Gameplay & UX Designer` review on HUD/keymap ergonomics)
-- **Write Scope:** `plans/03-planetary-economic-rts/`, `.workflow-tools/spec/` (via `spec-mcp/*`), `Cargo.toml`, `crates/world-geo/{Cargo.toml,src/lib.rs}`
+- **Write Scope:** `plans/kernel/03-planetary-economic-rts/`, `.workflow-tools/spec/` (via `spec-mcp/*`), `Cargo.toml`, `crates/world-geo/{Cargo.toml,src/lib.rs}`
 - **Deliverables:**
   - Create zero-Bevy leaf crate `crates/world-geo` wired into workspace `[workspace.members]` and `[workspace.dependencies]`, locking exact Rust signatures for `fixed_math`, `WorldPos`, `WorldVel`, `Bam16`, `SurfaceTopology`, `SurfaceFrame`, `SurfaceSample` (incl. `water_table_depth_q8` & `soil_depth_q8`), `SubstrateKind`, `SectorId`, `SectorWeather`, `ProceduralGeology`, `TerrainEditOp` / `TerrainEditLog`, plus `ControlMode`, `AvatarStance`, `PickTarget`, and `FloatingOrigin` ↔ SVO render-space conversion (`0.5m` default surface voxel scale).
   - Seed initial living specs in `.workflow-tools/spec/` for `crates/world-geo`, `crates/sim-core`, `crates/camera-rig`, and `apps/econ-rts`, update `crates/voxel-svo` notes, clean up stale `strategy-rpg` → `turnbased-rpg` references, and confirm `spec_health`.

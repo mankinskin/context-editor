@@ -1,6 +1,6 @@
 # 4.1 — Context Graph Viewer & Editor (`apps/graph-editor`) + `crates/kernel-replay`
 
-> Parent: [Plan 04 Index](./README.md) · [All Plans](../README.md)
+> Parent: [Plan 04 Index](./README.md) · [Kernel Track](../README.md)
 > **Status: Deferred (Previously Plan 02 Phase 3 + Phase 1B Replay/UI widgets)**
 
 ---

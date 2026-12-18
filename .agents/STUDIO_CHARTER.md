@@ -2,13 +2,13 @@
 
 > Global operating rules for all specialized agent sessions working in `context-editor`.
 > Repository overview and conventions live in [copilot-instructions.md](../.github/copilot-instructions.md).
-> Active roadmap lives in [Plan 03 — Planetary Economic RTS](../plans/03-planetary-economic-rts/README.md).
+> Active roadmap lives in [Plan 03 — Planetary Economic RTS](../plans/kernel/03-planetary-economic-rts/README.md).
 
 ---
 
 ## 1. Studio Mission
 
-Build `context-editor` as a clean, deterministic, cross-platform (**Native desktop + Web `wasm32`/WebGPU**) voxel + UI shared-kernel platform and its flagship **Earth-scale Planetary Economic RTS** (`crates/sim-core`, `apps/econ-rts`, and co-developed Live Sim Debugger `apps/level-editor`), while keeping the platform ready for deferred apps in [Plan 04](../plans/04-post-rts-platform-and-apps/README.md).
+Build `context-editor` as a clean, deterministic, cross-platform (**Native desktop + Web `wasm32`/WebGPU**) voxel + UI shared-kernel platform and its flagship **Earth-scale Planetary Economic RTS** (`crates/sim-core`, `apps/econ-rts`, and co-developed Live Sim Debugger `apps/level-editor`), while keeping the platform ready for deferred apps in [Plan 04](../plans/kernel/04-post-rts-platform-and-apps/README.md).
 
 ---
 
@@ -18,7 +18,7 @@ Every studio role must uphold these invariants without exception:
 
 1. **Strict Kernel vs. App Separation:** Reusable simulation, voxel, rendering, camera, input, introspection, and UI primitives belong in `crates/`. App-specific layouts, presets, and game/editor workflows belong in `apps/`. Never leak single-app assumptions into `crates/`.
 2. **Native + Web (`wasm32` / WebGPU) Parity:** Every kernel crate and target app must compile and run cleanly on both Native desktop and `wasm32-unknown-unknown`. Respect WebGPU guaranteed hardware minimums: `maxStorageBufferBindingSize = 128 MB`, `maxBufferSize = 256 MB`, `maxStorageBuffersPerShaderStage = 8`, `maxComputeWorkgroupStorageSize = 16 KB` (e.g. `64×64` `i32` tiles require sub-tiling or global-buffer gather), strict WGSL alignment, and no `std::time::Instant` in shared WASM code.
-3. **The 7 Locked Plan 03 Invariants:** All RTS simulation, planetary terrain, navigation, theme, and LOD work must strictly obey [00-architecture-and-invariants.md](../plans/03-planetary-economic-rts/00-architecture-and-invariants.md):
+3. **The 7 Locked Plan 03 Invariants:** All RTS simulation, planetary terrain, navigation, theme, and LOD work must strictly obey [00-architecture-and-invariants.md](../plans/kernel/03-planetary-economic-rts/00-architecture-and-invariants.md):
    - Camera-independent 3-tier deterministic LOD (`Micro / Meso / Macro`) + read-only visual rehydration.
    - Custom lightweight deterministic physics integrator for units/projectiles (Rapier reserved for post-prototype hero debris).
    - `i64` fixed-point world coordinates (`1/1024 m`) + camera-relative floating-origin `f32` GPU transforms + layered `Base + TerrainEditOp + Fine Deltas` terrain.
@@ -34,14 +34,14 @@ Every studio role must uphold these invariants without exception:
 ## 3. Source-of-Truth Precedence, Living Artifacts & Definition of Done
 
 When documents disagree, resolve in this strict precedence order:
-1. **Locked Plan 03 Invariants:** [00-architecture-and-invariants.md](../plans/03-planetary-economic-rts/00-architecture-and-invariants.md)
-2. **Active Phase Exit Criteria:** the active `plans/03-planetary-economic-rts/0X-phase-*.md` document
+1. **Locked Plan 03 Invariants:** [00-architecture-and-invariants.md](../plans/kernel/03-planetary-economic-rts/00-architecture-and-invariants.md)
+2. **Active Phase Exit Criteria:** the active `plans/kernel/03-planetary-economic-rts/0X-phase-*.md` document
 3. **Studio Charter & Workflow:** `.agents/STUDIO_CHARTER.md` and `.agents/instructions/studio-workflow.instructions.md`
-4. **Verification Mechanics:** [VERIFICATION-STRATEGY.md](../plans/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md) (4-layer methodology; Plan 03 phase exit criteria supersede legacy Plan 02 RTS rows)
+4. **Verification Mechanics:** [VERIFICATION-STRATEGY.md](../plans/kernel/02-platform-evolution-and-apps/VERIFICATION-STRATEGY.md) (4-layer methodology; Plan 03 phase exit criteria supersede legacy Plan 02 RTS rows)
 
 Do **not** create duplicate planning or architecture directories (no parallel `docs/plans/` or `docs/architecture/`). Bind all studio work to the repository's existing sources of truth:
 
-- **Roadmap & Phase Plans:** `plans/` (currently `plans/03-planetary-economic-rts/`).
+- **Roadmap & Phase Plans:** [Plan Tracks](../plans/README.md) (active kernel plan: `plans/kernel/03-planetary-economic-rts/`).
 - **Subsystem Contracts:** `.workflow-tools/spec/` — **solely mutated via `spec-mcp/*` by `Engine & Systems Architect`** (never raw `edit` on `.workflow-tools/spec/specs/**`, which corrupts `entities.db`). Engineers and designers submit `SPEC_DELTA` proposals; the Architect applies them and validates `spec_health`.
 - **Work Tracking:** `.workflow-tools/ticket/`.
 
