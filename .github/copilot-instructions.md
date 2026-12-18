@@ -64,5 +64,7 @@ Follow the 4-layer verification pyramid documented in `plans/`:
 
 ## 5. Conventions & Rule Promotion
 
-- Keep commits focused and descriptive; include the `Co-authored-by` trailer unless asked otherwise.
+- **Commit automatically:** Unless the user asks otherwise, finish each verified, coherent change with a local Git commit without waiting for a separate request. Keep implementation, tests, and related documentation together; split independently reviewable changes. Do not accumulate unrelated work for an end-of-session commit.
+- **Protect other work:** Check Git status before editing. Stage and commit only your task's paths or hunks, preserving unrelated staged, unstaged, and untracked work. Never stage everything indiscriminately. If ownership is unclear, required checks fail, or a commit is blocked, report what remains and why.
+- **Verify the checkpoint:** Use a descriptive subject and the `Co-authored-by` trailer unless asked otherwise. Confirm the commit contents and remaining status, then report the short hash. No empty commits, automatic pushes, or history rewrites. In studio sessions, follow the [commit ownership rules](../.agents/instructions/studio-workflow.instructions.md#commit-ownership).
 - **Human-Reviewed Rule Promotion:** Do not bloat this file with one-off bug recipes or brittle code-level specifics (those belong in tests, comments, or `.workflow-tools/spec/`). When a truly durable, repository-wide principle or workflow improvement emerges, propose a concise update for human review before adding it here.

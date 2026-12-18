@@ -15,6 +15,14 @@ In both modes, use the default conversational style with the user. There is no r
 
 Role definitions describe expertise and responsibilities. Supply project-specific constraints, decisions, and validation requirements in the assignment. A brief can stand on its own; supporting documents, identifiers, and existing implementations are not prerequisites for discussion or review.
 
+### Commit ownership
+
+Commit each coherent change locally as soon as its required checks pass, unless the user opts out. This includes standalone documentation, research, and contract work. Group dependent edits, tests, and documentation together; split independent outcomes. Never commit read-only work or create empty commits.
+
+- **Focused sessions:** The specialist commits directly. When the Researcher or either designer is invoked directly, delegate only the scoped Git checkpoint to the Engine & Systems Architect. Do not delegate other work.
+- **Orchestrated sessions:** The Producer assigns one committer per change and serializes Git operations in a shared checkout. Use the Architect for standalone documentation, research, or contract changes and QA for integrated implementation after `PASS`. Contributors return their changes and validation evidence without staging or committing independently.
+- **Scope and evidence:** Record the starting state before edits. For delegated commits, supply exact paths, owned changes, and validation results. Preserve unrelated work, including staged changes. If the committer cannot isolate the change safely, required checks fail, or delegation is unavailable, report the blocker instead of claiming completion. Otherwise verify the resulting commit and remaining status and return the short hash. A local commit does not authorize a push or replace human sign-off.
+
 ## 2. The 5-Stage Delivery Workflow
 
 Use these stages for work that proceeds through delivery. A request for advice or review does not authorize implementation.
@@ -49,7 +57,7 @@ QA returns `PASS` only when every mandatory check passes, `REJECT` for a demonst
 
 The Producer mediates all reassignments; `NEXT_OWNER` is advisory. On `REJECT`, record `RETRY_COUNT` and send the failure evidence to the owner for at most one post-QA repair, in addition to one in-session self-fix. Escalate a repeat rejection for the same failure to the Architect or user.
 
-After `QA_VERIFIED`, delegate any authorized commit checkpoint according to the charter before advancing.
+After `QA_VERIFIED`, the Producer confirms the [commit checkpoint](#commit-ownership) for the verified change before advancing. Do not wait for milestone sign-off to commit finished work.
 
 ### Stage 5 — Human Sign-off
 

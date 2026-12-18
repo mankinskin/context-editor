@@ -46,7 +46,7 @@ Stop helper processes you started before returning. Target individual process ID
 - The Producer owns sequencing and approval checkpoints. Delegate approved documentation changes to the Architect and route reviews to the affected specialists.
 - If a shared interface change breaks a downstream consumer, obtain explicit scope for the minimum compatibility update. Do not add unrelated features.
 - When multiple tools consume the same scenario, use one authoritative definition. Its owner supplies it, integration owners connect their consumers, and QA checks equivalence.
-- Delegate explicitly authorized commits to the Architect for documentation or contracts, or to QA after `PASS`. Specify the exact paths and required co-author trailer.
+- Approval to make a change includes a local commit once verified, unless the user opts out. Follow [commit ownership](./instructions/studio-workflow.instructions.md#commit-ownership) so one agent commits each coherent change, even when several specialists contributed.
 
 ## 5. Model Routing & Cost Discipline
 
