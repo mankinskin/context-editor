@@ -12,12 +12,14 @@ members = [
   "crates/camera-rig",
   "crates/editor-tools",
   "crates/sim-core",
+  "crates/kernel-test-support",
   "crates/experimental",
   "apps/svo-demo",
   "apps/graph-editor",
   "apps/turnbased-rpg",
   "apps/econ-rts",
   "apps/level-editor",
+  "tools/xtask",
 ]
 
 [workspace.dependencies]

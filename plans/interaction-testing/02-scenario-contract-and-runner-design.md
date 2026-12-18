@@ -32,7 +32,7 @@ One typed/declarative Rust scenario contract drives **In-Process Rust (`cargo te
 
 - **Fixture (`econ_rts.valley_pointer_suite`, seed `0x17C0FFEE`, viewport `1280×720`, DPR `1.0` & `2.0`):** Built via production `setup_econ_rts` factory extended with a deterministic **6-mobile-unit** spawn (`protagonist` + `worker_0..worker_4`, exceeding `DEFAULT_RETINUE_CAP = 5`), a recycled-generation `tree_near` (`generation >= 2`), an overlapping `worker_front` / `worker_back` pair along one camera ray, a terrain-occluded `tree_behind_ridge`, a dry valid pad, and a river water cell.
 - **Step Sequence:**
-  1. **Ready Barrier:** `build_fingerprint` matches current source; `camera_revision >= 1`; `state_hash` matches fixture fingerprint; `DirectSquad` empty; `retinue_cap == 5`.
+  1. **Ready Barrier:** `build_fingerprint` matches current source *(enforced once `IT-2` wires `tools/xtask` input-content fingerprinting / `dist/.build-fingerprint.json` + runtime field; in `IT-1b` in-process `cargo test`, Cargo compiles current source directly and Step 1 verifies `camera_revision >= 1`, viewport/DPR, `state_hash`, `DirectSquad` empty, and `retinue_cap == 5`)*; `camera_revision >= 1`; `state_hash` matches fixture fingerprint; `DirectSquad` empty; `retinue_cap == 5`.
   2. **UI Click-Through Negative Check:** Project `worker_0` behind an active HUD region (or `UiInputGate.pointer_over_ui = true` in headless tier) → real `LMB` click → assert `selected_units == []` and `PointerCaptureState` respected.
   3. **Nearest-Occluder & Occlusion Selection:**
      - Real `LMB` click at shared ray pixel of `worker_front` / `worker_back` → assert **exact** `selected_units == [worker_front]` (not mere membership).
@@ -55,7 +55,7 @@ One typed/declarative Rust scenario contract drives **In-Process Rust (`cargo te
   1. Project `Shared Crate A` visible voxel surface → real `LMB` click → assert exact entity hit via `resolve_pick_with_instances` (distinct DDA + local-SVO hit, not hollow AABB center miss) and `SelectedEntities == [crate_a]`.
   2. Project active transform gizmo X-axis handle → real `LMB` drag `+60 px` along projected X screen vector → release → wait 1 frame → assert `Transform.translation.x` moved in expected direction within tolerance and `Undo` depth incremented by `1`.
   3. Trigger `Undo` → assert `Transform.translation` restored bit-identically (within epsilon) and `Redo` depth `== 1`; trigger `Redo` → assert dragged transform restored.
-  4. Negative check: `RMB` drag from canvas onto slider/select (`T5` parity on Web DOM) → zero `contextmenu` leak, zero DOM focus steal, `data-canvas-dragging` cleared.
+  4. Negative check: in headless Rust (`IT-3`), `UiInputGate` (`pointer_over_ui`/`pointer_dragging_ui`) blocks viewport LMB click, gizmo drag, and RMB orbit with clean post-release capture recovery; on Web DOM (`T5` parity), `RMB` drag from canvas onto slider/select causes zero `contextmenu` leak, zero DOM focus steal, and clears `data-canvas-dragging`.
 
 ### 2.3 Minimal Per-App Onboarding Scenarios (Uncovered Apps)
 

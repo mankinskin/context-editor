@@ -3,15 +3,18 @@
 // Build the app first with `trunk build` from apps/econ-rts, then run this file.
 
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import net from 'node:net';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ensureXvfb,
   launchBrowser,
+  startServer,
+  verifyBuildFingerprint,
   waitFrames,
+  withQueryParams,
+  withWarmContext,
 } from '../../level-editor/e2e/lib/harness.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -59,7 +62,7 @@ async function readE2eSnapshot(page) {
   );
 }
 
-async function waitForBevyFrames(page, afterFrame, count, description, timeout = 8_000) {
+async function waitForBevyFrames(page, afterFrame, count, description, timeout = 20_000) {
   const targetFrame = afterFrame + count;
   try {
     await page.waitForFunction(
@@ -81,100 +84,55 @@ async function waitForBevyFrames(page, afterFrame, count, description, timeout =
   return readE2eSnapshot(page);
 }
 
-async function startPythonStaticServer() {
-  const probe = net.createServer();
-  await new Promise((resolve, reject) => {
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', resolve);
-  });
-  const port = probe.address().port;
-  await new Promise((resolve) => probe.close(resolve));
-
-  const child = spawn(process.execPath, [path.join(__dirname, 'static-server.mjs'), String(port)], {
-    cwd: APP_DIR,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let serverStderr = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => {
-    serverStderr = (serverStderr + chunk).slice(-2_000);
-  });
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (chunk) => {
-    serverStderr = (serverStderr + chunk).slice(-2_000);
-  });
-  child.once('error', (err) => {
-    serverStderr += `\nserver spawn error: ${err.message}`;
-  });
-
-  const url = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`static server exited early (pid=${child.pid}): ${serverStderr}`);
+function loadNativeLockstepHashes() {
+  const cachePath = process.env.CTX_LOCKSTEP_CACHE_FILE;
+  if (cachePath && existsSync(cachePath)) {
+    const payload = JSON.parse(readFileSync(cachePath, 'utf8'));
+    const scenarios = payload?.scenarios ?? {};
+    const p0 = scenarios.p0_canonical_lockstep;
+    const s01 = scenarios['01_bootstrap_loop'];
+    const s02 = scenarios['02_depletion_and_farming'];
+    if (
+      /^0x[0-9a-f]{16}$/i.test(p0 ?? '')
+      && /^0x[0-9a-f]{16}$/i.test(s01 ?? '')
+      && /^0x[0-9a-f]{16}$/i.test(s02 ?? '')
+    ) {
+      assert.equal(p0, EXPECTED_NATIVE_HASH, 'cached Native P0 lockstep hash fixture');
+      log(`using cached T2 lockstep hashes from ${cachePath} (0 p0_lockstep_hash spawns)`);
+      return { nativeHash: p0, s01NativeHash: s01, s02NativeHash: s02 };
     }
-    try {
-      const response = await fetch(`${url}/`);
-      if (response.ok) {
-        log(`serving prebuilt dist/ at ${url} (PID ${child.pid})`);
-        return { child, url, getStderr: () => serverStderr };
-      }
-    } catch {
-      // Wait briefly for Python's listener.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  child.kill('SIGTERM');
-  throw new Error(`static server did not become ready (PID ${child.pid}): ${serverStderr}`);
-}
 
-async function stopPythonStaticServer(server) {
-  if (!server?.child || server.child.exitCode !== null || server.child.signalCode !== null) return;
-  const pid = server.child.pid;
-  log(`sending SIGTERM to exact static-server PID ${pid}`);
-  const exited = new Promise((resolve) => server.child.once('exit', resolve));
-  server.child.kill('SIGTERM');
-  await Promise.race([
-    exited,
-    new Promise((resolve) => setTimeout(resolve, 5_000)),
-  ]);
-  if (server.child.exitCode === null && server.child.signalCode === null) {
-    throw new Error(`static server PID ${pid} did not terminate: ${server.getStderr()}`);
-  }
-  log(`static-server PID ${pid} exited`);
-}
-
-function nativeLockstepHash() {
-  log('running `cargo run -p sim-core --example p0_lockstep_hash`');
+  log('running `cargo run --quiet -p sim-core --example p0_lockstep_hash -- --scenario all`');
   const result = spawnSync(
     'cargo',
-    ['run', '-p', 'sim-core', '--example', 'p0_lockstep_hash'],
+    ['run', '--quiet', '-p', 'sim-core', '--example', 'p0_lockstep_hash', '--', '--scenario', 'all'],
     { cwd: WORKSPACE_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
   );
-  assert.equal(result.status, 0, `native lockstep command exit code ${result.status}`);
-  const output = result.stdout.trim().split(/\r?\n/).at(-1);
-  const payload = JSON.parse(output);
-  assert.equal(payload.ticks, TARGET_TICK, 'native fixture tick count');
-  assert.equal(payload.state_hash, EXPECTED_NATIVE_HASH, 'authoritative Native hash fixture');
-  log(`Native x86_64 ${payload.ticks}-tick state_hash() = ${payload.state_hash}`);
-  return payload.state_hash;
-}
-
-function nativeScenarioHash(scenario, expectedTicks) {
-  log(`running \`cargo run --quiet -p sim-core --example p0_lockstep_hash -- --scenario ${scenario}\``);
-  const result = spawnSync(
-    'cargo',
-    ['run', '--quiet', '-p', 'sim-core', '--example', 'p0_lockstep_hash', '--', '--scenario', scenario],
-    { cwd: WORKSPACE_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
-  );
-  assert.equal(result.status, 0, `native ${scenario} command exit code ${result.status}`);
-  const output = result.stdout.trim().split(/\r?\n/).at(-1);
-  const payload = JSON.parse(output);
-  assert.equal(payload.scenario, scenario, `native scenario name for ${scenario}`);
-  assert.equal(payload.ticks, expectedTicks, `native tick count for ${scenario}`);
-  assert.match(payload.state_hash, /^0x[0-9a-f]{16}$/i, `native state_hash format for ${scenario}`);
-  log(`Native x86_64 ${scenario} (${payload.ticks} ticks) state_hash() = ${payload.state_hash}`);
-  return payload.state_hash;
+  assert.equal(result.status, 0, `native lockstep --scenario all exit code ${result.status}`);
+  const scenarios = {};
+  for (const line of result.stdout.trim().split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    const payload = JSON.parse(trimmed);
+    if (payload.scenario && payload.state_hash) {
+      scenarios[payload.scenario] = payload;
+    }
+  }
+  const p0 = scenarios.p0_canonical_lockstep;
+  const s01 = scenarios['01_bootstrap_loop'];
+  const s02 = scenarios['02_depletion_and_farming'];
+  assert(p0 && s01 && s02, `expected 3 scenarios from p0_lockstep_hash --scenario all, got ${Object.keys(scenarios).join(', ')}`);
+  assert.equal(p0.ticks, TARGET_TICK, 'native P0 fixture tick count');
+  assert.equal(p0.state_hash, EXPECTED_NATIVE_HASH, 'authoritative Native P0 hash fixture');
+  assert.equal(s01.ticks, 1000, 'native 01_bootstrap_loop tick count');
+  assert.equal(s02.ticks, 4000, 'native 02_depletion_and_farming tick count');
+  log(`Native x86_64 hashes: p0=${p0.state_hash}, s01=${s01.state_hash}, s02=${s02.state_hash}`);
+  return {
+    nativeHash: p0.state_hash,
+    s01NativeHash: s01.state_hash,
+    s02NativeHash: s02.state_hash,
+  };
 }
 
 async function runLockstep(page, expectedHash, perturbCamera, browserErrors) {
@@ -189,12 +147,14 @@ async function runLockstep(page, expectedHash, perturbCamera, browserErrors) {
       const perturb = (async () => {
         await page.mouse.move(x, y);
         for (let i = 0; i < 10; i += 1) {
+          const snap = await readE2eSnapshot(page);
+          if (snap?.tick >= TARGET_TICK) break;
           await page.mouse.down({ button: 'middle' });
           await page.mouse.move(x + ((i % 3) - 1) * 55, y + ((i % 2) ? 35 : -35), { steps: 2 });
           await page.mouse.up({ button: 'middle' });
           await page.mouse.wheel(0, i % 2 ? 80 : -80);
           await page.mouse.move(x + (i * 13), y + (i * 7), { steps: 2 });
-          await new Promise((resolve) => setTimeout(resolve, 90));
+          await waitForBevyFrames(page, snap.frame, 2, `lockstep camera perturbation ${i + 1}/10`);
         }
       })();
       await Promise.all([waitForTick(page), perturb]);
@@ -231,15 +191,19 @@ async function runWorkflows(page) {
   const box = await canvas.boundingBox();
   assert(box, 'canvas bounds available for possession controls');
   await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  const moveStart = await readE2eSnapshot(page);
   await page.keyboard.down('KeyW');
   await page.keyboard.down('KeyA');
-  await new Promise((resolve) => setTimeout(resolve, 350));
+  const afterMove = await waitForBevyFrames(page, moveStart.frame, 8, 'possessed WASD movement');
   await page.keyboard.up('KeyW');
   await page.keyboard.up('KeyA');
 
-  for (let i = 0; i < 14; i += 1) {
+  let wheelFrame = afterMove.frame;
+  for (let i = 0; i < 16; i += 1) {
     await page.mouse.wheel(0, 120);
-    await new Promise((resolve) => setTimeout(resolve, 70));
+    const snap = await waitForBevyFrames(page, wheelFrame, 1, `possessed zoom-out step ${i + 1}/16`);
+    wheelFrame = snap.frame;
+    if (snap.camera_mode === 'strategic') break;
   }
   await page.locator('#btn-rts-step').click();
   await page.waitForFunction(
@@ -284,9 +248,9 @@ async function runWorkflows(page) {
   assert(afterCrater && afterCrater !== beforeCrater, `terrain crater changes deterministic state hash (${beforeCrater} -> ${afterCrater})`);
   log(`selection/build drawer/terrain edit passed; crater hash ${beforeCrater} -> ${afterCrater}`);
 
-  // Allow RegionPager::sync_terrain_edits + PageManager GPU page upload to render the carved crater.
-  await new Promise((resolve) => setTimeout(resolve, 1200));
-  await waitFrames(page, 6);
+  // Deterministic Bevy frame barrier for RegionPager::sync_terrain_edits + PageManager GPU page upload.
+  const craterSnap = await readE2eSnapshot(page);
+  await waitForBevyFrames(page, craterSnap.frame, 12, 'crater RegionPager + GPU upload');
 
   mkdirSync(SCREENSHOT_DIR, { recursive: true });
   const screenshotPath = path.join(SCREENSHOT_DIR, 'econ-rts-upland-river-valley-selection-build-drawer.png');
@@ -656,9 +620,45 @@ async function independentOracle(request) {
       : surface ? { kind: surface.kind } : { kind: 'none' };
     return { x, y, hits, expected, surface };
   };
-  const safe = (x, y) => x >= 235 && x <= snap.viewport[0] - 250
-    && y >= 130 && y <= snap.viewport[1] - 70;
   const localToClient = (x, y) => [canvasRect.left + x, canvasRect.top + y];
+  const isCanvasUncovered = (clientX, clientY) => {
+    if (clientX < canvasRect.left + 8 || clientX > canvasRect.right - 8) return false;
+    if (clientY < canvasRect.top + 8 || clientY > canvasRect.bottom - 8) return false;
+    const hitEl = document.elementFromPoint(clientX, clientY);
+    if (hitEl !== canvas) return false;
+    const blockingSelectors = [
+      '#card-selection',
+      '#drawer-build',
+      '#panel-economy-ledger',
+      '#popover-hand-craft',
+      '#drawer-commands',
+      '#pill-protagonist',
+      '#bar-local-stocks',
+      '.ui-interactive',
+    ];
+    for (const sel of blockingSelectors) {
+      for (const node of document.querySelectorAll(sel)) {
+        const r = node.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        if (
+          clientX >= r.left - 2
+          && clientX <= r.right + 2
+          && clientY >= r.top - 2
+          && clientY <= r.bottom + 2
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  const safe = (x, y) => {
+    if (!(x >= 16 && x <= snap.viewport[0] - 16 && y >= 16 && y <= snap.viewport[1] - 16)) {
+      return false;
+    }
+    const [cx, cy] = localToClient(x, y);
+    return isCanvasUncovered(cx, cy);
+  };
 
   if (request.mode === 'catalog') {
     const worldScale = getRenderScale();
@@ -693,13 +693,67 @@ async function independentOracle(request) {
           entity.render_pos[1] + entity.pick_bounds_render.height * 0.5,
           entity.render_pos[2],
         ]);
+        const base = project(entity.render_pos);
+        const centerLocal = center ? center.slice(0, 2) : null;
+        const baseLocal = base ? base.slice(0, 2) : null;
         return {
           index: entity.index,
           generation: entity.generation,
-          center: center ? center.slice(0, 2) : null,
+          slug: entity.slug,
+          is_stationary: entity.is_stationary,
+          center: centerLocal,
+          base: baseLocal,
+          centerSafe: centerLocal ? safe(centerLocal[0], centerLocal[1]) : false,
+          baseSafe: baseLocal ? safe(baseLocal[0], baseLocal[1]) : false,
+          centerClient: centerLocal ? localToClient(centerLocal[0], centerLocal[1]) : null,
+          baseClient: baseLocal ? localToClient(baseLocal[0], baseLocal[1]) : null,
         };
       }),
     };
+  }
+
+  if (request.mode === 'check-safe') {
+    return {
+      safe: (request.points ?? []).map(([clientX, clientY]) => isCanvasUncovered(clientX, clientY)),
+    };
+  }
+
+  if (request.mode === 'adjacent-boundary') {
+    const entity = snap.entities.find((candidate) => candidate.index === request.target.index
+      && candidate.generation === request.target.generation);
+    if (!entity) return { found: false, reason: 'target missing from snapshot', target: request.target };
+    const projectedCenter = project([
+      entity.render_pos[0],
+      entity.render_pos[1] + entity.pick_bounds_render.height * 0.5,
+      entity.render_pos[2],
+    ]);
+    if (!projectedCenter) return { found: false, reason: 'target has no projected center', target: request.target };
+    const [cx, cy] = projectedCenter.slice(0, 2).map(Math.round);
+    for (const radius of [6, 10, 14, 20, 28, 36, 48]) {
+      for (let step = 0; step < 16; step += 1) {
+        const angle = (step / 16) * Math.PI * 2;
+        const x = Math.round(cx + Math.cos(angle) * radius);
+        const y = Math.round(cy + Math.sin(angle) * radius);
+        if (!safe(x, y)) continue;
+        const res = testPoint(x, y);
+        if (!res?.expected || res.expected.kind === 'none') continue;
+        if (
+          res.expected.kind === 'entity'
+          && res.expected.index === entity.index
+          && res.expected.generation === entity.generation
+        ) {
+          continue;
+        }
+        return {
+          found: true,
+          point: localToClient(x, y),
+          local: [x, y],
+          expected: res.expected,
+          radiusPx: radius,
+        };
+      }
+    }
+    return { found: false, reason: 'no uncovered adjacent boundary pixel found around target', center: [cx, cy] };
   }
 
   if (request.mode === 'target') {
@@ -922,7 +976,6 @@ async function realCanvasClick(page, point, options = {}) {
   await page.mouse.move(point[0], point[1]);
   await page.mouse.click(point[0], point[1], {
     button: options.button ?? 'left',
-    delay: 100,
   });
   if (Number.isFinite(before?.frame)) {
     await waitForBevyFrames(
@@ -966,11 +1019,10 @@ async function panTowardTarget(page, target) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const snap = await readE2eSnapshot(page);
     const projected = await page.evaluate(independentOracle, { mode: 'projected-entities' });
-    const center = projected.entities.find((entity) =>
-      entity.index === target.index && entity.generation === target.generation)?.center;
-    if (center
-      && center[0] >= 235 && center[0] <= snap.viewport[0] - 250
-      && center[1] >= 130 && center[1] <= snap.viewport[1] - 70) return true;
+    const projEntry = projected.entities.find((entity) =>
+      entity.index === target.index && entity.generation === target.generation);
+    const center = projEntry?.center;
+    if (projEntry?.centerSafe) return true;
 
     let key;
     if (center) {
@@ -1044,21 +1096,78 @@ async function assertRealPick(page, target, label) {
   return selected;
 }
 
+async function findVisibleCandidate(page, candidates) {
+  for (const candidate of candidates) {
+    const pick = await findTargetClick(page, candidate);
+    if (pick.found) return { target: candidate, pick };
+  }
+  return null;
+}
+
 async function runP17PickingSmoke(page) {
-  log('P1.7-L2-01 picking smoke: independently raycast and real-click a worker and a stationary target');
+  log('P1.7-L2-01 picking smoke: worker, DOM-unoccluded stationary target & scatter-adjacent boundary precision');
   const catalog = await prepareStrategicPicking(page);
-  const worker = catalog.groups.workers[0];
-  assert(worker, `picking smoke requires a worker; catalog=${JSON.stringify(catalog.counts)}`);
-  const stationary = [
-    catalog.groups.trees[0],
-    catalog.groups.stone[0],
-    catalog.groups.iron[0],
-    catalog.groups.structures[0],
-  ].find(Boolean);
-  assert(stationary, `picking smoke requires one stationary target; catalog=${JSON.stringify(catalog.counts)}`);
-  await assertRealPick(page, worker, `worker pick ${entityKey(worker)}`);
-  await assertRealPick(page, stationary, `stationary pick ${stationary.slug}/${entityKey(stationary)}`);
-  log('P1.7-L2-01 picking smoke PASS: worker and stationary entity IDs matched');
+  const workerHit = await findVisibleCandidate(page, catalog.groups.workers);
+  assert(workerHit, `picking smoke requires a visible unoccluded worker; catalog=${JSON.stringify(catalog.counts)}`);
+  await assertRealPick(page, workerHit.target, `worker pick ${entityKey(workerHit.target)}`);
+
+  const stationaryPool = [
+    ...catalog.groups.trees,
+    ...catalog.groups.stone,
+    ...catalog.groups.iron,
+    ...catalog.groups.structures,
+  ];
+  assert(stationaryPool.length > 0, `picking smoke requires stationary targets; catalog=${JSON.stringify(catalog.counts)}`);
+  let stationaryHit = await findVisibleCandidate(page, stationaryPool);
+  if (!stationaryHit) {
+    await panTowardTarget(page, stationaryPool[0]);
+    stationaryHit = await findVisibleCandidate(page, stationaryPool);
+  }
+  assert(stationaryHit, `picking smoke could not find any 3D+DOM-unoccluded stationary target after pan`);
+  await assertRealPick(
+    page,
+    stationaryHit.target,
+    `stationary pick ${stationaryHit.target.slug}/${entityKey(stationaryHit.target)}`,
+  );
+
+  // Scatter-adjacent boundary precision: select a scatter entity adjacent to another entity,
+  // then click an immediately adjacent boundary pixel and verify exact selection change.
+  const scatterPool = catalog.groups.scatterAdjacent;
+  assert(scatterPool.length > 0, `picking smoke requires scatterAdjacent targets; catalog=${JSON.stringify(catalog.counts)}`);
+  let scatterHit = await findVisibleCandidate(page, scatterPool);
+  if (!scatterHit) {
+    await panTowardTarget(page, scatterPool[0]);
+    scatterHit = await findVisibleCandidate(page, scatterPool);
+  }
+  assert(scatterHit, `picking smoke could not find a visible unoccluded scatterAdjacent target`);
+  await assertRealPick(
+    page,
+    scatterHit.target,
+    `scatter pick ${scatterHit.target.slug}/${entityKey(scatterHit.target)}`,
+  );
+  const boundary = await page.evaluate(independentOracle, {
+    mode: 'adjacent-boundary',
+    target: { index: scatterHit.target.index, generation: scatterHit.target.generation },
+  });
+  assert(boundary.found, `scatter-adjacent boundary probe failed: ${JSON.stringify(boundary)}`);
+  await realCanvasClick(page, boundary.point);
+  const afterBoundary = await readE2eSnapshot(page);
+  const boundaryActual = afterBoundary.selected_units?.map((u) => entityKey(u)) ?? [];
+  if (boundary.expected.kind === 'entity') {
+    const expectedKey = `${boundary.expected.index}:${boundary.expected.generation}`;
+    assert.deepEqual(
+      boundaryActual,
+      [expectedKey],
+      `scatter-adjacent boundary entity mismatch: expected [${expectedKey}], got ${JSON.stringify(boundaryActual)}`,
+    );
+  } else {
+    assert.deepEqual(
+      boundaryActual,
+      [],
+      `scatter-adjacent bare ${boundary.expected.kind} boundary must clear selection, got ${JSON.stringify(boundaryActual)}`,
+    );
+  }
+  log(`P1.7-L2-01 picking smoke PASS: worker, stationary (${stationaryHit.target.slug}), and scatter-adjacent boundary (${boundary.expected.kind}) matched`);
 }
 
 async function runP17PickingStress(page) {
@@ -1102,19 +1211,14 @@ async function runP17PickingStress(page) {
     let live = await readE2eSnapshot(page);
     const visibleInSafeArea = async (snapshot) => {
       const projected = await page.evaluate(independentOracle, { mode: 'projected-entities' });
-      const centers = new Map(projected.entities.map((entity) => [
-        `${entity.index}:${entity.generation}`,
-        entity.center,
-      ]));
-      return snapshot.entities.filter((entity) => {
-        const center = centers.get(entityKey(entity));
-        return eligibleIds.has(entityKey(entity))
-          && center
-          && center[0] >= 235
-          && center[0] <= snapshot.viewport[0] - 250
-          && center[1] >= 130
-          && center[1] <= snapshot.viewport[1] - 70;
-      });
+      const safeSet = new Set(
+        projected.entities
+          .filter((entity) => entity.centerSafe)
+          .map((entity) => `${entity.index}:${entity.generation}`),
+      );
+      return snapshot.entities.filter((entity) =>
+        eligibleIds.has(entityKey(entity)) && safeSet.has(entityKey(entity)),
+      );
     };
     let visible = await visibleInSafeArea(live);
     if (visible.length === 0 && !categoryPanned.has(name)) {
@@ -1149,8 +1253,8 @@ async function runP17PickingStress(page) {
     if (candidate.overlapCount >= 2) occlusionCases += 1;
     await realCanvasClick(page, candidate.point);
     const selected = await readE2eSnapshot(page);
-    const matched = selected.selected_units?.some((unit) =>
-      unit.index === target.index && unit.generation === target.generation) ?? false;
+    const actual = selected.selected_units?.map((unit) => entityKey(unit)) ?? [];
+    const matched = actual.length === 1 && actual[0] === entityKey(target);
     if (matched) {
       exactMatches += 1;
       if (candidate.overlapCount >= 2) occlusionMatches += 1;
@@ -1184,18 +1288,42 @@ async function runP17PickingStress(page) {
 async function runP17ProjectedBadgeGate(page) {
   log('P1.7-L2-02: unpausing and measuring floating badges against independent matrix projection');
   await setPaused(page, false);
+  const unpauseSnap = await readE2eSnapshot(page);
+  await waitForBevyFrames(page, unpauseSnap.frame, 3, 'settle projected badges after unpause');
   let badges = await page.locator('#rts-projected-overlays [data-badge-id]').count();
   if (badges === 0) {
     const catalog = await page.evaluate(independentOracle, { mode: 'catalog' });
-    const worker = catalog.groups.workers[0];
-    assert(worker, 'P1.7 projected badge setup requires a worker');
-    const target = await findTargetClick(page, worker);
-    assert(target.found, `P1.7 could not real-click worker to expose status badge: ${JSON.stringify(target)}`);
-    await realCanvasClick(page, target.point);
+    const pioneers = catalog.groups.workers.filter((w) => /pioneer/i.test(w.slug));
+    const workerPool = pioneers.length > 0 ? pioneers : catalog.groups.workers;
+    let workerHit = await findVisibleCandidate(page, workerPool);
+    if (!workerHit && workerPool.length > 0) {
+      await panTowardTarget(page, workerPool[0]);
+      workerHit = await findVisibleCandidate(page, workerPool);
+    }
+    assert(workerHit, 'P1.7 projected badge setup requires a visible worker');
+    await realCanvasClick(page, workerHit.pick.point);
+    const afterSelect = await readE2eSnapshot(page);
+    await waitForBevyFrames(page, afterSelect.frame, 2, 'check selected worker pill badge');
+    badges = await page.locator('#rts-projected-overlays [data-badge-id]').count();
+    if (badges === 0) {
+      // Selected worker is Idle; issue a real RMB ContextualOrder to a visible resource so it exhibits an active job pill.
+      const resourcePool = [
+        ...catalog.groups.trees,
+        ...catalog.groups.stone,
+        ...catalog.groups.iron,
+      ];
+      let resourceHit = await findVisibleCandidate(page, resourcePool);
+      if (!resourceHit && resourcePool.length > 0) {
+        await panTowardTarget(page, resourcePool[0]);
+        resourceHit = await findVisibleCandidate(page, resourcePool);
+      }
+      assert(resourceHit, 'P1.7 projected badge setup requires a visible resource for ContextualOrder');
+      await realCanvasClick(page, resourceHit.pick.point, { button: 'right' });
+    }
     await page.waitForFunction(
       () => document.querySelector('#rts-projected-overlays [data-badge-id]'),
       null,
-      { timeout: 8_000 },
+      { timeout: 15_000 },
     );
     badges = await page.locator('#rts-projected-overlays [data-badge-id]').count();
   }
@@ -1423,11 +1551,30 @@ async function runP17BlueprintGate(page) {
   await page.locator('#btn-rts-cancel-build').click();
 
   await setPaused(page, false);
-  await page.locator('#btn-rts-possess').click();
+  await page.locator('#bevy-canvas').focus().catch(() => {});
+  await page.keyboard.press('F1');
   await page.waitForFunction(
-    () => window.__econRtsE2E?.readSnapshot?.()?.camera_mode === 'possessed',
+    () => {
+      const snap = window.__econRtsE2E?.readSnapshot?.();
+      return snap?.camera_mode === 'possessed';
+    },
     null,
     { timeout: 12_000 },
+  );
+  // Wait for ThirdPersonFollow camera pose and Possessed control mode to settle before probing hover_pick.
+  const preSettle = await readE2eSnapshot(page);
+  await waitForBevyFrames(page, preSettle.frame, 3, 'ThirdPersonFollow camera settle');
+  // ThirdPersonFollow (F1 Possessed) hover_pick verification against independent oracle.
+  const possessedSnap = await readE2eSnapshot(page);
+  const possessedTerrainHover = await findTerrainClick(page, { archetypeId, valid: true, radiusMeters: 32 });
+  assert(possessedTerrainHover.found, `P1.7 possessed picking probe failed: ${JSON.stringify(possessedTerrainHover)}`);
+  await page.mouse.move(possessedTerrainHover.point[0], possessedTerrainHover.point[1]);
+  await waitForBevyFrames(page, possessedSnap.frame, 3, 'possessed hover_pick update');
+  const hoveredSnap = await readE2eSnapshot(page);
+  assert.equal(
+    hoveredSnap.hover_pick?.kind,
+    possessedTerrainHover.expectedPick.kind,
+    `Possessed ThirdPersonFollow hover_pick kind mismatch: expected=${possessedTerrainHover.expectedPick.kind}, actual=${JSON.stringify(hoveredSnap.hover_pick)}`,
   );
   await startPlacement(page, button);
   const possessed = await findTerrainClick(page, { archetypeId, valid: true, radiusMeters: 36 });
@@ -1509,26 +1656,101 @@ async function runP17BlueprintGate(page) {
 }
 
 async function runP17RealOrdersGate(page) {
-  log('P1.7-L2-03 orders smoke: real-pick one worker, issue MoveUnits then a resource ContextualOrder');
+  log('P1.7-L2-03 orders gate: real LMB marquee selection, 6-unit DirectSquad cap=5 saturation, and ContextualOrder progress');
   await setPaused(page, true);
-  const catalog = await page.evaluate(independentOracle, { mode: 'catalog' });
-  const worker = catalog.groups.workers[0];
-  assert(worker, `orders smoke requires a selectable worker; catalog=${JSON.stringify(catalog.counts)}`);
-  const initial = await readE2eSnapshot(page);
-  const resources = initial.entities
-    .filter((entity) => entity.is_economic_target
-      && entity.remaining_yield > 0
-      && /timber_tree|stone_outcrop|iron_outcrop/i.test(entity.slug))
-    .sort((a, b) => Math.hypot(a.render_pos[0] - worker.render_pos[0], a.render_pos[2] - worker.render_pos[2])
-      - Math.hypot(b.render_pos[0] - worker.render_pos[0], b.render_pos[2] - worker.render_pos[2]));
-  assert(resources.length > 0, 'orders smoke requires an active harvestable tree or mineral target');
+  let catalog = await page.evaluate(independentOracle, { mode: 'catalog' });
+  assert(
+    catalog.groups.workers.length >= 6,
+    `orders cap=5 saturation requires >= 6 friendly mobiles via ?e2e=1&e2e_extra_pioneers=2; got ${catalog.groups.workers.length}`,
+  );
+
+  // Zoom out slightly if needed so all 6 friendly mobiles project into uncovered canvas bounds.
+  const canvasBox = await page.locator('#bevy-canvas').boundingBox();
+  assert(canvasBox, '#bevy-canvas bounds available for marquee drag');
+  const workerKeys = new Set(catalog.groups.workers.map(entityKey));
+  let projectedWorkers = [];
+  for (let zoomStep = 0; zoomStep <= 6; zoomStep += 1) {
+    const projected = await page.evaluate(independentOracle, { mode: 'projected-entities' });
+    projectedWorkers = projected.entities.filter((e) => workerKeys.has(`${e.index}:${e.generation}`));
+    if (projectedWorkers.length === catalog.groups.workers.length && projectedWorkers.every((e) => e.baseSafe)) {
+      break;
+    }
+    const snapBefore = await readE2eSnapshot(page);
+    await page.mouse.move(canvasBox.x + canvasBox.width * 0.52, canvasBox.y + canvasBox.height * 0.52);
+    await page.mouse.wheel(0, 120);
+    await waitForBevyFrames(page, snapBefore.frame, 2, `marquee zoom-out step ${zoomStep + 1}`);
+  }
+  assert.equal(projectedWorkers.length, catalog.groups.workers.length, 'all 6 friendly mobiles projected');
+  assert(
+    projectedWorkers.every((e) => e.baseClient && e.baseSafe),
+    `all 6 friendly mobiles must be inside uncovered canvas area for marquee: ${JSON.stringify(projectedWorkers)}`,
+  );
+
+  const xs = projectedWorkers.map((e) => e.baseClient[0]);
+  const ys = projectedWorkers.map((e) => e.baseClient[1]);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+
+  // Pick safe uncovered marquee corners enclosing all 6 projected mobile bases.
+  let startPt = [minX - 18, minY - 18];
+  let endPt = [maxX + 18, maxY + 18];
+  const cornerCheck = await page.evaluate(independentOracle, {
+    mode: 'check-safe',
+    points: [startPt, endPt],
+  });
+  if (!cornerCheck.safe[0] || !cornerCheck.safe[1]) {
+    startPt = [
+      Math.max(canvasBox.x + 20, minX - 10),
+      Math.max(canvasBox.y + 80, minY - 10),
+    ];
+    endPt = [
+      Math.min(canvasBox.x + canvasBox.width - 20, maxX + 10),
+      Math.min(canvasBox.y + canvasBox.height - 90, maxY + 10),
+    ];
+  }
+  const boxMinLocalX = Math.min(startPt[0], endPt[0]) - canvasBox.x;
+  const boxMaxLocalX = Math.max(startPt[0], endPt[0]) - canvasBox.x;
+  const boxMinLocalY = Math.min(startPt[1], endPt[1]) - canvasBox.y;
+  const boxMaxLocalY = Math.max(startPt[1], endPt[1]) - canvasBox.y;
+
+  const expectedMarqueeKeys = projectedWorkers
+    .filter((e) =>
+      e.base[0] >= boxMinLocalX && e.base[0] <= boxMaxLocalX
+      && e.base[1] >= boxMinLocalY && e.base[1] <= boxMaxLocalY,
+    )
+    .map((e) => `${e.index}:${e.generation}`)
+    .sort();
+  assert.equal(
+    expectedMarqueeKeys.length,
+    6,
+    `marquee rectangle must enclose all 6 friendly mobiles; got ${expectedMarqueeKeys.length}`,
+  );
+
+  const beforeMarquee = await readE2eSnapshot(page);
+  await page.mouse.move(startPt[0], startPt[1]);
+  const f1 = (await waitForBevyFrames(page, beforeMarquee.frame, 1, 'marquee cursor at startPt')).frame;
+  await page.mouse.down({ button: 'left' });
+  const f2 = (await waitForBevyFrames(page, f1, 1, 'marquee LMB down')).frame;
+  await page.mouse.move(endPt[0], endPt[1], { steps: 8 });
+  const f3 = (await waitForBevyFrames(page, f2, 1, 'marquee drag to endPt')).frame;
+  await page.mouse.up({ button: 'left' });
+  const afterMarquee = await waitForBevyFrames(page, f3, 2, 'real LMB marquee selection');
+  const actualMarqueeKeys = (afterMarquee.selected_units ?? []).map(entityKey).sort();
+  assert.deepEqual(
+    actualMarqueeKeys,
+    expectedMarqueeKeys,
+    `real LMB marquee selection mismatch: expected=${JSON.stringify(expectedMarqueeKeys)}, actual=${JSON.stringify(actualMarqueeKeys)}`,
+  );
+  log(`P1.7 real LMB marquee selected all ${actualMarqueeKeys.length} friendly mobiles`);
 
   const buildChoice = await chooseBuildArchetype(page);
   const archetypeId = Number(buildChoice.archetypeId);
   assert(Number.isInteger(archetypeId), `invalid data-archetype-id: ${buildChoice.archetypeId}`);
   const movePoint = await findTerrainClick(page, { archetypeId, valid: true, radiusMeters: 36 });
   assert(movePoint.found, `orders smoke could not find a valid bare-terrain RMB point: ${JSON.stringify(movePoint)}`);
-  await assertRealPick(page, worker, `orders smoke worker ${entityKey(worker)}`);
+
   const moveBefore = await readE2eSnapshot(page);
   await realCanvasClick(page, movePoint.point, { button: 'right' });
   await setPaused(page, false);
@@ -1537,17 +1759,32 @@ async function runP17RealOrdersGate(page) {
   assert.equal(snap.last_enqueued_cmd, 'MoveUnits',
     `bare-terrain RMB should enqueue MoveUnits within one tick; observed ${snap.last_enqueued_cmd}`);
   assert.equal(snap.retinue_cap, 5, `expected retinue_cap=5, observed ${snap.retinue_cap}`);
-  assert(snap.direct_squad_ids.length <= snap.retinue_cap,
-    `MoveUnits exceeded DirectSquad cap: ${snap.direct_squad_ids.length}/${snap.retinue_cap}`);
-  assert(snap.direct_squad_ids.some(([index, generation]) =>
-    index === worker.index && generation === worker.generation),
-  `MoveUnits did not assign clicked worker ${entityKey(worker)}; DirectSquad=${JSON.stringify(snap.direct_squad_ids)}`);
-  log(`P1.7 MoveUnits applied: DirectSquad=${snap.direct_squad_ids.length}/${snap.retinue_cap}; browser fixture workers=${catalog.groups.workers.length}`);
+  assert.equal(snap.direct_squad_ids.length, 5,
+    `6-unit MoveUnits must saturate DirectSquad at cap=5; observed ${snap.direct_squad_ids.length}/${snap.retinue_cap}`);
+  const directCount = snap.selected_units.filter((u) => u.control_mode === 'DirectSquad').length;
+  const autoCount = snap.selected_units.filter((u) => u.control_mode === 'Autonomous').length;
+  assert.equal(directCount, 5, `expected exactly 5 selected units in DirectSquad, got ${directCount}`);
+  assert.equal(autoCount, 1, `expected 6th selected unit to stay Autonomous, got ${autoCount}`);
+  log(`P1.7 6-unit MoveUnits cap=5 saturation verified: DirectSquad=${directCount}/${snap.retinue_cap}, Autonomous=${autoCount}`);
+
+  // Pick one of the DirectSquad workers for ContextualOrder -> Autonomous release + harvest progress.
+  const worker = catalog.groups.workers.find((w) =>
+    snap.direct_squad_ids.some(([idx, gen]) => idx === w.index && gen === w.generation),
+  );
+  assert(worker, 'expected at least one worker in DirectSquad');
 
   await setPaused(page, true);
   snap = await readE2eSnapshot(page);
   const movedWorker = snap.entities.find((entity) => entity.index === worker.index && entity.generation === worker.generation);
   assert(movedWorker, `moved worker ${entityKey(worker)} is absent from the paused snapshot`);
+  const resources = snap.entities
+    .filter((entity) => entity.is_economic_target
+      && entity.remaining_yield > 0
+      && /timber_tree|stone_outcrop|iron_outcrop/i.test(entity.slug))
+    .sort((a, b) => Math.hypot(a.render_pos[0] - movedWorker.render_pos[0], a.render_pos[2] - movedWorker.render_pos[2])
+      - Math.hypot(b.render_pos[0] - movedWorker.render_pos[0], b.render_pos[2] - movedWorker.render_pos[2]));
+  assert(resources.length > 0, 'orders gate requires an active harvestable tree or mineral target');
+
   let resource = null;
   let resourcePick = null;
   for (const candidate of resources) {
@@ -1639,12 +1876,15 @@ const INTERACTION_GROUPS = {
 
 function parseArguments() {
   const args = process.argv.slice(2);
-  const parsed = { help: false, list: false, dryRun: false, group: null };
+  const parsed = { help: false, list: false, dryRun: false, group: null, url: null, build: false };
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--help' || arg === '-h') parsed.help = true;
     else if (arg === '--list' || arg === '-l') parsed.list = true;
     else if (arg === '--dry-run') parsed.dryRun = true;
+    else if (arg === '--build') parsed.build = true;
+    else if (arg === '--url' && args[i + 1]) parsed.url = args[++i];
+    else if (arg.startsWith('--url=')) parsed.url = arg.slice('--url='.length);
     else if (arg === '--group') {
       const name = args[++i];
       if (!name) throw new Error('--group requires one named group');
@@ -1661,11 +1901,11 @@ function parseArguments() {
 }
 
 function printUsage() {
-  console.log('Usage: node verify-behavioral.mjs [--group picking|orders|badges|placement|picking-stress] [--dry-run]');
+  console.log('Usage: node verify-behavioral.mjs [--group picking|orders|badges|placement|picking-stress] [--dry-run] [--build] [--url <url>]');
   console.log('  No --group: run the legacy behavioral + Native/WASM lockstep suite.');
   console.log('  --group NAME: run one independently initialized real-pointer interaction gate.');
   console.log('  picking-stress: explicit opt-in 100-case seeded picking stress gate; never part of default suite.');
-  console.log('  The app must already be built; the script serves prebuilt dist/ and does not build it.');
+  console.log('  --build: run `trunk build` before serving dist/.');
   console.log('  --list and --dry-run are offline and do not start a browser or server.');
 }
 
@@ -1687,10 +1927,10 @@ async function main() {
   if (options.list) {
     console.log('Legacy (default): boot/workflows, P0 lockstep + camera perturbation, P1 scenario parity, HUD/ledger.');
     console.log('Interaction groups (each starts a fresh browser page and sandbox scenario):');
-    console.log('  picking        Two real-pointer picks checked against independent rendered bounds/rays.');
-    console.log('  orders         Real-pointer MoveUnits, DirectSquad membership, ContextualOrder, Autonomous transition, progress.');
+    console.log('  picking        Real-pointer worker, stationary & scatter-adjacent boundary precision picks.');
+    console.log('  orders         Real-pointer marquee, 6-unit DirectSquad cap=5 saturation, ContextualOrder, progress.');
     console.log('  badges         Same-frame projected badge accuracy during pan/orbit/zoom input.');
-    console.log('  placement      Strategic/possessed, valid/invalid, and paused/resumed real-click placement.');
+    console.log('  placement      Strategic/possessed (F1 picking+placement), valid/invalid, and paused/resumed placement.');
     console.log('  picking-stress Explicit opt-in; all 100 seeded picking cases and nearest-overlap assertions.');
     return;
   }
@@ -1702,90 +1942,122 @@ async function main() {
   }
 
   ensureXvfb();
-  const nativeHash = options.group ? null : nativeLockstepHash();
-  const s01NativeHash = options.group ? null : nativeScenarioHash('01_bootstrap_loop', 1000);
-  const s02NativeHash = options.group ? null : nativeScenarioHash('02_depletion_and_farming', 4000);
-  const server = await startPythonStaticServer();
+  const lockstep = options.group ? null : loadNativeLockstepHashes();
+  const expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null;
+  const server = await startServer({
+    appDir: APP_DIR,
+    url: options.url,
+    build: options.build,
+    expectedFingerprint,
+  });
+  const queryParams = options.group === 'orders'
+    ? { e2e: '1', e2e_extra_pioneers: '2' }
+    : { e2e: '1' };
+  const targetUrl = withQueryParams(server.url, queryParams);
+
   let browser;
+  const cleanup = async () => {
+    if (browser) {
+      const b = browser;
+      browser = null;
+      await b.close().catch(() => {});
+    }
+    await server.close().catch(() => {});
+  };
+  process.once('SIGINT', () => {
+    cleanup().finally(() => process.exit(130));
+  });
+  process.once('SIGTERM', () => {
+    cleanup().finally(() => process.exit(143));
+  });
+
   try {
     browser = await launchBrowser();
-    const page = await browser.newPage({ viewport: VIEWPORT });
-    page.setDefaultTimeout(10_000);
-    page.setDefaultNavigationTimeout(30_000);
-    const errors = [];
-    const wasmPanics = [];
-    const webgpuValidationErrors = [];
-    page.on('pageerror', (err) => errors.push(`uncaught JS: ${err.message}`));
-    page.on('console', (msg) => {
-      const text = msg.text();
-      if (/panicked at|wasm trap/i.test(text)) wasmPanics.push(text);
-      if (/WebGPU.*validation|validation error.*GPU|GPU validation/i.test(text)) {
-        webgpuValidationErrors.push(text);
-      }
-      if (msg.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(text)) {
-        errors.push(`console.error: ${text}`);
-      }
-    });
+    await withWarmContext(browser, VIEWPORT, async (page) => {
+      page.setDefaultTimeout(10_000);
+      page.setDefaultNavigationTimeout(30_000);
+      const errors = [];
+      const wasmPanics = [];
+      const webgpuValidationErrors = [];
+      page.on('pageerror', (err) => errors.push(`uncaught JS: ${err.message}`));
+      page.on('console', (msg) => {
+        const text = msg.text();
+        if (/panicked at|wasm trap/i.test(text)) wasmPanics.push(text);
+        if (/WebGPU.*validation|validation error.*GPU|GPU validation/i.test(text)) {
+          webgpuValidationErrors.push(text);
+        }
+        if (msg.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(text)) {
+          errors.push(`console.error: ${text}`);
+        }
+      });
 
-    await page.goto(`${server.url}/?e2e=1`, { waitUntil: 'load', timeout: 30_000 });
-    await page.locator('#bevy-canvas').waitFor({ state: 'visible', timeout: 30_000 });
-    await page.locator('#rts-state-hash').waitFor({ state: 'visible', timeout: 45_000 });
-    await page.waitForFunction(
-      () => Boolean(window.__econRtsE2E?.readSnapshot?.()?.build_id),
-      null,
-      { timeout: 10_000 },
-    );
-    const e2eSnapshot = await readE2eSnapshot(page);
-    assert(e2eSnapshot?.build_id, 'E2E hook exposes a non-empty build_id; verify the served dist contains the E2E instrumentation');
-    assert.match(e2eSnapshot.build_id, /-p1\.7$/,
-      `served dist build_id must identify the P1.7 interaction instrumentation, got "${e2eSnapshot.build_id}"`);
-    await waitForBevyFrames(page, e2eSnapshot.frame, 5, 'initial app boot');
-    log(
-      `E2E build_id=${e2eSnapshot.build_id}; initial_frame=${e2eSnapshot.frame}; `
-      + `entities=${e2eSnapshot.entities?.length ?? 0}`,
-    );
-    assert.equal(errors.length, 0, `zero uncaught JS errors at boot:\n${errors.join('\n')}`);
-    assert.equal(wasmPanics.length, 0, `zero WASM panics at boot:\n${wasmPanics.join('\n')}`);
-    assert.equal(webgpuValidationErrors.length, 0, `zero WebGPU validation errors at boot:\n${webgpuValidationErrors.join('\n')}`);
-    log('WASM/WebGPU boot clean');
-
-    if (options.group) {
-      await enterSandbox(page);
-      try {
-        await INTERACTION_GROUPS[options.group](page);
-      } catch (err) {
-        throw new Error(
-          `interaction group "${options.group}" failed: ${err.message}; `
-          + `JS errors=${errors.join(' | ') || '(none)'}; `
-          + `WASM panics=${wasmPanics.join(' | ') || '(none)'}; `
-          + `WebGPU validation=${webgpuValidationErrors.join(' | ') || '(none)'}`,
+      await page.goto(targetUrl, { waitUntil: 'load', timeout: 30_000 });
+      await page.locator('#bevy-canvas').waitFor({ state: 'visible', timeout: 30_000 });
+      await page.locator('#rts-state-hash').waitFor({ state: 'visible', timeout: 45_000 });
+      await page.waitForFunction(
+        () => Boolean(window.__econRtsE2E?.readSnapshot?.()?.build_fingerprint),
+        null,
+        { timeout: 10_000 },
+      );
+      const e2eSnapshot = await readE2eSnapshot(page);
+      assert(
+        e2eSnapshot?.build_fingerprint,
+        'E2E hook exposes a non-empty build_fingerprint; verify the served dist contains E2E instrumentation',
+      );
+      if (!options.url || expectedFingerprint) {
+        verifyBuildFingerprint(
+          path.join(APP_DIR, 'dist'),
+          expectedFingerprint,
+          e2eSnapshot.build_fingerprint,
         );
       }
-      assert.equal(errors.length, 0, `zero uncaught JS errors in ${options.group}:\n${errors.join('\n')}`);
-      assert.equal(wasmPanics.length, 0, `zero WASM panics in ${options.group}:\n${wasmPanics.join('\n')}`);
-      assert.equal(webgpuValidationErrors.length, 0, `zero WebGPU validation errors in ${options.group}:\n${webgpuValidationErrors.join('\n')}`);
-      log(`PASS: interaction group "${options.group}"; zero JS/WASM/WebGPU errors`);
-      return;
-    }
+      await waitForBevyFrames(page, e2eSnapshot.frame, 5, 'initial app boot');
+      log(
+        `E2E build_fingerprint=${e2eSnapshot.build_fingerprint}; build_id=${e2eSnapshot.build_id}; `
+        + `initial_frame=${e2eSnapshot.frame}; entities=${e2eSnapshot.entities?.length ?? 0}`,
+      );
+      assert.equal(errors.length, 0, `zero uncaught JS errors at boot:\n${errors.join('\n')}`);
+      assert.equal(wasmPanics.length, 0, `zero WASM panics at boot:\n${wasmPanics.join('\n')}`);
+      assert.equal(webgpuValidationErrors.length, 0, `zero WebGPU validation errors at boot:\n${webgpuValidationErrors.join('\n')}`);
+      log('WASM/WebGPU boot clean');
 
-    await runLockstep(page, nativeHash, false, errors);
-    await runLockstep(page, nativeHash, true, errors);
-    await runWorkflows(page);
-    await runScenarioParity(page, '#btn-rts-scenario-01', 1000, s01NativeHash, 90_000, '01_bootstrap_loop', errors);
-    await runScenarioParity(page, '#btn-rts-scenario-02', 4000, s02NativeHash, 120_000, '02_depletion_and_farming', errors);
-    await runP1HudAndLedgerChecks(page);
+      if (options.group) {
+        await enterSandbox(page);
+        try {
+          await INTERACTION_GROUPS[options.group](page);
+        } catch (err) {
+          throw new Error(
+            `interaction group "${options.group}" failed: ${err.message}; `
+            + `JS errors=${errors.join(' | ') || '(none)'}; `
+            + `WASM panics=${wasmPanics.join(' | ') || '(none)'}; `
+            + `WebGPU validation=${webgpuValidationErrors.join(' | ') || '(none)'}`,
+          );
+        }
+        assert.equal(errors.length, 0, `zero uncaught JS errors in ${options.group}:\n${errors.join('\n')}`);
+        assert.equal(wasmPanics.length, 0, `zero WASM panics in ${options.group}:\n${wasmPanics.join('\n')}`);
+        assert.equal(webgpuValidationErrors.length, 0, `zero WebGPU validation errors in ${options.group}:\n${webgpuValidationErrors.join('\n')}`);
+        log(`PASS: interaction group "${options.group}"; zero JS/WASM/WebGPU errors`);
+        return;
+      }
 
-    assert.equal(errors.length, 0, `zero uncaught JS errors:\n${errors.join('\n')}`);
-    assert.equal(wasmPanics.length, 0, `zero WASM panics:\n${wasmPanics.join('\n')}`);
-    assert.equal(webgpuValidationErrors.length, 0, `zero WebGPU validation errors:\n${webgpuValidationErrors.join('\n')}`);
-    log('PASS: legacy behavioral gates; Native/WASM P0+P1 hashes bit-identical; zero JS/WASM/WebGPU errors');
+      await runLockstep(page, lockstep.nativeHash, false, errors);
+      await runLockstep(page, lockstep.nativeHash, true, errors);
+      await runWorkflows(page);
+      await runScenarioParity(page, '#btn-rts-scenario-01', 1000, lockstep.s01NativeHash, 90_000, '01_bootstrap_loop', errors);
+      await runScenarioParity(page, '#btn-rts-scenario-02', 4000, lockstep.s02NativeHash, 120_000, '02_depletion_and_farming', errors);
+      await runP1HudAndLedgerChecks(page);
+
+      assert.equal(errors.length, 0, `zero uncaught JS errors:\n${errors.join('\n')}`);
+      assert.equal(wasmPanics.length, 0, `zero WASM panics:\n${wasmPanics.join('\n')}`);
+      assert.equal(webgpuValidationErrors.length, 0, `zero WebGPU validation errors:\n${webgpuValidationErrors.join('\n')}`);
+      log('PASS: legacy behavioral gates; Native/WASM P0+P1 hashes bit-identical; zero JS/WASM/WebGPU errors');
+    });
   } finally {
-    if (browser) await browser.close().catch(() => {});
-    await stopPythonStaticServer(server);
+    await cleanup();
   }
 }
 
 main().catch((err) => {
   console.error(`[econ-rts-e2e] FAIL: ${err.stack ?? err.message}`);
-  process.exitCode = 1;
+  process.exitCode = String(err?.message ?? '').includes('STALE_FINGERPRINT:') ? 4 : 1;
 });

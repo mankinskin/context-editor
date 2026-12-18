@@ -38,3 +38,6 @@ editor-tools = { path = "../../crates/editor-tools", features = ["native-ui"] }
 dioxus = { version = "0.7", features = ["web"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "Location"] }
+
+[dev-dependencies]
+kernel-test-support = { path = "../../crates/kernel-test-support" }

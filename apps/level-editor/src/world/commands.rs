@@ -55,7 +55,6 @@ use voxel_render::VoxelRenderSettings;
 use voxel_svo::VoxelWorld;
 
 use super::state::{
-    editor_bridge,
     BlueprintAssetCache,
     BlueprintEntry,
     LevelEditorCommand,
@@ -1394,7 +1393,11 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
             left_badges,
             play_hud_fields,
         };
-        if editor_bridge().telemetry.snapshot() != next_tel {
+        let prev_tel = world
+            .resource::<UiState<TelemetrySnapshot>>()
+            .handle()
+            .snapshot();
+        if prev_tel != next_tel {
             world
                 .resource::<UiState<TelemetrySnapshot>>()
                 .set(next_tel);
@@ -1462,10 +1465,14 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         sections
     };
 
+    let prev_snap = world
+        .resource::<UiState<LevelEditorSnapshot>>()
+        .handle()
+        .snapshot();
+
     // Avoid 60 FPS PropertyGrid churn from FrameMetrics & TlasStats: keep
     // previous values between 200ms telemetry ticks.
     if !telemetry_tick {
-        let prev_snap = editor_bridge().state.snapshot();
         for throttled_id in [
             FrameMetrics::SCHEMA.id,
             voxel_render::TlasStats::SCHEMA.id,
@@ -1517,7 +1524,6 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         })
         .collect();
 
-    let prev_snap = editor_bridge().state.snapshot();
     let sim_active = world
         .get_resource::<sim_core::SimControl>()
         .map_or(false, |c| c.active);
@@ -1740,11 +1746,229 @@ pub(super) fn sync_editor_hud_state(world: &mut World) {
         sim_show_haul_routes: slot.sim_show_haul_routes,
         sim_archetypes,
         sim_selected_archetype_id: slot.sim_selected_archetype_id,
+        build_fingerprint: option_env!("CTX_BUILD_FINGERPRINT")
+            .unwrap_or("level-editor-unfingerprinted")
+            .to_string(),
     };
+
+    #[cfg(target_arch = "wasm32")]
+    if e2e_query_enabled() {
+        ensure_level_editor_e2e_hook();
+        let frame = world
+            .get_resource::<bevy::diagnostic::FrameCount>()
+            .map_or(0, |f| u64::from(f.0));
+        let (rig_mode_label, orbit_target, orbit_distance, ortho_scale) = {
+            let rig = world.resource::<CameraRigSettings>();
+            (
+                rig.mode.label(),
+                rig.orbit_target.to_array(),
+                rig.orbit_distance,
+                rig.ortho_scale,
+            )
+        };
+        let live_sim_tick = world
+            .get_resource::<sim_core::SimWorldRes>()
+            .map_or(next.sim_tick, |s| s.0.clock.tick);
+        let live_sim_hash = world
+            .get_resource::<sim_core::SimWorldRes>()
+            .map_or(next.sim_state_hash, |s| s.0.state_hash());
+        let live_conservation_ok = world
+            .get_resource::<sim_core::SimWorldRes>()
+            .map_or(next.sim_conservation_ok, |s| {
+                s.0.verify_mass_conservation().is_ok()
+            });
+        let live_readout_valid = if next.sim_active && !next.sim_surface_readout.valid {
+            compute_surface_readout(world).valid
+        } else {
+            next.sim_surface_readout.valid
+        };
+        let json = format_e2e_snapshot_json(
+            &next,
+            frame,
+            node_count,
+            rig_mode_label,
+            orbit_target,
+            orbit_distance,
+            ortho_scale,
+            live_sim_tick,
+            live_sim_hash,
+            live_conservation_ok,
+            live_readout_valid,
+            terrain_edits_len,
+        );
+        if let Ok(mut guard) = E2E_SNAPSHOT_JSON.lock() {
+            *guard = json;
+        }
+    }
 
     if prev_snap != next {
         world.resource::<UiState<LevelEditorSnapshot>>().set(next);
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+static E2E_SNAPSHOT_JSON: std::sync::Mutex<String> =
+    std::sync::Mutex::new(String::new());
+
+#[cfg(target_arch = "wasm32")]
+fn e2e_query_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .is_some_and(|search| {
+                search
+                    .trim_start_matches('?')
+                    .split('&')
+                    .any(|kv| kv == "e2e=1" || kv == "e2e=true")
+            })
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn ensure_level_editor_e2e_hook() {
+    use std::sync::Once;
+    use web_sys::js_sys::{
+        Object,
+        Reflect,
+        JSON,
+    };
+    use web_sys::wasm_bindgen::{
+        closure::Closure,
+        JsValue,
+    };
+
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let read_fn = Closure::<dyn Fn() -> JsValue>::new(|| {
+            let raw = E2E_SNAPSHOT_JSON
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|e| e.into_inner().clone());
+            if raw.is_empty() {
+                return JsValue::NULL;
+            }
+            JSON::parse(&raw).unwrap_or(JsValue::NULL)
+        });
+        let obj = Object::new();
+        let _ = Reflect::set(
+            &obj,
+            &JsValue::from_str("readSnapshot"),
+            read_fn.as_ref(),
+        );
+        let _ = Reflect::set(
+            window.as_ref(),
+            &JsValue::from_str("__levelEditorE2E"),
+            &obj,
+        );
+        read_fn.forget();
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn json_escape_e2e(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            },
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(target_arch = "wasm32")]
+fn json_f32_e2e(v: f32) -> String {
+    if v.is_finite() {
+        format!("{v}")
+    } else {
+        "0".to_string()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn format_e2e_snapshot_json(
+    snap: &LevelEditorSnapshot,
+    frame: u64,
+    svo_nodes: usize,
+    camera_mode: &str,
+    orbit_target: [f32; 3],
+    orbit_distance: f32,
+    ortho_scale: f32,
+    sim_tick: u64,
+    sim_state_hash: u64,
+    sim_conservation_ok: bool,
+    sim_surface_readout_valid: bool,
+    sim_terrain_edits_len: usize,
+) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(1024);
+    let _ = write!(
+        s,
+        "{{\"build_fingerprint\":{},\"frame\":{},\"svo_nodes\":{},\"camera_mode\":{},\"orbit_target\":[{},{},{}],\"orbit_distance\":{},\"ortho_scale\":{},\"undo_len\":{},\"redo_len\":{},\"selected_count\":{},\"selected_is_voxel_volume\":{},\"blueprint_spawn_as_entity\":{},\"palette_open\":{},\"editor_enabled\":{},\"sim_active\":{},\"sim_paused\":{},\"sim_tick\":{},\"sim_state_hash\":\"0x{:016x}\",\"sim_conservation_ok\":{},\"sim_surface_readout_valid\":{},\"sim_show_sector_grid\":{},\"sim_show_trample_wear\":{},\"sim_show_haul_routes\":{},\"sim_archetypes_len\":{},\"sim_terrain_edits_len\":{},",
+        json_escape_e2e(&snap.build_fingerprint),
+        frame,
+        svo_nodes,
+        json_escape_e2e(camera_mode),
+        json_f32_e2e(orbit_target[0]),
+        json_f32_e2e(orbit_target[1]),
+        json_f32_e2e(orbit_target[2]),
+        json_f32_e2e(orbit_distance),
+        json_f32_e2e(ortho_scale),
+        snap.undo_len,
+        snap.redo_len,
+        snap.selected_entity_bits.len(),
+        snap.selected_is_voxel_volume,
+        snap.blueprint_spawn_as_entity,
+        snap.palette_open,
+        snap.editor_enabled,
+        snap.sim_active,
+        snap.sim_paused,
+        sim_tick,
+        sim_state_hash,
+        sim_conservation_ok,
+        sim_surface_readout_valid,
+        snap.sim_show_sector_grid,
+        snap.sim_show_trample_wear,
+        snap.sim_show_haul_routes,
+        snap.sim_archetypes.len(),
+        sim_terrain_edits_len,
+    );
+    s.push_str("\"selected_entity_bits\":[");
+    for (i, bits) in snap.selected_entity_bits.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "{bits}");
+    }
+    s.push_str("],\"scene_entities\":[");
+    for (i, ent) in snap.scene_entities.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(
+            s,
+            "{{\"bits\":{},\"name\":{}}}",
+            ent.bits,
+            json_escape_e2e(&ent.name)
+        );
+    }
+    s.push_str("]}");
+    s
 }
 
 pub(super) fn palette_actions(

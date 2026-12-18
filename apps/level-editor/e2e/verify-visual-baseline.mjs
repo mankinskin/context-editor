@@ -140,7 +140,7 @@ async function verifyScenario(page, canvas, scenario, updateBaseline) {
   const capture = await canvas.screenshot();
   const hash = createHash('sha256').update(capture).digest('hex');
 
-  if (updateBaseline || !existsSync(baselinePng) || !existsSync(baselineJson)) {
+  if (updateBaseline) {
     writeFileSync(baselinePng, capture);
     writeFileSync(
       baselineJson,
@@ -160,9 +160,15 @@ async function verifyScenario(page, canvas, scenario, updateBaseline) {
       ) + '\n',
     );
     console.log(
-      `Baseline ${updateBaseline ? 'updated' : 'created'}: ${scenario.name} (sha256=${hash}).`,
+      `Baseline updated: ${scenario.name} (sha256=${hash}).`,
     );
     return;
+  }
+
+  if (!existsSync(baselinePng) || !existsSync(baselineJson)) {
+    throw new Error(
+      `missing visual baseline for ${scenario.name} (${baselinePng}, ${baselineJson}); pass --update to create`,
+    );
   }
 
   const baselineMeta = JSON.parse(readFileSync(baselineJson, 'utf8'));
@@ -279,6 +285,23 @@ async function main() {
       `unknown --scenario=${scenarioFilter}. Available: ${SCENARIOS.map((s) => s.name).join(', ')}`,
     );
     return;
+  }
+
+  if (!UPDATE_BASELINE) {
+    const missing = [];
+    for (const sc of selectedScenarios) {
+      const png = path.join(BASELINE_DIR, `${sc.name}.png`);
+      const json = path.join(BASELINE_DIR, `${sc.name}.json`);
+      if (!existsSync(png)) missing.push(png);
+      if (!existsSync(json)) missing.push(json);
+    }
+    if (missing.length > 0) {
+      console.error(
+        `BLOCKER: missing visual baseline file(s) without --update:\n  ${missing.join('\n  ')}\nPass --update to intentionally create or refresh baselines.`,
+      );
+      process.exitCode = 2;
+      return;
+    }
   }
 
   ensureXvfb();

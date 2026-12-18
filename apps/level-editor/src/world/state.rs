@@ -30,101 +30,102 @@ use ui_shell::{
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct SceneEntityEntry {
-    pub(super) bits: u64,
-    pub(super) name: String,
+pub struct SceneEntityEntry {
+    pub bits: u64,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct TelemetrySnapshot {
-    pub(super) fps: f32,
-    pub(super) frame_ms: f32,
-    pub(super) svo_nodes: usize,
-    pub(super) left_badges: Vec<InspectorField>,
-    pub(super) play_hud_fields: Vec<InspectorField>,
+pub struct TelemetrySnapshot {
+    pub fps: f32,
+    pub frame_ms: f32,
+    pub svo_nodes: usize,
+    pub left_badges: Vec<InspectorField>,
+    pub play_hud_fields: Vec<InspectorField>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct BlueprintEntry {
-    pub(super) id: String,
-    pub(super) name: String,
-    pub(super) dimensions: [u32; 3],
-    pub(super) dag_nodes: usize,
-    pub(super) sockets: usize,
+pub struct BlueprintEntry {
+    pub id: String,
+    pub name: String,
+    pub dimensions: [u32; 3],
+    pub dag_nodes: usize,
+    pub sockets: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct SimArchetypeEntry {
-    pub(super) id: u16,
-    pub(super) name: String,
-    pub(super) category: String,
-    pub(super) summary: String,
+pub struct SimArchetypeEntry {
+    pub id: u16,
+    pub name: String,
+    pub category: String,
+    pub summary: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct LevelEditorSnapshot {
-    pub(super) editor_enabled: bool,
-    pub(super) active_tool: EditorTool,
-    pub(super) gizmo_mode: GizmoMode,
-    pub(super) camera_mode: CameraModeKind,
-    pub(super) undo_len: usize,
-    pub(super) redo_len: usize,
-    pub(super) show_test_gizmo: bool,
-    pub(super) palette_open: bool,
-    pub(super) status: String,
-    pub(super) scene_entities: Vec<SceneEntityEntry>,
-    pub(super) selected_entity_bits: Vec<u64>,
-    pub(super) selected_is_voxel_volume: bool,
-    pub(super) selected_volume_sockets: Vec<String>,
-    pub(super) voxel_region: Option<(IVec3, IVec3)>,
-    pub(super) voxel_move_delta: Option<IVec3>,
-    pub(super) clipboard_voxels: usize,
-    pub(super) blueprints: Vec<BlueprintEntry>,
-    pub(super) selected_blueprint_id: Option<String>,
-    pub(super) blueprint_spawn_as_entity: bool,
-    pub(super) inspector_sections: Vec<InspectorSection>,
-    pub(super) logs: Vec<LogEntry>,
-    pub(super) sim_active: bool,
-    pub(super) sim_paused: bool,
-    pub(super) sim_speed: f32,
-    pub(super) sim_tick: u64,
-    pub(super) sim_time_of_day: f32,
-    pub(super) sim_day_of_year: u32,
-    pub(super) sim_year: u32,
-    pub(super) sim_season: String,
-    pub(super) sim_solar_mult: f32,
-    pub(super) sim_work_mult: f32,
-    pub(super) sim_growth_mult: f32,
-    pub(super) sim_entity_count: usize,
-    pub(super) sim_seed: u64,
-    pub(super) sim_open_world: bool,
-    pub(super) sim_voxel_scale: f32,
-    pub(super) sim_state_hash: u64,
-    pub(super) sim_show_sector_grid: bool,
-    pub(super) sim_surface_readout: SurfaceReadoutSnapshot,
-    pub(super) sim_conservation_ok: bool,
-    pub(super) sim_conservation_text: String,
-    pub(super) sim_open_contracts: usize,
-    pub(super) sim_worn_sectors: usize,
-    pub(super) sim_show_trample_wear: bool,
-    pub(super) sim_show_haul_routes: bool,
-    pub(super) sim_archetypes: Vec<SimArchetypeEntry>,
-    pub(super) sim_selected_archetype_id: Option<u16>,
+pub struct LevelEditorSnapshot {
+    pub editor_enabled: bool,
+    pub active_tool: EditorTool,
+    pub gizmo_mode: GizmoMode,
+    pub camera_mode: CameraModeKind,
+    pub undo_len: usize,
+    pub redo_len: usize,
+    pub show_test_gizmo: bool,
+    pub palette_open: bool,
+    pub status: String,
+    pub scene_entities: Vec<SceneEntityEntry>,
+    pub selected_entity_bits: Vec<u64>,
+    pub selected_is_voxel_volume: bool,
+    pub selected_volume_sockets: Vec<String>,
+    pub voxel_region: Option<(IVec3, IVec3)>,
+    pub voxel_move_delta: Option<IVec3>,
+    pub clipboard_voxels: usize,
+    pub blueprints: Vec<BlueprintEntry>,
+    pub selected_blueprint_id: Option<String>,
+    pub blueprint_spawn_as_entity: bool,
+    pub inspector_sections: Vec<InspectorSection>,
+    pub logs: Vec<LogEntry>,
+    pub sim_active: bool,
+    pub sim_paused: bool,
+    pub sim_speed: f32,
+    pub sim_tick: u64,
+    pub sim_time_of_day: f32,
+    pub sim_day_of_year: u32,
+    pub sim_year: u32,
+    pub sim_season: String,
+    pub sim_solar_mult: f32,
+    pub sim_work_mult: f32,
+    pub sim_growth_mult: f32,
+    pub sim_entity_count: usize,
+    pub sim_seed: u64,
+    pub sim_open_world: bool,
+    pub sim_voxel_scale: f32,
+    pub sim_state_hash: u64,
+    pub sim_show_sector_grid: bool,
+    pub sim_surface_readout: SurfaceReadoutSnapshot,
+    pub sim_conservation_ok: bool,
+    pub sim_conservation_text: String,
+    pub sim_open_contracts: usize,
+    pub sim_worn_sectors: usize,
+    pub sim_show_trample_wear: bool,
+    pub sim_show_haul_routes: bool,
+    pub sim_archetypes: Vec<SimArchetypeEntry>,
+    pub sim_selected_archetype_id: Option<u16>,
+    pub build_fingerprint: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct SurfaceReadoutSnapshot {
-    pub(super) valid: bool,
-    pub(super) world_pos_m: [f32; 3],
-    pub(super) sector_face: u8,
-    pub(super) sector_gx: i32,
-    pub(super) sector_gz: i32,
-    pub(super) substrate: String,
-    pub(super) water_depth_m: f32,
-    pub(super) water_table_depth_q8: u16,
-    pub(super) soil_fertility_q8: u8,
-    pub(super) wind_dir_deg: f32,
-    pub(super) wind_speed_mps: f32,
+pub struct SurfaceReadoutSnapshot {
+    pub valid: bool,
+    pub world_pos_m: [f32; 3],
+    pub sector_face: u8,
+    pub sector_gx: i32,
+    pub sector_gz: i32,
+    pub substrate: String,
+    pub water_depth_m: f32,
+    pub water_table_depth_q8: u16,
+    pub soil_fertility_q8: u8,
+    pub wind_dir_deg: f32,
+    pub wind_speed_mps: f32,
 }
 
 impl Default for LevelEditorSnapshot {
@@ -178,12 +179,15 @@ impl Default for LevelEditorSnapshot {
             sim_show_haul_routes: false,
             sim_archetypes: Vec::new(),
             sim_selected_archetype_id: None,
+            build_fingerprint: option_env!("CTX_BUILD_FINGERPRINT")
+                .unwrap_or("level-editor-unfingerprinted")
+                .to_string(),
         }
     }
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum LevelEditorCommand {
+pub enum LevelEditorCommand {
     ToggleEditMode,
     SetTool(EditorTool),
     SetGizmoMode(GizmoMode),
@@ -248,32 +252,32 @@ pub(super) enum LevelEditorCommand {
 }
 
 #[derive(Resource, Default)]
-pub(super) struct SavedSvoSlot {
-    pub(super) bytes: Option<Vec<u8>>,
-    pub(super) status: String,
-    pub(super) show_test_gizmo: bool,
-    pub(super) sim_show_sector_grid: bool,
-    pub(super) sim_show_trample_wear: bool,
-    pub(super) sim_show_haul_routes: bool,
-    pub(super) sim_selected_archetype_id: Option<u16>,
-    pub(super) palette_open: bool,
-    pub(super) blueprint_spawn_as_entity: bool,
+pub struct SavedSvoSlot {
+    pub bytes: Option<Vec<u8>>,
+    pub status: String,
+    pub show_test_gizmo: bool,
+    pub sim_show_sector_grid: bool,
+    pub sim_show_trample_wear: bool,
+    pub sim_show_haul_routes: bool,
+    pub sim_selected_archetype_id: Option<u16>,
+    pub palette_open: bool,
+    pub blueprint_spawn_as_entity: bool,
 }
 
 /// Caches `Handle<VoxelVolumeAsset>` per blueprint ID so repeatedly spawning
 /// the same blueprint as a dynamic entity shares one GPU slab (CoW).
 #[derive(Resource, Default)]
-pub(super) struct BlueprintAssetCache {
-    pub(super) handles: std::collections::HashMap<
+pub struct BlueprintAssetCache {
+    pub handles: std::collections::HashMap<
         String,
         Handle<voxel_svo::VoxelVolumeAsset>,
     >,
 }
 
 #[derive(Resource)]
-pub(super) struct EditModeCameraMemory {
-    pub(super) last_edit_mode: CameraModeKind,
-    pub(super) was_editor_enabled: bool,
+pub struct EditModeCameraMemory {
+    pub last_edit_mode: CameraModeKind,
+    pub was_editor_enabled: bool,
 }
 
 impl Default for EditModeCameraMemory {
@@ -286,11 +290,11 @@ impl Default for EditModeCameraMemory {
 }
 
 #[derive(Resource)]
-pub(super) struct TelemetryThrottle {
-    pub(super) timer: Timer,
-    pub(super) last_dag_node_count: usize,
-    pub(super) cached_world_dag_ratio: f32,
-    pub(super) last_terrain_edits_len: usize,
+pub struct TelemetryThrottle {
+    pub timer: Timer,
+    pub last_dag_node_count: usize,
+    pub cached_world_dag_ratio: f32,
+    pub last_terrain_edits_len: usize,
 }
 
 impl Default for TelemetryThrottle {
@@ -304,13 +308,19 @@ impl Default for TelemetryThrottle {
     }
 }
 
-pub(super) struct LevelEditorBridge {
-    pub(super) state: UiStateHandle<LevelEditorSnapshot>,
-    pub(super) telemetry: UiStateHandle<TelemetrySnapshot>,
-    pub(super) commands: UiCommandSender<LevelEditorCommand>,
+pub struct LevelEditorBridge {
+    pub state: UiStateHandle<LevelEditorSnapshot>,
+    pub telemetry: UiStateHandle<TelemetrySnapshot>,
+    pub commands: UiCommandSender<LevelEditorCommand>,
 }
 
 pub(super) static EDITOR_BRIDGE: OnceLock<LevelEditorBridge> = OnceLock::new();
+
+/// Returns `true` while `EDITOR_BRIDGE` `OnceLock` has not been initialized
+/// (must remain `true` in headless integration tests).
+pub fn editor_bridge_is_uninitialized() -> bool {
+    EDITOR_BRIDGE.get().is_none()
+}
 
 pub(super) fn editor_bridge() -> &'static LevelEditorBridge {
     EDITOR_BRIDGE
@@ -318,7 +328,7 @@ pub(super) fn editor_bridge() -> &'static LevelEditorBridge {
         .expect("LevelEditorBridge initialized before launch_app")
 }
 
-pub(super) fn active_static_profile(
+pub fn active_static_profile(
     editor_enabled: bool,
     camera_mode: CameraModeKind,
     palette_open: bool,

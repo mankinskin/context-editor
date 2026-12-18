@@ -46,6 +46,30 @@ impl Plugin for BootstrapPlugin {
         &self,
         app: &mut App,
     ) {
+        app.add_plugins(BootstrapCorePlugin {
+            run_default_setup: true,
+        });
+    }
+}
+
+/// Headless-safe bootstrap plugin with optional baseline scene setup.
+pub struct BootstrapCorePlugin {
+    pub run_default_setup: bool,
+}
+
+impl Default for BootstrapCorePlugin {
+    fn default() -> Self {
+        Self {
+            run_default_setup: true,
+        }
+    }
+}
+
+impl Plugin for BootstrapCorePlugin {
+    fn build(
+        &self,
+        app: &mut App,
+    ) {
         let palette = ThemePalette::dark_default();
         app.insert_resource(ClearColor(palette.ambient_color));
         app.insert_resource(palette);
@@ -53,10 +77,12 @@ impl Plugin for BootstrapPlugin {
 
         app.add_plugins(CharacterPlugin);
 
-        app.add_systems(
-            Startup,
-            (setup_baseline_scene, mark_runtime_ready).chain(),
-        );
+        if self.run_default_setup {
+            app.add_systems(
+                Startup,
+                (setup_baseline_scene, mark_runtime_ready).chain(),
+            );
+        }
         app.add_systems(Update, toggle_theme);
         app.add_systems(
             PostUpdate,

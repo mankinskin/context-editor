@@ -6,7 +6,7 @@
 // first, or `--url <url>` to attach to an already-running server.
 
 import { spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
@@ -41,7 +41,7 @@ export function ensureXvfb() {
     if (probe.status === 0) {
       const res = spawnSync(
         'xvfb-run',
-        ['-a', process.execPath, ...process.argv.slice(1)],
+        ['-a', process.execPath, ...process.execArgv, ...process.argv.slice(1)],
         {
           stdio: 'inherit',
           env: { ...process.env, E2E_UNDER_XVFB: '1' },
@@ -66,13 +66,73 @@ export function withQueryParams(rawUrl, params) {
 }
 
 /**
+ * Read `dist/.build-fingerprint.json` if present, returning parsed metadata or null.
+ */
+export function readBuildFingerprint(distDir) {
+  const fpPath = path.join(distDir, '.build-fingerprint.json');
+  if (!existsSync(fpPath)) return null;
+  try {
+    return JSON.parse(readFileSync(fpPath, 'utf8'));
+  } catch (err) {
+    throw new Error(`STALE_FINGERPRINT: invalid ${fpPath}: ${err.message}`);
+  }
+}
+
+/**
+ * Verify that `dist/.build-fingerprint.json` (and optional runtime snapshot
+ * fingerprint) matches `expectedFingerprint`. Throws an Error prefixed with
+ * `STALE_FINGERPRINT:` on mismatch or missing sidecar.
+ */
+export function verifyBuildFingerprint(
+  distDir,
+  expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null,
+  runtimeFingerprint = null,
+) {
+  const meta = readBuildFingerprint(distDir);
+  if (!expectedFingerprint) {
+    if (meta?.build_fingerprint && runtimeFingerprint && meta.build_fingerprint !== runtimeFingerprint) {
+      throw new Error(
+        `STALE_FINGERPRINT: dist/.build-fingerprint.json=${meta.build_fingerprint} != runtime=${runtimeFingerprint}`,
+      );
+    }
+    return meta;
+  }
+  if (!meta || !meta.build_fingerprint) {
+    throw new Error(
+      `STALE_FINGERPRINT: missing ${path.join(distDir, '.build-fingerprint.json')} (expected ${expectedFingerprint})`,
+    );
+  }
+  if (meta.build_fingerprint !== expectedFingerprint) {
+    throw new Error(
+      `STALE_FINGERPRINT: dist/.build-fingerprint.json=${meta.build_fingerprint} != expected=${expectedFingerprint}`,
+    );
+  }
+  if (runtimeFingerprint && runtimeFingerprint !== expectedFingerprint) {
+    throw new Error(
+      `STALE_FINGERPRINT: runtime build_fingerprint=${runtimeFingerprint} != expected=${expectedFingerprint}`,
+    );
+  }
+  return meta;
+}
+
+/**
  * Run `trunk build` in `appDir` if requested or if `dist/index.html` is absent.
  */
-export function ensureBuiltDist(appDir, forceBuild = false) {
+export function ensureBuiltDist(
+  appDir,
+  forceBuild = false,
+  expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null,
+) {
   const distDir = path.join(appDir, 'dist');
   const indexPath = path.join(distDir, 'index.html');
   if (!forceBuild && existsSync(indexPath)) {
+    verifyBuildFingerprint(distDir, expectedFingerprint);
     return distDir;
+  }
+  if (!forceBuild && expectedFingerprint) {
+    throw new Error(
+      `STALE_FINGERPRINT: prebuilt ${indexPath} missing while expected fingerprint ${expectedFingerprint} is required`,
+    );
   }
 
   console.log(
@@ -102,12 +162,17 @@ export function ensureBuiltDist(appDir, forceBuild = false) {
  * Start a lightweight static HTTP server for `dist/` (streaming files so large
  * `.wasm` bundles don't spike RAM), or return the user-supplied `--url` as-is.
  */
-export async function startServer({ appDir, url = null, build = false }) {
+export async function startServer({
+  appDir,
+  url = null,
+  build = false,
+  expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null,
+}) {
   if (url) {
     return { url, close: async () => {} };
   }
 
-  const distDir = ensureBuiltDist(appDir, build);
+  const distDir = ensureBuiltDist(appDir, build, expectedFingerprint);
   const resolvedRoot = path.resolve(distDir);
 
   const server = http.createServer((req, res) => {
@@ -184,6 +249,21 @@ export async function launchBrowser() {
       '--renderer-process-limit=1',
     ],
   });
+}
+
+/**
+ * Reuse an existing Chromium browser instance across multiple isolated scenarios,
+ * creating a fresh BrowserContext + Page per scenario so zero cookies, storage,
+ * or DOM state bleed across scenarios.
+ */
+export async function withWarmContext(browser, viewport, fn) {
+  const context = await browser.newContext({ viewport });
+  try {
+    const page = await context.newPage();
+    return await fn(page, context);
+  } finally {
+    await context.close().catch(() => {});
+  }
 }
 
 /**

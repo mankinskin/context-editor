@@ -1,8 +1,10 @@
 mod commands;
 mod overlays;
-pub(crate) mod scene_io;
-mod state;
+pub mod scene_io;
+pub mod state;
 mod ui;
+
+use std::sync::Once;
 
 use bevy::prelude::*;
 use diagram_render::DiagramRenderPlugin;
@@ -38,8 +40,6 @@ use kernel_introspect::{
 };
 use ui_shell::{
     launch_app,
-    ui_command_channel,
-    ui_state_channel,
     AppShellConfig,
 };
 use voxel_render::{
@@ -49,6 +49,7 @@ use voxel_render::{
 };
 use voxel_svo::{
     physics::PhysicsPlugin,
+    VoxelVolumePlugin,
     VoxelWorld,
 };
 
@@ -69,10 +70,7 @@ use state::{
     BlueprintAssetCache,
     EditModeCameraMemory,
     LevelEditorBridge,
-    LevelEditorCommand,
-    LevelEditorSnapshot,
     SavedSvoSlot,
-    TelemetrySnapshot,
     TelemetryThrottle,
     EDITOR_BRIDGE,
 };
@@ -479,64 +477,134 @@ fn sync_active_input_profile(
     active_profile.set_static(desired);
 }
 
-pub fn run() {
-    editor_tools::register_world_presets([
-        (
-            "Default Scene",
-            crate::bootstrap::paint_default_scene
-                as fn(&mut bevy::prelude::World),
-        ),
-        (
-            "Terrain",
-            crate::presets::paint_terrain as fn(&mut bevy::prelude::World),
-        ),
-        (
-            "Flat",
-            crate::presets::paint_flat as fn(&mut bevy::prelude::World),
-        ),
-        (
-            "Caves",
-            crate::presets::paint_caves as fn(&mut bevy::prelude::World),
-        ),
-        (
-            "Empty",
-            crate::presets::paint_empty as fn(&mut bevy::prelude::World),
-        ),
-        (
-            "Physics Drop",
-            crate::presets::paint_physics_drop as fn(&mut bevy::prelude::World),
-        ),
-        (
-            "Calibration Grid",
-            crate::presets::paint_calibration_grid
-                as fn(&mut bevy::prelude::World),
-        ),
-        (
-            "Dynamic Entities",
-            crate::presets::paint_dynamic_entities
-                as fn(&mut bevy::prelude::World),
-        ),
-        (
-            "LOD Showcase",
-            crate::presets::paint_lod_showcase
-                as fn(&mut bevy::prelude::World),
-        ),
-        (
-            "P0 Upland River Valley Sandbox",
-            crate::presets::paint_r0_rts_sandbox
-                as fn(&mut bevy::prelude::World),
-        ),
-    ]);
+static PRESETS_REGISTERED: Once = Once::new();
 
-    let (ui_state, state_handle) =
-        ui_state_channel(LevelEditorSnapshot::default());
-    let (ui_telemetry, telemetry_handle) =
-        ui_state_channel(TelemetrySnapshot::default());
-    let (ui_commands, cmd_sender) = ui_command_channel::<LevelEditorCommand>();
+/// Register all production `level-editor` world presets once per process.
+pub fn register_level_editor_presets() {
+    PRESETS_REGISTERED.call_once(|| {
+        editor_tools::register_world_presets([
+            (
+                "Default Scene",
+                crate::bootstrap::paint_default_scene
+                    as fn(&mut bevy::prelude::World),
+            ),
+            (
+                "Terrain",
+                crate::presets::paint_terrain as fn(&mut bevy::prelude::World),
+            ),
+            (
+                "Flat",
+                crate::presets::paint_flat as fn(&mut bevy::prelude::World),
+            ),
+            (
+                "Caves",
+                crate::presets::paint_caves as fn(&mut bevy::prelude::World),
+            ),
+            (
+                "Empty",
+                crate::presets::paint_empty as fn(&mut bevy::prelude::World),
+            ),
+            (
+                "Physics Drop",
+                crate::presets::paint_physics_drop
+                    as fn(&mut bevy::prelude::World),
+            ),
+            (
+                "Calibration Grid",
+                crate::presets::paint_calibration_grid
+                    as fn(&mut bevy::prelude::World),
+            ),
+            (
+                "Dynamic Entities",
+                crate::presets::paint_dynamic_entities
+                    as fn(&mut bevy::prelude::World),
+            ),
+            (
+                "LOD Showcase",
+                crate::presets::paint_lod_showcase
+                    as fn(&mut bevy::prelude::World),
+            ),
+            (
+                "P0 Upland River Valley Sandbox",
+                crate::presets::paint_r0_rts_sandbox
+                    as fn(&mut bevy::prelude::World),
+            ),
+        ]);
+    });
+}
+
+pub(crate) fn configure_level_editor_core_inner(
+    app: &mut App,
+    channels: crate::LevelEditorChannels,
+    run_default_setup: bool,
+) {
+    register_level_editor_presets();
+
+    let asset_store = scene_io::build_level_editor_asset_store();
+    let starter_blueprints = seed_starter_blueprints(&asset_store);
+    app.insert_resource(VoxelWorld::new(12));
+    app.insert_resource(asset_store);
+    app.insert_resource(channels.ui_state);
+    app.insert_resource(channels.ui_telemetry);
+    app.insert_resource(channels.ui_cmds);
+    app.init_resource::<SavedSvoSlot>();
+    app.init_resource::<BlueprintAssetCache>();
+    app.init_resource::<EditModeCameraMemory>();
+    app.init_resource::<TelemetryThrottle>();
+    app.init_resource::<voxel_svo::RegionPager>();
+    app.init_resource::<VoxelRenderSettings>();
+    app.init_resource::<TlasStats>();
+    app.insert_resource(starter_blueprints);
+    app.add_plugins((
+        KernelInputPlugin::new(
+            &PROFILE_EDIT_FREEFLY,
+            LEVEL_EDITOR_CAPTURE_CHAIN,
+        ),
+        VoxelVolumePlugin,
+        DiagramRenderPlugin,
+        KernelIntrospectPlugin,
+        PhysicsPlugin,
+        EditorToolsPlugin,
+        sim_core::SimBevyPlugin::default(),
+        crate::bootstrap::BootstrapCorePlugin { run_default_setup },
+    ));
+    // Start Level Editor in EDIT mode so the workbench DockLayout is immediately active.
+    app.insert_resource(EditorState {
+        enabled: true,
+        ..Default::default()
+    });
+    app.register_inspectable_resource::<CameraRigSettings>()
+        .register_inspectable_resource::<VoxelRenderSettings>()
+        .register_inspectable_resource::<EditorState>()
+        .register_inspectable_resource::<GizmoSettings>()
+        .register_inspectable_resource::<FrameMetrics>()
+        .register_inspectable_resource::<TlasStats>();
+    app.add_systems(Startup, register_foreign_component_inspectors);
+    app.add_systems(
+        Update,
+        (
+            process_editor_hud_commands,
+            sync_active_input_profile,
+            draw_test_diagram_gizmo,
+            draw_physics_drop_bodies,
+            draw_calibration_markers,
+            draw_player_character_marker,
+            draw_sim_sector_grid,
+            draw_svo_wireframe_overlay,
+            sync_editor_hud_state,
+        )
+            .chain(),
+    );
+}
+
+pub fn run() {
+    register_level_editor_presets();
+
+    let (channels, handles) = crate::LevelEditorChannels::new_headless();
     let _ = EDITOR_BRIDGE.set(LevelEditorBridge {
-        state: state_handle,
-        telemetry: telemetry_handle,
-        commands: cmd_sender,
+        state: handles.state,
+        telemetry: handles.telemetry,
+        commands: handles.cmds,
     });
 
     let config = AppShellConfig {
@@ -544,62 +612,14 @@ pub fn run() {
         ..Default::default()
     };
 
-    launch_app(config, sandbox_root_ui, |app| {
-        let asset_store = scene_io::build_level_editor_asset_store();
-        let starter_blueprints = seed_starter_blueprints(&asset_store);
-        app.insert_resource(VoxelWorld::new(12));
-        app.insert_resource(asset_store);
-        app.insert_resource(ui_state);
-        app.insert_resource(ui_telemetry);
-        app.insert_resource(ui_commands);
-        app.init_resource::<SavedSvoSlot>();
-        app.init_resource::<BlueprintAssetCache>();
-        app.init_resource::<EditModeCameraMemory>();
-        app.init_resource::<TelemetryThrottle>();
-        app.init_resource::<voxel_svo::RegionPager>();
-        app.insert_resource(starter_blueprints);
-        app.add_plugins((
-            KernelInputPlugin::new(
-                &PROFILE_EDIT_FREEFLY,
-                LEVEL_EDITOR_CAPTURE_CHAIN,
-            ),
-            VoxelRenderPlugin,
-            DiagramRenderPlugin,
-            KernelIntrospectPlugin,
-            PhysicsPlugin,
-            EditorToolsPlugin,
-            sim_core::SimBevyPlugin::default(),
-            crate::bootstrap::BootstrapPlugin,
-        ));
+    launch_app(config, sandbox_root_ui, move |app| {
+        // Add VoxelRenderPlugin before configure_level_editor_core_inner so
+        // VoxelRenderLabel::DepthBridge exists in Core3d's RenderGraph before
+        // DiagramRenderPlugin and WireframeOverlayRenderPlugin add edges to it.
+        app.add_plugins(VoxelRenderPlugin);
+        configure_level_editor_core_inner(app, channels, true);
         #[cfg(target_arch = "wasm32")]
         apply_url_render_overrides(app);
-        // Start Level Editor in EDIT mode so the workbench DockLayout is immediately active.
-        app.insert_resource(EditorState {
-            enabled: true,
-            ..Default::default()
-        });
-        app.register_inspectable_resource::<CameraRigSettings>()
-            .register_inspectable_resource::<VoxelRenderSettings>()
-            .register_inspectable_resource::<EditorState>()
-            .register_inspectable_resource::<GizmoSettings>()
-            .register_inspectable_resource::<FrameMetrics>()
-            .register_inspectable_resource::<TlasStats>();
-        app.add_systems(Startup, register_foreign_component_inspectors);
-        app.add_systems(
-            Update,
-            (
-                process_editor_hud_commands,
-                sync_active_input_profile,
-                draw_test_diagram_gizmo,
-                draw_physics_drop_bodies,
-                draw_calibration_markers,
-                draw_player_character_marker,
-                draw_sim_sector_grid,
-                draw_svo_wireframe_overlay,
-                sync_editor_hud_state,
-            )
-                .chain(),
-        );
     });
 }
 

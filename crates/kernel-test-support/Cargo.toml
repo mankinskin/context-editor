@@ -1,0 +1,27 @@
+[package]
+name = "kernel-test-support"
+version = "0.1.0"
+edition = "2021"
+description = "Transport-free shared scenario, 3-level interaction, diagnostic, oracle, and headless Bevy driver contract"
+
+[features]
+default = ["bevy-driver"]
+bevy-driver = ["dep:bevy", "dep:kernel-input"]
+
+[dependencies]
+glam = { version = "0.30", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+bevy = { version = "0.18", default-features = false, features = [
+    "std",
+    "async_executor",
+    "keyboard",
+    "mouse",
+    "bevy_window",
+    "bevy_asset",
+    "bevy_camera",
+    "bevy_color",
+], optional = true }
+kernel-input = { path = "../kernel-input", optional = true }

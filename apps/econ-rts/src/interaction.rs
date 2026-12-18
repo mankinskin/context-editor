@@ -135,8 +135,8 @@ const _: () = {
     ECON_RTS_CAPTURE_CHAIN.validate();
 };
 
-const DEFAULT_RETINUE_CAP: usize = 5;
-const MARQUEE_DRAG_THRESHOLD_PX: f32 = 6.0;
+pub const DEFAULT_RETINUE_CAP: usize = 5;
+pub const MARQUEE_DRAG_THRESHOLD_PX: f32 = 6.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiteProgressSummary {
@@ -203,6 +203,7 @@ pub struct SelectedEntitySummary {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectedOverlayState {
     pub frame: u64,
+    pub camera_revision: u64,
     pub badges: Vec<ProjectedBadge>,
 }
 
@@ -263,6 +264,8 @@ pub struct RtsSnapshot {
     // P1.7 E2E DOM attributes:
     pub selected_ids_attr: String,
     pub camera_mode_attr: String,
+    // IT-2 content-addressed build fingerprint:
+    pub build_fingerprint: String,
 }
 
 #[derive(Clone, Debug)]
@@ -412,7 +415,7 @@ impl Default for RtsSelectionState {
     }
 }
 
-fn find_walkable_spawn(
+pub fn find_walkable_spawn(
     terrain: &dyn TerrainQuery,
     start_x_m: i64,
     start_z_m: i64,
@@ -478,6 +481,38 @@ fn populate_sandbox_world(
     sim.init_entity_economy_tables(prot_id, ArchetypeId::PROTAGONIST);
 
     for (dx, dz) in [(8i64, 2i64), (10, -2), (6, -4)] {
+        let wpos = find_walkable_spawn(&terrain, river_x_m + dx, dz);
+        let wid = sim.entities.spawn(EntitySpawnSpec {
+            archetype_id: ArchetypeId::PIONEER,
+            faction,
+            owner: OwnerId::Faction(faction),
+            flags: EntityFlags::MOBILE,
+            pos: wpos,
+            yaw: Bam16::ZERO,
+            max_speed_units_s: (9 * FIXED_SCALE as i32) / 2,
+            radius_units: (45 * FIXED_SCALE as i32) / 100,
+            sector_id: sim
+                .config
+                .topology
+                .sector_id_of(wpos, sim.config.sector_size_fp),
+            control_mode: ControlMode::Autonomous,
+            avatar_stance: AvatarStance::SelfCareAndLocalLead,
+        });
+        sim.init_entity_economy_tables(wid, ArchetypeId::PIONEER);
+    }
+
+    let extra_offsets = [
+        (4i64, 4i64),
+        (12, 0),
+        (8, -4),
+        (4, -2),
+        (12, 4),
+        (6, 4),
+        (10, 4),
+        (14, -2),
+    ];
+    for idx in 0..e2e_extra_pioneers() {
+        let (dx, dz) = extra_offsets[idx % extra_offsets.len()];
         let wpos = find_walkable_spawn(&terrain, river_x_m + dx, dz);
         let wid = sim.entities.spawn(EntitySpawnSpec {
             archetype_id: ArchetypeId::PIONEER,
@@ -2044,6 +2079,11 @@ pub const E2E_BUILD_ID: &str = concat!(
     "-p1.7"
 );
 
+pub const E2E_BUILD_FINGERPRINT: &str = match option_env!("CTX_BUILD_FINGERPRINT") {
+    Some(fp) if !fp.is_empty() => fp,
+    _ => E2E_BUILD_ID,
+};
+
 #[cfg(target_arch = "wasm32")]
 static E2E_SNAPSHOT_JSON: std::sync::Mutex<String> =
     std::sync::Mutex::new(String::new());
@@ -2102,6 +2142,28 @@ fn e2e_query_enabled() -> bool {
             .split('&')
             .any(|kv| kv == "e2e=1")
     })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn e2e_extra_pioneers() -> usize {
+    static EXTRA: OnceLock<usize> = OnceLock::new();
+    *EXTRA.get_or_init(|| {
+        if !e2e_query_enabled() {
+            return 0;
+        }
+        econ_rts_location_search()
+            .trim_start_matches('?')
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("e2e_extra_pioneers="))
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.min(16))
+            .unwrap_or(0)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn e2e_extra_pioneers() -> usize {
+    0
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2494,6 +2556,7 @@ struct E2eConstructionSiteInfo {
 #[cfg(target_arch = "wasm32")]
 struct E2eSnapshot {
     build_id: &'static str,
+    build_fingerprint: &'static str,
     frame: u64,
     tick: u64,
     state_hash: String,
@@ -2534,8 +2597,9 @@ impl E2eSnapshot {
         let mut s = String::with_capacity(4096);
         let _ = write!(
             s,
-            "{{\"build_id\":{},\"frame\":{},\"tick\":{},\"state_hash\":{},\"paused\":{},\"camera_mode\":{},\"camera_revision\":{},\"viewport\":[{},{}],\"camera_world_pos\":{},\"camera_forward\":{},\"camera_right\":{},\"camera_up\":{},",
+            "{{\"build_id\":{},\"build_fingerprint\":{},\"frame\":{},\"tick\":{},\"state_hash\":{},\"paused\":{},\"camera_mode\":{},\"camera_revision\":{},\"viewport\":[{},{}],\"camera_world_pos\":{},\"camera_forward\":{},\"camera_right\":{},\"camera_up\":{},",
             json_escape(self.build_id),
+            json_escape(self.build_fingerprint),
             self.frame,
             self.tick,
             json_escape(&self.state_hash),
@@ -2744,7 +2808,7 @@ pub struct ProjectOverlaysCache {
     )>,
 }
 
-/// Same-frame 3D-to-2D overlay projection in `PostUpdate` (`.after(TransformSystems::Propagate).before(NativeUiSet::Paint)`).
+/// Same-frame 3D-to-2D overlay projection in `PostUpdate` (`.after(TransformSystems::Propagate).after(CameraUpdateSystems).before(NativeUiSet::Paint)`).
 #[allow(clippy::too_many_arguments)]
 pub fn project_rts_overlays(
     frame_count: Res<FrameCount>,
@@ -2773,7 +2837,9 @@ pub fn project_rts_overlays(
 
     let cam_bits = cam_tf.to_matrix().to_cols_array().map(f32::to_bits);
     let vp_bits = [viewport.x.to_bits(), viewport.y.to_bits()];
-    if cache.cam_bits != Some(cam_bits) || cache.vp_bits != Some(vp_bits) {
+    let camera_revision_changed =
+        cache.cam_bits != Some(cam_bits) || cache.vp_bits != Some(vp_bits);
+    if camera_revision_changed {
         cache.cam_bits = Some(cam_bits);
         cache.vp_bits = Some(vp_bits);
         cache.camera_revision = cache.camera_revision.saturating_add(1);
@@ -3058,11 +3124,18 @@ pub fn project_rts_overlays(
 
     let badges: Vec<ProjectedBadge> =
         records.iter().map(|r| r.badge.clone()).collect();
-    if !(badges.is_empty() && cache.prev_badges.is_empty())
-        && badges_meaningfully_changed(&cache.prev_badges, &badges, 1)
+    let current_overlay_rev = ui_overlays.handle().snapshot().camera_revision;
+    if camera_revision_changed
+        || current_overlay_rev != camera_revision
+        || (!(badges.is_empty() && cache.prev_badges.is_empty())
+            && badges_meaningfully_changed(&cache.prev_badges, &badges, 1))
     {
         cache.prev_badges = badges.clone();
-        ui_overlays.set(ProjectedOverlayState { frame, badges });
+        ui_overlays.set(ProjectedOverlayState {
+            frame,
+            camera_revision,
+            badges,
+        });
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -3351,6 +3424,7 @@ pub fn project_rts_overlays(
 
         let snap = E2eSnapshot {
             build_id: E2E_BUILD_ID,
+            build_fingerprint: E2E_BUILD_FINGERPRINT,
             frame,
             tick: live_tick,
             state_hash: format!("0x{live_hash:016x}"),
@@ -3370,7 +3444,7 @@ pub fn project_rts_overlays(
             world_from_view,
             ndc_from_world,
             camera_view_proj: ndc_from_world,
-            max_pick_dist_m: 512.0,
+            max_pick_dist_m: 512.0 * cfg.voxel_scale,
             world_origin_fp: [
                 origin.world_origin.x,
                 origin.world_origin.y,
@@ -4001,7 +4075,7 @@ pub fn push_rts_snapshot(
     }
     .to_string();
 
-    let prev = bridge().state.snapshot();
+    let prev = ui_state.handle().snapshot();
     let next = RtsSnapshot {
         tick: live_tick,
         paused: control.paused,
@@ -4065,6 +4139,7 @@ pub fn push_rts_snapshot(
             .map(|r| r.scenario.name().to_string()),
         selected_ids_attr,
         camera_mode_attr,
+        build_fingerprint: E2E_BUILD_FINGERPRINT.to_string(),
     };
     let interactive_changed = prev.paused != next.paused
         || prev.speed != next.speed

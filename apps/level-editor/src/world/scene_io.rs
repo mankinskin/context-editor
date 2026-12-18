@@ -42,7 +42,7 @@ use super::state::BlueprintAssetCache;
 /// Construct the workspace [`AssetStore`] with all shipped `.svob` blueprints
 /// registered as fallback bytes for `wasm32` / portable runs (on Native, files
 /// in `<workspace>/assets/blueprints/*.svob` on disk take precedence).
-pub(crate) fn build_level_editor_asset_store() -> AssetStore {
+pub fn build_level_editor_asset_store() -> AssetStore {
     let mut store = AssetStore::new_workspace();
     store.register_shipped(
         "blueprints/stone_pillar.svob",
@@ -101,7 +101,7 @@ pub(crate) fn build_level_editor_asset_store() -> AssetStore {
 
 /// Load a [`VoxelVolumeAsset`] from `store` by relative `.svob` URI, preserving
 /// `source_uri` provenance.
-pub(crate) fn load_volume_asset_from_store(
+pub fn load_volume_asset_from_store(
     store: &AssetStore,
     uri: &str,
 ) -> Result<VoxelVolumeAsset, String> {
@@ -119,7 +119,7 @@ pub(crate) fn load_volume_asset_from_store(
 /// Any CoW-forked or unsaved `VoxelVolumeAsset` is persisted into [`AssetStore`]
 /// as a `.svob` file and referenced by URI so `.ctxscene` never duplicates
 /// asset voxel payloads.
-pub(super) fn capture_scene_manifest(
+pub fn capture_scene_manifest(
     world: &mut World,
     name: &str,
 ) -> SceneManifest {
@@ -366,7 +366,7 @@ fn next_free_variant_uri(store: Option<&AssetStore>, base: &str) -> String {
 /// world. Resolves **every** external `.svob` URI in [`AssetStore`] before
 /// mutating the world so missing assets fail cleanly without clobbering the
 /// current scene.
-pub(super) fn restore_scene_manifest(
+pub fn restore_scene_manifest(
     world: &mut World,
     manifest: &SceneManifest,
 ) -> Result<String, SceneLoadError> {
@@ -553,7 +553,7 @@ pub(super) fn restore_scene_manifest(
 
 /// Decode a v2 [`SceneManifest`] (`.ctxscene`) and restore it into `world`,
 /// requiring every referenced `.svob` asset to resolve in [`AssetStore`].
-pub(super) fn restore_scene_bytes(
+pub fn restore_scene_bytes(
     world: &mut World,
     bytes: &[u8],
 ) -> Result<String, SceneLoadError> {
