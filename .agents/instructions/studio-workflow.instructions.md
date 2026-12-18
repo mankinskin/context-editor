@@ -24,17 +24,19 @@ Role definitions describe expertise and responsibilities. Resolve project-specif
 Every Plan 03 phase (`P0`–`P7`) progresses through five explicit stages:
 
 ### Stage 1 — Phase Kickoff, Studio Roundtable & Just-in-Time Deepening
-- **Owners:** Human Project Owner ↔ `Studio Producer` → **Mandatory Parallel Roundtable** across all affected studio specialists (`Engine & Systems Architect`, `Creative & World Systems Designer`, `Gameplay & UX Designer`, `Simulation & Gameplay Engineer`, `Voxel & Graphics Engineer`, `Editor & UI Engineer`, `QA, Determinism & Perf Director`).
+- **Owners:** Human Project Owner ↔ `Studio Producer` → **Mandatory Parallel Roundtable** across all affected studio specialists (`Engine & Systems Architect`, `Researcher`, `Creative & World Systems Designer`, `Gameplay & UX Designer`, `Simulation & Gameplay Engineer`, `Voxel & Graphics Engineer`, `Editor & UI Engineer`, `QA, Determinism & Perf Director`).
 - **Action (3-Step Roundtable Loop — Never Solo on `Studio Producer`):**
   1. **Parallel Domain Fan-Out (`ROUNDTABLE / AUDIT` Mode):** Whenever kicking off a phase, reviewing `plans/` against the codebase, refining worldbuilding/economy/UX mechanics, or running a paper playthrough, `Studio Producer` dispatches parallel read-only `ROUNDTABLE / AUDIT` subagents to every touched role:
      - *Codebase & Feasibility Ground Truth:* `Simulation & Gameplay Engineer` (`sim-core`, `econ-rts` sim), `Voxel & Graphics Engineer` (`voxel-svo`, `voxel-render`, `camera-rig`), `Editor & UI Engineer` (`ui-shell`, `kernel-input`, `level-editor`, HUD), and `QA, Determinism & Perf Director` (`e2e/`, `benches/`, determinism/exit-gate gaps).
      - *Architecture, Worldbuilding & UX Synthesis:* `Engine & Systems Architect` (invariants, crate DAG, fixed-point/WASM budgets), `Creative & World Systems Designer` (ecology, geology/hydrology, real-economy supply chains, dual-theme parity), and `Gameplay & UX Designer` (protagonist-to-empire journey, camera/control ergonomics, HUD hierarchy, paper playthrough).
+     - *Design & Implementation Research:* For an unresolved design assumption or implementation choice, ask the `Researcher` to compare approaches against the current design and constraints using public evidence. Preserve source links and uncertainties when reconciling findings with the owning specialists.
   2. **Producer Reconciliation & Human Gate A (`ask_user`):** `Studio Producer` synthesizes the specialists' structured briefs, resolves cross-domain tensions (e.g., UX controls vs. `kernel-input` capture, ecology/water mechanics vs. `sim-core` determinism), proposes the disjoint slice breakdown, and presents open decisions to the Human Project Owner via `ask_user`.
   3. **Delegated Plan Drafting:** After Human Gate A sign-off, `Studio Producer` dispatches `Engine & Systems Architect` (at T2/T3 for mechanical Markdown drafting or T1 when locking technical schemas) with an explicit `WRITE_SCOPE` in `plans/` to update the phase documents (obeying the Just-in-Time Deepening Rule in [Plan 03](../../plans/03-planetary-economic-rts/README.md)) and create/update `.workflow-tools/ticket/` items. `Studio Producer` never bulk-reads code or edits `plans/` directly at T0.
 - **Human Gate A (Scope, Defaults & Vision):** Human approves the deepened phase scope, phase-specific acceptance matrix, and UX/creative defaults before Stage 2/3 code implementation begins.
 
 ### Stage 2 — Architecture & Contract Gate
 - **Owners:** `Engine & Systems Architect` (+ `Gameplay & UX Designer` for HUD/interaction proposals and `Creative & World Systems Designer` for schema/theme contracts).
+- **Research support:** When a decision warrants a durable comparison, the Producer can dispatch the `Researcher` in `EXECUTION` mode with an explicit `WRITE_SCOPE` under `research/`. Validate the brief against the question, source links, and project constraints. Proposed experiments are not verification results; the Architect retains contract authority.
 - **Action:** Lock exact Rust traits, ECS component/system-set layouts, crate dependency direction (preserving Cargo DAG acyclicity), `TerrainEditOp` / RON schemas, Native/WASM boundaries, explicit cross-owner integration order, and `.workflow-tools/spec/` contracts via `spec-mcp/*`.
 - **Human Gate B (Breaking Contract Sign-off):** Required **only** for *breaking* public cross-crate API changes, changes to a locked invariant, or fundamental memory/tick-budget tradeoffs. Additive cross-crate types approved by the Architect do not stall on Gate B.
 
@@ -79,8 +81,8 @@ When reporting back to the Producer, specialists use the envelope for the dispat
 - **`ROUNDTABLE / AUDIT` Mode (Read-Only):**
 ```text
 MODE:           ROUNDTABLE / AUDIT
-ANCHORS:        <phase / spec / file paths inspected>
-CURRENT_STATE:  <grounded facts from owned crates, specs, or plan docs>
+ANCHORS:        <phase / spec / file paths or source URLs inspected>
+CURRENT_STATE:  <grounded facts from project materials or cited external evidence>
 RISKS_&_GAPS:   <missing prerequisites, invariant/determinism/UX tensions, test gaps>
 PROPOSAL:       <concrete design, balance, UX, contract, or slice breakdown recommendations>
 OPEN_DECISIONS: <items needing Human Gate A/B input, or "none">
@@ -109,7 +111,7 @@ Follow [model-routing.instructions.md](../../../../workflow-tools/.agents/instru
 2. **Use declared template defaults:**
    - **T0 (`Gemini 4 Carbon` / `Claude Opus 5.5`):** `Studio Producer` only (exact pricing peers; choose either manually for interactive Producer sessions, and never delegate from T0 to another T0).
    - **T1 (`Gemini 4 Neon`):** `Engine & Systems Architect`, `Gameplay & UX Designer`, `Creative & World Systems Designer`, and escalation target for high-risk `P6`/`P7` simulation or WGSL/`BrickPool`/HashDAG slices.
-   - **T2 (`Gemini 4 Hydrogen`, long-context peers `Claude Sonnet 5.5` / `GPT-6.1 Terra` / `GPT-6.2 Sol`):** Default implementation workhorse for `Simulation & Gameplay Engineer`, `Voxel & Graphics Engineer`, and `Editor & UI Engineer`, plus complex QA E2E/visual-diff judgement. *(Use a long-context T2 peer like `Claude Sonnet 5.5` or `GPT-6.1 Terra` when a slice spans many large files exceeding `Gemini 4 Hydrogen`'s standard window.)*
+   - **T2 (`Gemini 4 Hydrogen`, long-context peers `Claude Sonnet 5.5` / `GPT-6.1 Terra` / `GPT-6.2 Sol`):** Default for `Researcher` evidence analysis, implementation by `Simulation & Gameplay Engineer`, `Voxel & Graphics Engineer`, and `Editor & UI Engineer`, plus complex QA E2E/visual-diff judgement. *(Use a long-context T2 peer like `Claude Sonnet 5.5` or `GPT-6.1 Terra` when a slice spans many large files exceeding `Gemini 4 Hydrogen`'s standard window.)*
    - **T3 (`GPT-6 Luna` / `Claude Haiku 5.5` / `MAI Code 2 Flash`):** `QA, Determinism & Perf Director` bulk test/log/browser runs, plus stepped-down `ROUNDTABLE / AUDIT` codebase triage or mechanical `plans/` Markdown updates when bounded and judgement-light.
 3. **MCP `caller_model` Slugs:** When calling `mcp-toolmon`-fronted MCP tools, pass the lowercase price-table slug of the running model (e.g. `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `claude-sonnet-5.5`, `gpt-6-luna`), never a generic vendor label.
 4. **Override Audit:** Stepping **down** a tier (e.g. T2 → T3 for mechanical work) needs no note. Stepping **up** a tier (e.g. T2 → T1 for `P6`/`P7` HashDAG or after a T2 failure) requires a one-line rationale in the handoff record. Never step up from T1 to T0.
