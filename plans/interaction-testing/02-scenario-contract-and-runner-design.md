@@ -1,0 +1,255 @@
+# 02 — Cross-Driver Scenario Contract & DAG Runner
+
+> **Status: Gate A Scope Approved (`2026-12-18`) — Unimplemented *(Performance Thresholds Baseline-First per `G-A5`; Unhardened)***
+> Part of the [Interaction Testing Track](./README.md). Defines the shared scenario schema, worked E2E flows across all 5 apps, build caching, isolation proofs, DAG execution, and proposed performance/reliability criteria.
+
+---
+
+## 1. Cross-Driver Scenario Contract
+
+One typed/declarative Rust scenario contract drives **In-Process Rust (`cargo test`)**, **Browser Playwright (`?e2e=1`)**, and **`tools/context-test-mcp`** (Native BRP Adapter, narrow loopback/stdio fallback, and In-Process/CLI backends) with identical semantics:
+
+| Field | Contract Specification |
+|---|---|
+| **`id` & `app`** | Stable scenario ID (e.g. `econ-rts/worker-harvest`, `econ_rts.pointer_orders_cap5`) + target app + required driver capabilities (`in_process`, `web_dom`, `webgpu_visual`, `native_ui`) |
+| **`fixture`** | Named production factory or preset (`sandbox_valley_6units`, `level_editor.dynamic_entities`, etc.) + fixed seed + explicit viewport & `scale_factor` (DPR) + independent authored visibility/target expectations. **No shadow world builders.** |
+| **`aliases`** | Stable semantic aliases (`worker_0..worker_5`, `worker_1`, `deposit_1`, `tree_near`, `hill_occluder`, `hud_build_drawer`) bound at fixture load to live runtime IDs (`SimEntityId { index, generation }` or Bevy `Entity`), proving generation-safe targeting |
+| **`interaction_level`** | Explicit [3-level interaction fidelity](./01-driver-architecture-and-boundaries.md#22-explicit-3-level-interaction-fidelity-contract) per step: **`physical_input`** (explicit viewport `(x, y)`), **`semantic_input`** (resolves alias viewport coordinate via camera projection and injects real pointer move + mouse button messages through normal Bevy systems — **never** mutating selection resources directly), or **`domain_command`** (explicit opt-in direct command enqueue for isolated sim checks only). Independent authored expectations prevent projection/picking self-validation. |
+| **`ready_barrier`** | Required initial fingerprint (`build_fingerprint`, expected initial `state_hash`, active entity count, `camera_revision >= 1`, UI mounted) before step 1 executes |
+| **`preconditions`** | Explicit assertions verified after ready barrier (e.g., `retinue_cap == 5`, `selected_units.is_empty()`, placement inactive, zero console/WASM errors) |
+| **`steps`** | Ordered local actions (`click`, `right_click`, `drag`, `wheel`, `key_chord`, `assert`, `domain_command`, `wait_until(predicate, max_ticks, max_frames, timeout_ms)`) executed locally inside the driver/app (zero per-frame RPC round-trips) |
+| **`diagnostic_channels`** | Structured subsystem probes recorded per step (`input_capture`, `raycast`, `commands`, `worker_task`, `inventory`, `selection`) so any failing step emits a boundary-isolating report without screenshot scraping |
+| **`expected_deltas`** | Final semantic state changes (exact selected IDs, `ControlMode`, `DirectSquad` membership, entity/site spawn coordinates within tolerance, transform delta, undo stack depth) |
+| **`negative_assertions`** | Explicit non-mutation checks (invalid click leaves `state_hash` & entity table unchanged; UI-covered click does not select 3D entity; occluded entity not selected; zero stray selections; zero console/WebGPU errors) |
+| **`budgets` & `retry`** | Hard tick, frame, and wall-clock budgets. **`retries = 0` by default**—retries must never mask flaky input/timing bugs |
+| **`cleanup`** | Explicit reset mode (`in_process_drop`, `fresh_page`, or `fixture_reset` proven by A–B–A isolation) |
+
+---
+
+## 2. Worked End-to-End Scenarios
+
+### 2.1 Worked Flow A — `econ-rts` Real-Pointer Orders, Occlusion, Cap Saturation & Placement
+
+- **Fixture (`econ_rts.valley_pointer_suite`, seed `0x17C0FFEE`, viewport `1280×720`, DPR `1.0` & `2.0`):** Built via production `setup_econ_rts` factory extended with a deterministic **6-mobile-unit** spawn (`protagonist` + `worker_0..worker_4`, exceeding `DEFAULT_RETINUE_CAP = 5`), a recycled-generation `tree_near` (`generation >= 2`), an overlapping `worker_front` / `worker_back` pair along one camera ray, a terrain-occluded `tree_behind_ridge`, a dry valid pad, and a river water cell.
+- **Step Sequence:**
+  1. **Ready Barrier:** `build_fingerprint` matches current source; `camera_revision >= 1`; `state_hash` matches fixture fingerprint; `DirectSquad` empty; `retinue_cap == 5`.
+  2. **UI Click-Through Negative Check:** Project `worker_0` behind an active HUD region (or `UiInputGate.pointer_over_ui = true` in headless tier) → real `LMB` click → assert `selected_units == []` and `PointerCaptureState` respected.
+  3. **Nearest-Occluder & Occlusion Selection:**
+     - Real `LMB` click at shared ray pixel of `worker_front` / `worker_back` → assert **exact** `selected_units == [worker_front]` (not mere membership).
+     - Real `LMB` click at projected screen coord of `tree_behind_ridge` → assert `tree_behind_ridge` is **not** selected (`hover_pick` hits terrain first).
+  4. **Marquee Projection & `DirectSquad` Cap=5 Saturation:**
+     - Real `LMB` drag marquee across all 6 friendly mobiles (verifying documented screen-space projection policy, **not** changing it) → assert all 6 selected.
+     - Real `RMB` click on bare dry terrain → wait `<= 1` sim tick → assert `MoveUnits` enqueued, **exactly 5** units enter `DirectSquad`, and the 6th stays `Autonomous` with `move_targets == None`.
+  5. **Entity `ContextualOrder` + Real Economic Progress:**
+     - Real `LMB` select `worker_0` (currently `DirectSquad`) → real `RMB` click on `tree_near` (`generation >= 2`) → wait `<= 1` sim tick → assert `ContextualOrder` carries exact `(index, generation)`, `worker_0` returns to `Autonomous`, and leaves `DirectSquad`.
+     - Step up to `40` sim ticks (condition wait, zero `sleep`) → assert **actual progress** (`tree_near.remaining_yield` decreased, OR `worker_0.inventory_total > 0`, OR active non-`Idle` harvest/haul task progression)—proving orders progress, not merely enqueue.
+  6. **Blueprint Placement (Valid, Invalid, Paused, Possessed):**
+     - `B` → select `Stockpile` → real `LMB` click on river water while paused → assert `invalid` reason surfaced and **`state_hash` + `entities` + `construction_sites` unchanged**.
+     - Real `LMB` click on dry valid cell while paused → assert `pending_blueprint_count == 1`, `construction_sites` unchanged → unpause & step → assert deterministic `ConstructionSite` spawn within `<= 0.05` render units; repeat one valid click in `ThirdPersonFollow` (`Possessed`) mode.
+- **Local Execution & Boundary Diagnostics:** Every step executes locally inside the driver/app (never via per-frame RPCs) and records structured diagnostic channels (`input_capture`, `raycast`, `commands`, `worker_task`, `inventory`) so any failure pinpoints the exact broken subsystem boundary (concrete `econ-rts/worker-harvest` payload and failure report in [§3](#3-worked-agent-repro-to-one-focused-rust-regression-loop)).
+
+### 2.2 Worked Flow B — `level-editor` Dynamic Instance Pick, Gizmo Drag & Undo
+
+- **Fixture (`level_editor.dynamic_entities_gizmo`, viewport `960×540`):** Loads production `Dynamic Entities` preset (`Shared Crate A (1.0x)` `VoxelVolumeInstance`), asserting structured readiness (active `VoxelVolumeInstance` count, non-zero SVO nodes, camera settled—no fragile HUD text scraping).
+- **Step Sequence:**
+  1. Project `Shared Crate A` visible voxel surface → real `LMB` click → assert exact entity hit via `resolve_pick_with_instances` (distinct DDA + local-SVO hit, not hollow AABB center miss) and `SelectedEntities == [crate_a]`.
+  2. Project active transform gizmo X-axis handle → real `LMB` drag `+60 px` along projected X screen vector → release → wait 1 frame → assert `Transform.translation.x` moved in expected direction within tolerance and `Undo` depth incremented by `1`.
+  3. Trigger `Undo` → assert `Transform.translation` restored bit-identically (within epsilon) and `Redo` depth `== 1`; trigger `Redo` → assert dragged transform restored.
+  4. Negative check: `RMB` drag from canvas onto slider/select (`T5` parity on Web DOM) → zero `contextmenu` leak, zero DOM focus steal, `data-canvas-dragging` cleared.
+
+### 2.3 Minimal Per-App Onboarding Scenarios (Uncovered Apps)
+
+| App | Fixture / Preset | Minimal First Scenario (Thin Smoke) |
+|---|---|---|
+| `apps/graph-editor` | Default sample context graph | Ready barrier → open `CommandPalette` / click node → assert `SelectedEntities` & `GraphSnapshot` selection delta + `MMB`/`RMB` camera orbit with zero UI leak & zero console errors |
+| `apps/turnbased-rpg` | Default tactical battlefield | Ready barrier → select friendly unit via pointer → hover/click valid tile → verify A* path & unit tile coordinate delta + turn state update with zero console errors |
+| `apps/svo-demo` | Default Block-DAG showcase | Ready barrier → toggle `DebugViewMode` (`Lit` → `Normals` → `Lit`), `LOD`, and `Orbit` via UI commands → assert `DemoSnapshot` state delta & zero WebGPU validation errors |
+
+---
+
+## 3. Worked Agent Repro to One Focused Rust Regression Loop
+
+> **The agent orchestrates experiments, not the simulation/frame loop.** Compound interaction sequences (`interaction_run`) and bounded predicates (`wait_until`) execute locally inside the driver/app in a single request and return structured step-indexed boundary diagnostics. Every confirmed agent repro minimizes into a readable, self-contained pure-Rust regression test (`cargo test`) with **zero** MCP, browser, or LLM dependency.
+
+### 3.1 Local Compound Execution (`econ-rts/worker-harvest`) & Structured Boundary Diagnostics
+
+1. **Agent submits one compound `interaction_run` sequence via `tools/context-test-mcp`:**
+   The driver resolves semantic aliases (`worker_1`, `deposit_1`) at **Level 2 (`semantic_input`)**, injects real pointer move + mouse button messages through normal Bevy `InputSystems` → `KernelInputPlugin` → picking/command systems, and evaluates `wait_until` locally with bounded `max_ticks`:
+   ```json
+   {
+     "scenario": "econ-rts/worker-harvest",
+     "seed": "0x17C0FFEE",
+     "viewport": { "width": 1280, "height": 720, "dpr": 1.0 },
+     "diagnostics": ["input_capture", "raycast", "commands", "worker_task", "inventory"],
+     "steps": [
+       { "op": "click", "level": "semantic_input", "target": "worker_1", "button": "LMB" },
+       { "op": "assert", "predicate": "selection.equals", "expected": ["worker_1"] },
+       { "op": "right_click", "level": "semantic_input", "target": "deposit_1" },
+       {
+         "op": "wait_until",
+         "predicate": "worker.harvest_progress(worker_1, deposit_1)",
+         "max_ticks": 40,
+         "max_frames": 120,
+         "timeout_ms": 5000
+       }
+     ]
+   }
+   ```
+2. **Structured Step-Indexed Failure Report (No Screenshot Scraping):**
+   If the run fails (for example, `right_click` hits a HUD capture gate, misses raycast, drops a recycled generation, or fails to transition the worker task), the driver returns a compact, step-indexed diagnostic report pinpointing the exact subsystem boundary:
+   ```json
+   {
+     "status": "FAIL",
+     "failed_step": 3,
+     "reason": "wait_until timed out after 40 sim ticks (predicate: worker.harvest_progress)",
+     "build_fingerprint": "sha256:...",
+     "initial_state_hash": "0x9b41...",
+     "steps": [
+       {
+         "index": 0,
+         "op": "click(worker_1)",
+         "pointer_capture": "WORLD_3D",
+         "raycast_target": "worker_1",
+         "selected": ["worker_1"],
+         "command_enqueued": null,
+         "worker_task": "Idle"
+       },
+       {
+         "index": 1,
+         "op": "assert(selection.equals)",
+         "selected": ["worker_1"]
+       },
+       {
+         "index": 2,
+         "op": "right_click(deposit_1)",
+         "pointer_capture": "WORLD_3D",
+         "raycast_target": "deposit_1 (gen=2)",
+         "selected": ["worker_1"],
+         "command_enqueued": null,
+         "worker_task": "Idle"
+       },
+       {
+         "index": 3,
+         "op": "wait_until(worker.harvest_progress, max_ticks=40)",
+         "pointer_capture": "WORLD_3D",
+         "raycast_target": "deposit_1 (gen=2)",
+         "selected": ["worker_1"],
+         "command_enqueued": null,
+         "worker_task": "Idle"
+       }
+     ],
+     "trace_artifact": "target/e2e-traces/econ-rts_worker-harvest_0x17c0ffee.json"
+   }
+   ```
+   Reading those five boundary fields immediately isolates where the pipeline broke—without inspecting screenshots:
+   - `pointer_capture != "WORLD_3D"` → UI/input capture arbitration (`UiInputGate` / `PointerCaptureState`).
+   - `raycast_target != "deposit_1"` → camera projection, viewport/DPR transform, or entity picking bounds.
+   - `selected` mismatch after step 0 → selection system regression.
+   - `raycast_target == "deposit_1"` yet `command_enqueued == null` (shown above) → contextual order dispatch / generation-ID handling between input and `SimSet::CommandEnqueue`.
+   - `command_enqueued != null` yet `worker_task == "Idle"` → authoritative simulation task execution inside `SimSet::StepWorld`.
+
+### 3.2 Agent Discovery → Trace Minimization → Pure-Rust Regression Test (`cargo test`)
+
+1. **Deterministic Local Replay in the Headless Rust Driver:**
+   Replay the exported trace JSON (`trace_replay`) directly inside the `IT-1a` in-process Rust driver (`ManualDuration`, real `InputSystems` → `KernelInputPlugin` → `CameraRigPlugin` → `SimSet`, zero Chromium/MCP/VLM). Confirm the exact failure reproduces with matching `state_hash()` and boundary diff.
+2. **Minimize & Convert to One Ergonomic Pure-Rust `#[test]`:**
+   Prune redundant cursor/camera steps while preserving the failure, bind runtime IDs to fixture aliases (`worker_1`, `deposit_1`), and commit a self-contained regression under `apps/econ-rts/tests/` executing via `cargo test` with **zero MCP, browser, or LLM dependency**. *(Illustrative target ergonomic API over the real production-schedule driver contract defined in `IT-1a`:)*
+   ```rust
+   #[test]
+   fn repro_rmb_harvest_order_recycled_deposit_generation() {
+       let mut app = EconRtsTestDriver::load("econ-rts/worker-harvest")
+           .with_seed(0x17C0_FFEE)
+           .with_viewport(1280, 720, 1.0)
+           .boot_to_ready(); // real ManualDuration + InputSystems -> SimSet
+
+       let before_hash = app.state_hash();
+       app.click_semantic("worker_1").assert_ok(); // Level 2: projects & emits real pointer msgs
+       app.assert_selection(["worker_1"]);
+
+       app.right_click_semantic("deposit_1").assert_ok();
+       app.wait_until_ticks(40, |s| s.worker_harvest_progress("worker_1", "deposit_1"))
+           .expect("worker_1 should enqueue ContextualOrder and progress harvest on deposit_1");
+
+       assert_ne!(app.state_hash(), before_hash);
+   }
+   ```
+3. **Targeted Fix Verification:**
+   - Confirm the single test fails before the fix (`cargo test -p econ-rts repro_rmb_harvest_order_recycled_deposit_generation`).
+   - Apply the production fix, verify the focused test passes deterministically (`0 / 10` failures across repeated runs), and run targeted verification without triggering an automatic full slow-browser suite rerun.
+
+---
+
+## 4. Build Cache, Warm Reuse & State Isolation Proofs
+
+### 4.1 Input-Content Fingerprinted Build Cache (Replacing Static `-p1.7` Suffix)
+
+- Compute `build_fingerprint = sha256(...)` once per runner invocation over the **actual content of all build inputs** (normalized relative path + file bytes + config tuple):
+  - All tracked build-input files across the target crate/app workspace dependency closure, reflecting current working-tree bytes (**staged and unstaged** edits).
+  - All **untracked** non-ignored input files inside build input trees (`crates/`, `apps/<target>/`, `Cargo.toml`, `Cargo.lock`, `Trunk.toml`, `index.html`, web JS/CSS, and shipped `assets/` / shaders).
+  - Build-affecting configuration & environment inputs: Cargo `--profile`, `--features`, `--target`, `rustc` toolchain version, and build-affecting env vars (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `TRUNK_*`, feature/mode env vars).
+  - **Exclude generated build outputs only** (`target/`, `apps/*/dist/`, `QA_SCREENSHOT_DIR`, test reports, temporary logs)—never exclude source, asset, config, or untracked build inputs.
+- Embed `build_fingerprint` (or sidecar `dist/.build-fingerprint.json` + runtime snapshot field) so stale `dist/` or unbuilt local edits (staged, unstaged, or untracked) **never** silently pass against an old bundle.
+- **Cache immutable artifacts only:** compiled Rust test binaries, `p0_lockstep_hash` output per `(fingerprint, scenario)`, and `dist/` WASM bundles. **Never** cache mutable runtime state, browser profiles, or test outputs.
+- Reuse warm browser instance (fresh `BrowserContext`/page per isolated scenario) and warm static HTTP server across scenarios in one invocation instead of respawning server + Chromium per `--group`.
+
+### 4.2 Mandatory Finite-Sample Isolation Proof Protocol
+
+Before any scenario is cleared for warm reuse or parallel execution, run an explicit finite-sample isolation verification (`retries = 0`, reporting exact `failures / total_runs` and seeds):
+1. **A–B–A Equivalence (`3` runs):** Run `A (fresh)` → `B` → `A (reused/reset)`; assert identical `state_hash`, entity deltas, and zero error drift across both `A` runs.
+2. **Shuffled / Reverse Order (`5` orderings):** Run selected scenarios in forward order, reverse order, and `3` explicit seeded permutations (`seeds = [0xA11CE, 0xB0B0, 0xCAFE]`); assert `0 / 5` ordering discrepancies.
+3. **Focused Single-Scenario Run (`1` isolated run per scenario):** Run `--scenario <id>` alone from a clean process/page with zero prior tests; assert it passes without relying on state seeded by earlier tests (fixes `level-editor` `T1–T10` sequential bleed).
+
+---
+
+## 5. DAG Runner, Scheduling & Actionable Reporting
+
+### 5.1 Example Execution DAG (with Prerequisite Closure)
+
+```
+ [B1: build_sim_core_bevy] ──┬──► [T1: sim_core_bounds_audit]
+                             ├──► [T2: lockstep_hashes_all] ──────────────┐
+                             └──► [T3: econ_rts_inproc_pointer_suite]     │
+                                                                          ▼
+ [B2: build_econ_rts_wasm] ──► [W1: econ_rts_boot_check] ──┬──► [W2: econ_rts_legacy_parity]
+                                                           ├──► [W3: econ_rts_picking_smoke]
+                                                           ├──► [W4: econ_rts_orders_cap5]
+                                                           ├──► [W5: econ_rts_badges_same_frame]
+                                                           ├──► [W6: econ_rts_placement]
+                                                           └──► [W7: econ_rts_picking_stress (opt-in)]
+
+ [B3: build_level_editor_wasm] ──► [L1: level_editor_boot] ──┬──► [L2: level_editor_gizmo_undo]
+                                                             ├──► [L3: level_editor_ui_capture_t5]
+                                                             └──► [L4: level_editor_visual_7 (opt-in/milestone)]
+```
+
+- **Prerequisite Closure:** Running `--filter W4` computes the transitive closure `[B2, W1, W4]`—building/verifying `dist/` once and skipping `B1`, `B3`, `W2`, `W3`, `W5`, `W6`, `W7`, `L*`.
+- **Static Pre-Flight Validation (before any node runs):** Reject missing node IDs, dependency cycles, unknown fixture names, duplicate scenario IDs, or—under the **proposed** fail-closed baseline policy—missing committed visual baselines (unless the existing Node flag `--update` is passed directly or forwarded by the runner to `verify-visual-baseline.mjs --update`).
+- **Resource-Constrained Parallelism:** Nodes declare resource tokens (`cpu: N`, `browser_slot: 1`, `webgpu_slot: 1`, `native_paint_lock: exclusive`, `cargo_build: exclusive`). Independent branches run in parallel within token limits and **continue running** if an unrelated branch fails.
+- **No Masking Retries:** `retries = 0`; failed nodes are reported immediately with diagnostics.
+
+### 5.2 Terminal Statuses, Machine Reports & Exit Codes
+
+| Node Status | Meaning |
+|---|---|
+| `PASS` | All preconditions, expected deltas, negative assertions, and budgets met |
+| `FAIL` | Direct root-cause failure in this node (captures assertion diff, snapshot, `LogRingBuffer` tail, optional screenshot/trace) |
+| `BLOCKED` | Skipped solely because an upstream prerequisite node ended in `FAIL` or `UNAVAILABLE` (lists root cause node ID) |
+| `SKIPPED` | Excluded by user `--filter` or opt-in tag (e.g., `picking-stress` when not requested) |
+| `UNAVAILABLE` | Required capability missing in environment (e.g., `trunk`, Chromium WebGPU adapter, `xvfb-run`, or `native-ui` feature). **Never treated as a passing check** for required gates |
+
+- **Reports:** Emit machine-readable JSON (`results.json` with node graph, timings, cold/warm cache flags, fingerprints, root causes) + JUnit XML + concise terminal summary.
+- **Actionable Exit Codes (Proposed):** `0` all requested passed; `1` one or more `FAIL` (including partial failures with `BLOCKED` dependents); `2` invalid CLI / DAG validation error (cycle, missing node/fixture/baseline); `3` `UNAVAILABLE` required capability (**not** successful); `4` stale/mismatched `build_fingerprint`; `5` watchdog timeout / hung process terminated.
+
+---
+
+## 6. Proposed Performance & Reliability Criteria *(Baseline-First Approved via `G-A5` — Thresholds Unhardened)*
+
+> **Note:** No fabricated baselines or global `0%` flake guarantees are claimed here. Per **`G-A5`** (approved `2026-12-18`), all budgets below remain **proposed targets pending measured cold/warm baselines** collected in `IT-1a`, `IT-1b`, and `IT-2` before hardening into enforced CI thresholds (no benchmark/threshold signoff yet).
+
+| Workload / Metric | Cold Run Counter | Warm Run Counter | Proposed Gate (Baseline-First per `G-A5`; Unhardened) |
+|---|---|---|---|
+| **Build & Fingerprint Cache** | Full compile / `trunk build` | Cache hit on matching `build_fingerprint` | `0` redundant `trunk build` or duplicate `p0_lockstep_hash` invocations per runner invocation |
+| **In-Process Rust E2E Suite** | Compile + execute (baseline recorded in `IT-1a`/`IT-1b`) | Binary cached (baseline recorded in `IT-1a`/`IT-1b`) | Hardening thresholds set **after** measured baseline; `0` wall-clock sleeps; identical `state_hash()` across repeated runs |
+| **Browser Smoke Group (`econ-rts` / `level-editor`)** | Boot server + browser + run | Warm browser + cached `dist/` | Measured cold/warm delta logged in `results.json` before hardening wall-clock budgets; watchdog terminates hung scenarios cleanly |
+| **Finite-Sample Isolation & Reliability** | Fresh page/process | `1` A–B–A (`3` runs) + `5` orderings (forward, reverse, `3` explicit seeds `[0xA11CE, 0xB0B0, 0xCAFE]`) + `K = 10` focused repeats (`retries = 0`) | Report explicit `failures / total_runs` and seeds; proposed gate is `0 / N` observed failures across the defined finite sample (without claiming an unbounded `0%` global guarantee) |
+| **L3 / L4 Complementarity** | — | — | Automated passes **never** waive targeted visual ROI baselines or L4 human feel/ergonomics gates |
