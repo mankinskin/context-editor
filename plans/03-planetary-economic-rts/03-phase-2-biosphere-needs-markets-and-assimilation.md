@@ -1,13 +1,15 @@
 # Phase 2 (`P2`) — Living Biosphere, Citizen Needs, Physical Markets & Social Assimilation
 
 > Parent: [Plan 03 Index](./README.md) · [Architecture & Invariants](./00-architecture-and-invariants.md)
-> **Status: Planned (Deepen after `P1` L4 sign-off)**
+> **Status: Planned (Deepen after `P1.7` QA PASS & `P1` L4 repeat sign-off)**
 
 ---
 
 ## Objective
 
-Turn `P1`'s pioneer resource-and-construction loop into a **living ecological, social, and economic world** at valley/regional scale: wild flora and trophic fauna (`Deer`, `Wolf`, `Bear`, `River Fish`, ambient insect/pollinator swarms), sentient biological & comfort needs (`Hunger`, `Hydration`, `Warmth`, `Rest`), physical currency (`ItemStack` coins), local wage & market stalls, and multi-path social assimilation—enabling a lone protagonist to hunt, trade or work inside a foreign settlement, recruit drifters or surrendered foes, and grow an autonomous community.
+Turn `P1`'s pioneer resource-and-construction loop into a **living ecological, social, and economic world** at valley/regional scale: wild flora and trophic fauna (`Deer`, `Wolf`, `Bear`, `River Fish`, ambient insect/pollinator swarms), sentient biological & comfort needs (`Hunger`, `Hydration`, `Warmth`, `Rest`), physical currency (`ItemStack` coins), local wage & market stalls, and multi-path social assimilation—enabling a lone protagonist to hunt, trade or work inside a foreign settlement, recruit drifters or surrendered foes, and grow an autonomous community, backed by an **embeddable level editor overlay** and Sandbox-gated entity editing.
+
+> **Known Constraint (World Extent Until `P4`/`P6`):** Until aerial distance fog (`P4`) and the interim infinite `FlatPlane` with rolling origin, octree node reclamation & far-horizon LOD (`P6`) land, the playable valley remains bounded to the static `VoxelWorld::new(8)` cube (`≈ ±64 m` SVO extent at `0.5 m`, `OpenWorld` `5×5` active regions ≈ `40 m` render radius). `P2` Stage 1 must therefore size `10_frontier_valley_ecology_and_assimilation` comfortably within those existing bounds or explicitly decide and budget a static bound increase.
 
 ---
 
@@ -33,3 +35,16 @@ Turn `P1`'s pioneer resource-and-construction loop into a **living ecological, s
 ### 2. `apps/econ-rts` & `apps/level-editor`
 - **`apps/econ-rts`:** Needs, loyalty & active contract/arrears gauges on the Context Inspector, Protagonist + Retinue bar with Influence cap readout, foreign-town trade/lease/recruit/wage options in the **Selection-Dependent Command Drawer**, and ambient wildlife/insect/fish visuals.
 - **`apps/level-editor` (Live Sim Debugger):** Ecology trophic population inspector, unit needs/loyalty/inventory live editor, faction diplomacy & market price/wage ledger (`DataTable`), and scenario preset loader for `10_frontier_valley_ecology_and_assimilation`.
+
+### 3. Embeddable Level Editor Overlay & Sandbox Entity Editing (`crates/editor-workbench`, `crates/editor-tools`, `crates/sim-core`, `apps/econ-rts`, `apps/level-editor`)
+- **Problem Anchor:** `apps/level-editor` is currently monolithic (`static EDITOR_BRIDGE: OnceLock`, `BootstrapPlugin`/`PhysicsPlugin`, `sandbox_root_ui`) and `crates/editor-tools` assumes `ActionState<LevelEditorAction>` and `LEVEL_EDITOR_CAPTURE_CHAIN`; `SimCommand::SpawnEntity` already exists (`crates/sim-core/src/command.rs`, `world.rs`), but there is no in-game editor workflow and no sandbox-gated entity move/teleport or delete `SimCommand`s.
+- **Extract Embeddable Workbench Crate (`crates/editor-workbench` working name; final name locked at `P2` Stage 2):**
+  - Extract reusable editor UI panels, inspectors, and gizmo/tool controllers from `apps/level-editor` into an embeddable crate, removing the global `OnceLock` bridge in favor of instance/resource-scoped handles and making `editor-tools`'s action state (`ActionState<LevelEditorAction>`) and input capture chain (`LEVEL_EDITOR_CAPTURE_CHAIN`) composable with any host app.
+  - Refactor `apps/level-editor` into a thin standalone host preserving full standalone editing and debugging workflows.
+- **Toggleable `econ-rts` Editor Overlay:**
+  - Integrate a lightweight toggleable editor overlay inside `apps/econ-rts` exposing the Sim Debugger, entity/archetype inspector, and voxel/entity editing tools with **zero `BootstrapPlugin` or Rapier (`bevy_rapier3d`) dependency**, cleanly restoring host `econ-rts` camera pose and input bindings when closed.
+- **Sandbox-Gated Entity Editing (`SimCommand`s):**
+  - Provide an in-game editor workflow for entity **spawn, move/teleport, and delete** strictly when **Sandbox/Editor mode is enabled** (scenario / `SimConfig` flag): reuse existing `SimCommand::SpawnEntity` through a validated sandbox/editor path without breaking normal simulation spawning, and add deterministic sandbox-gated move/teleport and delete `SimCommand` variants recorded and hashed in `CommandLog` (preserving lockstep replay and Native == WASM parity).
+- **Acceptance Criteria:**
+  - Open the embeddable editor overlay inside `apps/econ-rts` on a seeded world, spawn (via the validated editor `SpawnEntity` path without altering normal sim spawning), move/teleport, and delete entities in Sandbox mode, close the overlay without reloading, and verify identical live world state, deterministic `CommandLog` & `state_hash()` parity, and clean host camera/input restoration.
+  - Standalone `apps/level-editor` E2E regression suite continues to pass cleanly on Native and Web.
