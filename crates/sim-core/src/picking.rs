@@ -159,7 +159,7 @@ pub fn entity_pick_bounds(
         },
         ArchetypeId::STOCKPILE => EntityPickBounds::Obb {
             half_x: 2.00,
-            height: 1.24,
+            height: 1.25, // midpoint of the 1.0–1.5 m storage stages
             half_z: 2.00,
         },
         ArchetypeId::FARM_PLOT => EntityPickBounds::Obb {
@@ -270,6 +270,31 @@ impl PickTarget {
     }
 }
 
+/// Refine the generic pick proxy when the current visual stage is known.
+/// Heights are in metres, measured from the ground anchor.
+#[cfg(feature = "bevy")]
+pub(crate) fn staged_bounds(
+    mut bounds: EntityPickBounds,
+    arch: ArchetypeId,
+    stage: u8,
+) -> EntityPickBounds {
+    if let EntityPickBounds::Obb { height, .. } = &mut bounds {
+        *height = match (arch, stage) {
+            (ArchetypeId::GROUND_PILE, 0) => 0.4,
+            (ArchetypeId::GROUND_PILE, 1) => 0.8,
+            (ArchetypeId::GROUND_PILE, 2) => 1.0,
+            (ArchetypeId::CAMPFIRE, 0) => 0.2,
+            (ArchetypeId::CAMPFIRE, 1) => 1.0,
+            (ArchetypeId::FARM_PLOT, 0) => 0.25,
+            (ArchetypeId::FARM_PLOT, 1) => 0.5,
+            (ArchetypeId::FARM_PLOT, 2) => 0.75,
+            (ArchetypeId::FARM_PLOT, 3) => 1.25,
+            _ => *height,
+        };
+    }
+    bounds
+}
+
 /// Raycast a 3D render-space ray against active `EntityTable` 3D bounds (when
 /// `filter == PickFilter::All`) and stepped + binary-refined `ProceduralGeology::sample_surface`.
 ///
@@ -291,6 +316,35 @@ pub fn raycast_pick_target_filtered(
     registry: Option<&ArchetypeRegistry>,
     filter: PickFilter,
     position_overrides_m: Option<&[Option<Vec3>]>,
+) -> PickTarget {
+    raycast_with_bounds(
+        ray_origin_render, ray_dir_render, max_dist_render, svo_origin,
+        voxel_scale, world_origin, entities, geology, edits, filter,
+        position_overrides_m,
+        |_, i| entity_pick_bounds(
+            entities.archetype_ids[i],
+            entities.lifecycles[i],
+            entities.radii_units[i],
+            entities.flags[i].is_stationary(),
+            registry,
+        ),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn raycast_with_bounds(
+    ray_origin_render: Vec3,
+    ray_dir_render: Vec3,
+    max_dist_render: f32,
+    svo_origin: Vec3,
+    voxel_scale: f32,
+    world_origin: WorldPos,
+    entities: &EntityTable,
+    geology: &ProceduralGeology,
+    edits: &TerrainEditLog,
+    filter: PickFilter,
+    position_overrides_m: Option<&[Option<Vec3>]>,
+    bounds_for: impl Fn(SimEntityId, usize) -> EntityPickBounds,
 ) -> PickTarget {
     let dir = ray_dir_render.normalize_or_zero();
     if dir == Vec3::ZERO || max_dist_render <= 0.0 {
@@ -318,13 +372,7 @@ pub fn raycast_pick_target_filtered(
                         (pos.z - world_origin.z) as f32 / (FIXED_SCALE as f32),
                     )
                 });
-            let bounds = entity_pick_bounds(
-                entities.archetype_ids[i],
-                entities.lifecycles[i],
-                entities.radii_units[i],
-                entities.flags[i].is_stationary(),
-                registry,
-            );
+            let bounds = bounds_for(id, i);
 
             let hit_t = match bounds {
                 EntityPickBounds::Obb {
@@ -886,34 +934,42 @@ mod tests {
         let mut assets = Assets::<VoxelVolumeAsset>::default();
         let volumes = build_all_stage_volumes(&mut assets);
 
-        let canonical_cases: &[(ArchetypeId, u8, bool)] = &[
-            (ArchetypeId::PIONEER, 0, false),
-            (ArchetypeId::PROTAGONIST, 0, false),
-            (ArchetypeId::TIMBER_TREE, 0, true),
-            (ArchetypeId::TREE_SAPLING, 0, true),
-            (ArchetypeId::TREE_STUMP, 0, true),
-            (ArchetypeId::BERRY_BUSH, 1, true),
-            (ArchetypeId::REEDS, 0, true),
-            (ArchetypeId::LOOSE_STONE, 0, true),
-            (ArchetypeId::FALLEN_BRANCH, 0, true),
-            (ArchetypeId::STONE_OUTCROP, 0, true),
-            (ArchetypeId::IRON_OUTCROP, 0, true),
-            (ArchetypeId::EXHAUSTED_VEIN, 0, true),
-            (ArchetypeId::GROUND_PILE, 0, true),
-            (ArchetypeId::HANDCART, 0, false),
-            (ArchetypeId::WELL, 0, true),
-            (ArchetypeId::CAMPFIRE, 0, true),
-            (ArchetypeId::STOCKPILE, 0, true),
-            (ArchetypeId::FARM_PLOT, 0, true),
-            (ArchetypeId::SHELTER, 0, true),
-            (ArchetypeId::WORKBENCH, 0, true),
-        ];
+        // A failed procedural builder silently omits its key. Check the
+        // expected inventory as well as every returned stage.
+        use ArchetypeId as A;
+        for (arch, stages) in [
+            (A::PIONEER, 3), (A::PROTAGONIST, 3), (A::TIMBER_TREE, 1),
+            (A::TREE_SAPLING, 1), (A::TREE_STUMP, 1), (A::BERRY_BUSH, 2),
+            (A::REEDS, 1), (A::LOOSE_STONE, 1), (A::FALLEN_BRANCH, 1),
+            (A::STONE_OUTCROP, 1), (A::IRON_OUTCROP, 1), (A::EXHAUSTED_VEIN, 1),
+            (A::GROUND_PILE, 3), (A::HANDCART, 2), (A::WELL, 1),
+            (A::CAMPFIRE, 2), (A::STOCKPILE, 5), (A::FARM_PLOT, 4),
+            (A::SHELTER, 1), (A::WORKBENCH, 1),
+        ] {
+            for stage in 0..stages {
+                assert!(volumes.contains_key(&(arch, stage)), "missing {arch:?}/{stage}");
+            }
+        }
+        for stage in 200..=202 {
+            assert!(volumes.contains_key(&(A::STOCKPILE, stage)), "missing construction stage {stage}");
+        }
 
-        for &(arch_id, stage, is_stationary) in canonical_cases {
-            let handle = volumes
-                .get(&(arch_id, stage))
-                .expect("canonical archetype volume must exist");
+        for (&(arch_id, stage), handle) in &volumes {
+            let is_stationary = !matches!(arch_id, A::PIONEER | A::PROTAGONIST | A::HANDCART);
+            let lifecycle = match stage {
+                200 => EntityLifecycle::Blueprint,
+                201 | 202 => EntityLifecycle::UnderConstruction,
+                _ => EntityLifecycle::Active,
+            };
             let vol = assets.get(handle).unwrap();
+            let min = vol.local_aabb_min;
+            let max = vol.local_aabb_max;
+            assert_eq!(min.y, 0.0, "{arch_id:?}/{stage} ground");
+            // The voxel grid is ground-centered. Occupied cells can be
+            // asymmetric (equipment, handles, and sparse foliage).
+            let dims = vol.dimensions.as_vec3();
+            let anchor = Vec3::new(dims.x * 0.5, 0.0, dims.z * 0.5);
+            assert_eq!(vol.origin_anchor, anchor, "{arch_id:?}/{stage} anchor");
             let vscale = archetype_voxel_size_m(arch_id, stage);
             let ext_x =
                 (vol.local_aabb_max.x - vol.local_aabb_min.x) * vscale * 0.5;
@@ -923,12 +979,15 @@ mod tests {
 
             let bounds = entity_pick_bounds(
                 arch_id,
-                EntityLifecycle::Active,
+                lifecycle,
                 FIXED_SCALE as i32,
                 is_stationary,
                 Some(&registry),
             );
-            let (bx, by, bz) = match bounds {
+            let center = (min + max) * (vscale * 0.5);
+            assert!(center.x.abs().max(center.z.abs()) <= 0.25,
+                "{arch_id:?}/{stage} lateral offset {center:?}");
+            let (bx, by, bz) = match staged_bounds(bounds, arch_id, stage) {
                 EntityPickBounds::Obb {
                     half_x,
                     height,
@@ -939,15 +998,15 @@ mod tests {
             };
             assert!(
                 (bx - ext_x).abs() <= 0.25,
-                "{arch_id:?} half_x={bx} vs mesh ext_x={ext_x}"
+                "{arch_id:?}/{stage} half_x={bx} vs mesh ext_x={ext_x}"
             );
             assert!(
                 (by - ext_y).abs() <= 0.25,
-                "{arch_id:?} height={by} vs mesh ext_y={ext_y}"
+                "{arch_id:?}/{stage} height={by} vs mesh ext_y={ext_y}"
             );
             assert!(
                 (bz - ext_z).abs() <= 0.25,
-                "{arch_id:?} half_z={bz} vs mesh ext_z={ext_z}"
+                "{arch_id:?}/{stage} half_z={bz} vs mesh ext_z={ext_z}"
             );
         }
 

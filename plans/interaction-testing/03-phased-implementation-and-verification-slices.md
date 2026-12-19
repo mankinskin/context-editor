@@ -268,6 +268,8 @@ Keep reusable input, frame synchronization, targeting and independent geometry i
 
 ## Slice `IT-5` — Minimal Onboarding of 3 Uncovered Apps & Full Canonical Bounds Audit
 
+**IT-5a verified.** All 39 stage volumes checked against ground anchors, lateral offsets and picking extents. The existing required T1 node ran all 30 sim-core tests. The eight-node headless suite and econ-rts WASM check passed. IT-5b remains in progress.
+
 - **Owner:** Editor & UI Engineer (`graph-editor`, `svo-demo`) + Simulation & Gameplay Engineer (`turnbased-rpg`, `sim-core`)
 - **Dependencies:** `IT-2`, `IT-3`, and `IT-4c` for browser onboarding (using `IT-4b` on WSL2) *(independent `sim-core` bounds audit and headless Rust tests in `IT-5` do not wait on `IT-4b` or `IT-4c`)*
 - **Candidate `WRITE_SCOPE`:** `crates/sim-core/src/picking.rs`, `apps/{graph-editor,turnbased-rpg,svo-demo}/{tests,e2e}/**`, app-local fixture modules and `tools/xtask/**`

@@ -55,7 +55,6 @@ use crate::{
         SimEntityId,
     },
     picking::{
-        raycast_pick_target_filtered,
         PickFilter,
         PickTarget,
     },
@@ -119,7 +118,30 @@ pub fn render_vec3_to_world_pos(
     )
 }
 
-/// Convenience wrapper for [`raycast_pick_target_filtered`] using Bevy's [`Ray3d`], [`FloatingOrigin`], and [`WorldGenConfig`].
+/// The same stage-aware proxy drives pointer picking and exported diagnostics.
+pub fn visual_pick_bounds(sim: &SimWorld, id: SimEntityId) -> Option<crate::EntityPickBounds> {
+    let i = sim.entities.slot_of(id)?;
+    let arch = sim.entities.archetype_ids[i];
+    let bounds = crate::entity_pick_bounds(
+        arch,
+        sim.entities.lifecycles[i],
+        sim.entities.radii_units[i],
+        sim.entities.flags[i].is_stationary(),
+        Some(&sim.registry),
+    );
+    // Avoid inventory and equipment lookups for stage-independent proxies.
+    match arch {
+        ArchetypeId::GROUND_PILE | ArchetypeId::FARM_PLOT | ArchetypeId::CAMPFIRE =>
+            Some(crate::picking::staged_bounds(
+                bounds,
+                arch,
+                compute_entity_visual_stage(sim, id, i),
+            )),
+        _ => Some(bounds),
+    }
+}
+
+/// Convenience wrapper for [`crate::picking::raycast_pick_target_filtered`] using Bevy's [`Ray3d`], [`FloatingOrigin`], and [`WorldGenConfig`].
 pub fn raycast_pick_target_bevy(
     ray: Ray3d,
     max_dist_render: f32,
@@ -128,7 +150,7 @@ pub fn raycast_pick_target_bevy(
     sim: &SimWorld,
 ) -> PickTarget {
     let geology = world_cfg.geology();
-    raycast_pick_target_filtered(
+    crate::picking::raycast_with_bounds(
         ray.origin,
         *ray.direction,
         max_dist_render,
@@ -138,9 +160,9 @@ pub fn raycast_pick_target_bevy(
         &sim.entities,
         &geology,
         &sim.terrain_edits,
-        Some(&sim.registry),
         PickFilter::All,
         None,
+        |id, _| visual_pick_bounds(sim, id).expect("live entity"),
     )
 }
 
@@ -153,7 +175,7 @@ pub fn raycast_terrain_target_bevy(
     sim: &SimWorld,
 ) -> PickTarget {
     let geology = world_cfg.geology();
-    raycast_pick_target_filtered(
+    crate::picking::raycast_with_bounds(
         ray.origin,
         *ray.direction,
         max_dist_render,
@@ -163,9 +185,9 @@ pub fn raycast_terrain_target_bevy(
         &sim.entities,
         &geology,
         &sim.terrain_edits,
-        Some(&sim.registry),
         PickFilter::TerrainAndWaterOnly,
         None,
+        |id, _| visual_pick_bounds(sim, id).expect("live entity"),
     )
 }
 
@@ -181,7 +203,7 @@ pub fn raycast_pick_target_bevy_interpolated(
 ) -> PickTarget {
     let geology = world_cfg.geology();
     if filter == PickFilter::TerrainAndWaterOnly {
-        return raycast_pick_target_filtered(
+        return crate::picking::raycast_with_bounds(
             ray.origin,
             *ray.direction,
             max_dist_render,
@@ -191,9 +213,9 @@ pub fn raycast_pick_target_bevy_interpolated(
             &sim.entities,
             &geology,
             &sim.terrain_edits,
-            Some(&sim.registry),
             filter,
             None,
+            |id, _| visual_pick_bounds(sim, id).expect("live entity"),
         );
     }
     let overrides: Vec<Option<Vec3>> = (0..sim.entities.capacity_len())
@@ -211,7 +233,7 @@ pub fn raycast_pick_target_bevy_interpolated(
             }
         })
         .collect();
-    raycast_pick_target_filtered(
+    crate::picking::raycast_with_bounds(
         ray.origin,
         *ray.direction,
         max_dist_render,
@@ -221,9 +243,9 @@ pub fn raycast_pick_target_bevy_interpolated(
         &sim.entities,
         &geology,
         &sim.terrain_edits,
-        Some(&sim.registry),
         filter,
         Some(&overrides),
+        |id, _| visual_pick_bounds(sim, id).expect("live entity"),
     )
 }
 

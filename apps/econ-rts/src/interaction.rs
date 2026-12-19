@@ -88,7 +88,7 @@ use sim_core::{
 };
 #[cfg(target_arch = "wasm32")]
 use sim_core::{
-    entity_pick_bounds,
+    bevy_bridge::visual_pick_bounds,
     world_geo::SurfaceWearMap,
     ArchetypeRegistry,
     EntityPickBounds,
@@ -3369,13 +3369,7 @@ pub fn project_rts_overlays(
             let lifecycle = sim.0.entities.lifecycles[i];
             let is_stationary = sim.0.entities.flags[i].is_stationary();
             let rpos = entity_render_pos(eid, i);
-            let bounds = entity_pick_bounds(
-                arch,
-                lifecycle,
-                sim.0.entities.radii_units[i],
-                is_stationary,
-                Some(&sim.0.registry),
-            );
+            let bounds = visual_pick_bounds(&sim.0, eid).expect("live entity");
             let (pick_bounds, pick_bounds_render, center_y_offset) =
                 match bounds {
                     EntityPickBounds::Obb {

@@ -255,7 +255,7 @@ mod cpu_oracle {
             },
             ArchetypeId::STOCKPILE => OracleBounds::Obb {
                 half_x: 2.00,
-                height: 1.24,
+                height: 1.25,
                 half_z: 2.00,
             },
             _ => {
