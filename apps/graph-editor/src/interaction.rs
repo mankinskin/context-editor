@@ -121,6 +121,11 @@ fn serve() {
     };
     use graph::GraphWorld;
     let state = fixture(|app| {
+        // In a windowed app the uploader consumes these every frame.
+        app.add_systems(
+            First,
+            |mut draw: ResMut<diagram_render::DiagramDrawBuffer>| draw.clear(),
+        );
         driver::configure(
             app,
             option_env!("CTX_BUILD_FINGERPRINT"),
@@ -133,6 +138,8 @@ fn serve() {
                         world, q,
                     );
                 }
+                let draw =
+                    world.resource::<diagram_render::DiagramDrawBuffer>();
                 let g = world.resource::<GraphWorld>();
                 match q.as_str() {
                     Some("snapshot") => Ok(
@@ -140,7 +147,8 @@ fn serve() {
                     "palette":g.palette_open,"running":world.resource::<GraphSimConfig>().sim_running}),
                     ),
                     Some("graph") => Ok(
-                        json!({"labels":g.labels,"positions":g.positions.iter().map(|p|p.to_array()).collect::<Vec<_>>(),"edges":g.edges}),
+                        json!({"labels":g.labels,"positions":g.positions.iter().map(|p|p.to_array()).collect::<Vec<_>>(),"edges":g.edges,
+                        "diagram_vertices":{"depth":draw.depth_vertices.len(),"xray":draw.xray_vertices.len()}}),
                     ),
                     _ => Err(error(-32602, "unknown graph query")),
                 }

@@ -89,13 +89,13 @@ fn read(
     }
     let skip = req["offset"].as_u64().unwrap_or(0) as usize;
     let limit = req["limit"].as_u64().unwrap_or(32) as usize;
-    if !(1..=64).contains(&limit) {
+    if !(1..=64).contains(&limit) || skip.checked_add(limit).is_none() {
         return Err(invalid());
     }
     let page = |mut items: Vec<Value>| {
         let more = items.len() > limit;
         items.truncate(limit);
-        json!({"items":items,"next":more.then_some(skip+limit)})
+        json!({"items":items,"next":more.then(||skip+limit)})
     };
     let result = match name {
         "schedules" => {

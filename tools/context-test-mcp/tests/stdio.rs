@@ -485,6 +485,10 @@ fn native_apps() {
         if fixture.starts_with("graph-") {
             for (args, message) in [
                 (
+                    json!({"action":"inspect","query":{"kind":"resources","offset":u64::MAX}}),
+                    "invalid query",
+                ),
+                (
                     json!({"action":"inspect","query":{"kind":"entities","limit":65}}),
                     "invalid query",
                 ),
@@ -689,6 +693,13 @@ fn native_domains() {
     );
     call(json!({"action":"stop"}));
     call(json!({"action":"launch","fixture":"graph-editor/sample-graph"}));
+    let graph_state = call(json!({"action":"inspect","query":"graph"}));
+    let vertices = &graph_state["diagram_vertices"];
+    assert!(
+        vertices["depth"].as_u64().unwrap()
+            + vertices["xray"].as_u64().unwrap()
+            > 0
+    );
     let graph = commands(
         &mut call,
         "graph",
@@ -732,6 +743,67 @@ fn native_domains() {
     let after = call(json!({"action":"inspect","query":"placement"}));
     assert_ne!(before["edits"], after["edits"]);
     call(json!({"action":"stop"}));
+    drop(client);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "checks rejected live inputs and unsupported capabilities"]
+fn native_rejections() {
+    let (mut child, mut client) = connect();
+    let mut seq = 10;
+    for (fixture, bad_command) in [
+        ("econ-rts/worker-harvest", json!("step")),
+        ("graph-editor/sample-graph", json!({"select":10000})),
+        ("turnbased-rpg/battlefield", json!({"cursor":[10000,0]})),
+        (
+            "level-editor/dynamic-entities",
+            json!({"region":[[-1,0,0],[1,1,1]]}),
+        ),
+        ("svo-demo/showcase", json!({"lod":"invalid"})),
+    ] {
+        let mut call = |args| native(&mut client, &mut seq, args);
+        let info = call(json!({"action":"launch","fixture":fixture}));
+        let before = call(json!({"action":"inspect"}));
+        let invalid = json!([
+            {"op":"domain","command":bad_command},
+            {"op":"click","button":"Left","at":[99999,0]},
+            {"op":"move","at":[-1,0]},
+            {"op":"press","button":"Left","at":[0,-1]},
+            {"op":"release","button":"Left"},
+            {"op":"drag","button":"Left","steps":0,"from":[0,0],"to":[1,1]},
+            {"op":"wheel","at":[0,0],"delta":101},
+            {"op":"key","key":"unknown"},
+            {"op":"text","text":""},
+            {"op":"focus","focused":42},
+            {"op":"frame","count":65},
+            {"op":"assert","field":"missing","equals":false},
+            {"op":"wait_until","field":"missing","equals":null,"max_frames":65},
+            {"op":"edit","section":"missing","field":"missing","value":false}
+        ]);
+        for (i, action) in invalid.as_array().unwrap().iter().enumerate() {
+            let job = format!("reject-{i}");
+            call(json!({"action":"submit","job":job,"actions":[action]}));
+            let result = wait_job(&mut call, &job);
+            assert_eq!(
+                result["status"], "failed",
+                "{fixture} {action} {result}"
+            );
+            assert_eq!(result["completed"], 0);
+        }
+        assert_eq!(call(json!({"action":"inspect"})), before);
+        for query in info["capabilities"]["kernel_queries"].as_array().unwrap()
+        {
+            let Some(name) = query.as_str() else {
+                panic!("invalid query name")
+            };
+            if ["entity", "project", "ray", "diff"].contains(&name) {
+                continue;
+            }
+            assert!(call(json!({"action":"inspect","query":name})).is_object());
+        }
+        call(json!({"action":"stop"}));
+    }
     drop(client);
     assert!(child.wait().unwrap().success());
 }
