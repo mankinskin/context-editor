@@ -318,6 +318,8 @@ fn SvoDemoHud() -> Element {
                         div { class: "flex flex-wrap gap-1",
                             for (label, mode_id) in DebugViewMode::ALL {
                                 button {
+                                    "data-build": option_env!("CTX_BUILD_FINGERPRINT").unwrap_or("dev"),
+                                    "aria-pressed": if snap.view_mode == mode_id { "true" } else { "false" },
                                     class: if snap.view_mode == mode_id {
                                         "px-2 py-0.5 rounded bg-cyan-500/35 border border-cyan-400 text-white text-[10px]"
                                     } else {
@@ -429,27 +431,77 @@ fn main() {
         },
         SvoDemoHud,
         move |app| {
-            app.insert_resource(voxel_world);
-            app.insert_resource(VoxelRenderSettings {
-                compact_dag: true,
-                shadow_rays: true,
-                reflection_rays: true,
-                lod_enabled: true,
-                ..Default::default()
-            });
-            app.insert_resource(OrbitRig {
-                enabled: true,
-                angle: 0.7,
-                radius: 44.0,
-                height: 24.0,
-                target: Vec3::new(32.0, 8.0, 32.0),
-                stats,
-            });
-            app.insert_resource(ui_state);
-            app.insert_resource(ui_cmds);
+            install_demo(app, voxel_world, stats, ui_state, ui_cmds);
             app.add_plugins(VoxelRenderPlugin);
-            app.add_systems(Startup, setup_demo);
-            app.add_systems(Update, update_demo);
         },
     );
+}
+
+fn install_demo(
+    app: &mut App,
+    voxel_world: VoxelWorld,
+    stats: CompressionStats,
+    ui_state: UiState<DemoSnapshot>,
+    ui_cmds: UiCommands<DemoCmd>,
+) {
+    app.insert_resource(voxel_world);
+    app.insert_resource(VoxelRenderSettings {
+        compact_dag: true,
+        shadow_rays: true,
+        reflection_rays: true,
+        lod_enabled: true,
+        ..Default::default()
+    });
+    app.insert_resource(OrbitRig {
+        enabled: true,
+        angle: 0.7,
+        radius: 44.0,
+        height: 24.0,
+        target: Vec3::new(32.0, 8.0, 32.0),
+        stats,
+    });
+    app.insert_resource(ui_state);
+    app.insert_resource(ui_cmds);
+    app.add_systems(Startup, setup_demo);
+    app.add_systems(Update, update_demo);
+}
+
+#[cfg(test)]
+mod interaction {
+    use super::*;
+
+    #[test]
+    fn showcase_controls() {
+        let (world, stats) = build_showcase_scene();
+        let (state, hud) = ui_state_channel(DemoSnapshot::default());
+        let (commands, sender) = ui_command_channel();
+        let mut app = App::new();
+        app.init_resource::<Time>().init_resource::<UiInputState>();
+        install_demo(&mut app, world, stats, state, commands);
+        let advance = |app: &mut App| {
+            app.world_mut().resource_mut::<Time>().advance_by(Duration::from_millis(100));
+            app.update();
+        };
+        advance(&mut app);
+        let before = hud.snapshot();
+        assert_eq!(before.view_mode, DebugViewMode::Lit as u32);
+        assert!(before.orbit_enabled && before.lod_enabled);
+        let angle = app.world().resource::<OrbitRig>().angle;
+        sender.send(DemoCmd::SetViewMode(DebugViewMode::Normals as u32));
+        sender.send(DemoCmd::SetOrbit(false));
+        sender.send(DemoCmd::SetLodEnabled(false));
+        advance(&mut app);
+        let paused = hud.snapshot();
+        assert_eq!(paused.view_mode, DebugViewMode::Normals as u32);
+        assert!(!paused.orbit_enabled && !paused.lod_enabled);
+        assert_eq!(app.world().resource::<OrbitRig>().angle, angle);
+        sender.send(DemoCmd::SetViewMode(DebugViewMode::Lit as u32));
+        sender.send(DemoCmd::SetOrbit(true));
+        sender.send(DemoCmd::SetLodEnabled(true));
+        advance(&mut app);
+        let after = hud.snapshot();
+        assert_eq!(after.view_mode, before.view_mode);
+        assert!(after.orbit_enabled && after.lod_enabled);
+        assert!(app.world().resource::<OrbitRig>().angle > angle);
+    }
 }

@@ -303,7 +303,7 @@ pub struct NodeSpec {
 
 impl NodeSpec {
     /// True when this node launches a real browser/WebGPU runtime (`W1`..`W4`, `L1`..`L4`).
-    /// WASM build nodes (`B2`, `B3`) and headless Rust nodes (`B1`, `T1`..`T7`) return `false`.
+    /// WASM build nodes (`B2`, `B3`) and headless Rust nodes (`B1`, `T1`..`T10`) return `false`.
     pub fn is_browser_execution(&self) -> bool {
         self.required_capabilities
             .iter()
@@ -579,7 +579,7 @@ impl DagGraph {
 
     /// Compute transitive prerequisite closure for `--filter` tokens or mode flags.
     /// - Bare mode (`browser: false, include_opt_in: false, headless_only: false`) selects
-    ///   only headless Rust non-opt-in nodes (`B1`, `T1`..`T7`), matching `--headless-only`.
+    ///   only headless Rust non-opt-in nodes (`B1`, `T1`..`T10`), matching `--headless-only`.
     /// - `--include-opt-in` alone remains backward compatible (selects all non-opt-in + opt-in
     ///   nodes, matching `--all` / `--browser --include-opt-in`), unless `--headless-only` is set.
     /// - Explicit `--filter` tokens NEVER broaden beyond their exact transitive prerequisite closure.

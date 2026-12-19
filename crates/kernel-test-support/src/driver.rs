@@ -471,9 +471,17 @@ impl HeadlessAppHarness {
         self.mouse_button(button, ButtonState::Pressed)?;
         self.app.update();
 
+        // Window cursor events drive hit tests. Camera rigs also consume
+        // raw relative motion, which Bevy accumulates separately.
+        let mut previous = from;
         for i in 1..=steps {
             let t = (i as f32) / (steps as f32);
-            self.move_cursor(from.lerp(to, t))?;
+            let current = from.lerp(to, t);
+            self.move_cursor(current)?;
+            self.app.world_mut().write_message(bevy::input::mouse::MouseMotion {
+                delta: current - previous,
+            });
+            previous = current;
             self.app.update();
         }
 

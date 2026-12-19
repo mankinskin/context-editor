@@ -1,4 +1,4 @@
-//! Concrete workspace DAG (`B1`/`B2`/`B3`, `T1`..`T7`, `W1`..`W4`, `L1`..`L4`),
+//! Concrete workspace DAG (`B1`/`B2`/`B3`, `T1`..`T10`, `W1`..`W4`, `L1`..`L4`),
 //! capability detection, `p0_lockstep_hash` deduplication, `trunk build` caching,
 //! and `--scenario` isolated single-scenario execution.
 
@@ -140,7 +140,7 @@ impl CapabilitySet {
         Self::probe_for(workspace_root, &all)
     }
 
-    /// Probe only the requested capabilities so headless runs (`B1`, `T1`..`T7`)
+    /// Probe only the requested capabilities so headless runs (`B1`, `T1`..`T10`)
     /// never invoke Playwright, WebGPU, wasm32 target, or Trunk checks.
     pub fn probe_for(
         workspace_root: &Path,
@@ -319,6 +319,13 @@ pub struct ScenarioCommand {
     pub app_target: Option<&'static str>,
 }
 
+// Native and browser nodes share an app identity, with separate evidence.
+const APP_CHECKS: [(&str, &str, &str, &str); 3] = [
+    ("graph-editor", "T8", "B4", "G1"),
+    ("turnbased-rpg", "T9", "B5", "R1"),
+    ("svo-demo", "T10", "B6", "S1"),
+];
+
 pub const ISOLATED_SCENARIOS: &[ScenarioCommand] = &[
     ScenarioCommand {
         canonical_id: "worker_harvest_proof",
@@ -363,6 +370,36 @@ pub const ISOLATED_SCENARIOS: &[ScenarioCommand] = &[
         required_capabilities: &[Capability::Cargo],
         app_target: Some("level-editor"),
     },
+    ScenarioCommand {
+        canonical_id: "svo-demo/showcase",
+        aliases: &[],
+        description: "svo-demo in-process interaction",
+        program: "cargo",
+        args: &["test", "-p", "svo-demo", "--bin", "svo-demo", "interaction::showcase_controls", "--", "--exact"],
+        cwd_rel: ".",
+        required_capabilities: &[Capability::Cargo],
+        app_target: Some("svo-demo"),
+    },
+    ScenarioCommand {
+        canonical_id: "turnbased-rpg/battlefield",
+        aliases: &[],
+        description: "turnbased-rpg in-process interaction",
+        program: "cargo",
+        args: &["test", "-p", "turnbased-rpg", "--bin", "turnbased-rpg", "interaction::battlefield_move", "--", "--exact"],
+        cwd_rel: ".",
+        required_capabilities: &[Capability::Cargo],
+        app_target: Some("turnbased-rpg"),
+    },
+    ScenarioCommand {
+        canonical_id: "graph-editor/sample-graph",
+        aliases: &[],
+        description: "graph-editor in-process interaction",
+        program: "cargo",
+        args: &["test", "-p", "graph-editor", "--bin", "graph-editor", "interaction::sample_graph", "--", "--exact"],
+        cwd_rel: ".",
+        required_capabilities: &[Capability::Cargo],
+        app_target: Some("graph-editor"),
+    },
 ];
 
 pub fn resolve_isolated_scenario(id: &str) -> Option<&'static ScenarioCommand> {
@@ -384,7 +421,7 @@ pub fn build_workspace_dag_nodes(workspace_root: &Path) -> Vec<NodeSpec> {
         visual_files.push(baselines_dir.join(format!("{name}.json")));
     }
 
-    vec![
+    let mut nodes = vec![
         NodeSpec {
             id: "B1".to_string(),
             aliases: vec!["build_sim_core_bevy".to_string()],
@@ -712,7 +749,47 @@ pub fn build_workspace_dag_nodes(workspace_root: &Path) -> Vec<NodeSpec> {
             headless_rust: false,
             required_baseline_files: visual_files,
         },
-    ]
+    ];
+    for (app, rust, build, smoke) in APP_CHECKS {
+        nodes.push(NodeSpec {
+            id: rust.into(),
+            aliases: vec![format!("{app}/interaction")],
+            description: format!("Run {app} Rust tests"),
+            deps: vec![],
+            resources: ResourceRequest { cpu: 1, cargo_build: true, ..Default::default() },
+            required_capabilities: vec![Capability::Cargo],
+            opt_in: false,
+            headless_rust: true,
+            required_baseline_files: vec![],
+        });
+        nodes.push(NodeSpec {
+            id: build.into(),
+            aliases: vec![format!("{app}/wasm")],
+            description: format!("Build or verify {app} WASM"),
+            deps: vec![],
+            resources: ResourceRequest { cpu: 2, cargo_build: true, ..Default::default() },
+            required_capabilities: vec![Capability::Cargo, Capability::Trunk, Capability::Wasm32Target],
+            opt_in: false,
+            headless_rust: false,
+            required_baseline_files: vec![],
+        });
+        nodes.push(NodeSpec {
+            id: smoke.into(),
+            aliases: vec![format!("{app}/browser")],
+            description: format!("Check {app} browser interaction"),
+            deps: vec![build.into()],
+            resources: ResourceRequest {
+                cpu: 1, browser_slot: true, webgpu_slot: true, ..Default::default()
+            },
+            required_capabilities: vec![
+                Capability::Node, Capability::Playwright, Capability::WebGpu, Capability::Xvfb,
+            ],
+            opt_in: false,
+            headless_rust: false,
+            required_baseline_files: vec![],
+        });
+    }
+    nodes
 }
 
 /// Default watchdog timeout for `W2` (`econ_rts_legacy_parity`, 3-scenario parity):
@@ -810,7 +887,9 @@ impl WorkspaceExecutor {
     ) -> (BTreeMap<String, String>, Option<String>, Duration) {
         let mut env = BTreeMap::new();
         let node_timeout = self.timeout_for_node(node_id);
-        let app = if node_id.starts_with('W') {
+        let app = if let Some(&(app, ..)) = APP_CHECKS.iter().find(|row| row.3 == node_id) {
+            app
+        } else if node_id.starts_with('W') {
             "econ-rts"
         } else {
             "level-editor"
@@ -1534,6 +1613,26 @@ impl NodeExecutor for WorkspaceExecutor {
             args.iter().map(|s| s.to_string()).collect()
         };
 
+        for (app, rust, build, smoke) in APP_CHECKS {
+            if node.id == rust {
+                return self.exec_command(
+                    "cargo",
+                    &cargo_args(&["test", "-p", app]),
+                    &self.opts.workspace_root,
+                    env,
+                    self.fingerprint_for(app).ok().map(|f| f.hex),
+                    CacheFlag::None,
+                );
+            }
+            if node.id == build {
+                return self.run_wasm_build(app);
+            }
+            if node.id == smoke {
+                return self.run_browser_node(
+                    smoke, app, "apps/level-editor/e2e/verify-app-smoke.mjs", vec![app.into()],
+                );
+            }
+        }
         match node.id.as_str() {
             "B1" => self.run_b1(),
             "T1" => {

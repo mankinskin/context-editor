@@ -4302,6 +4302,7 @@ dependencies = [
  "getrandom 0.3.4",
  "kernel-input",
  "kernel-introspect",
+ "kernel-test-support",
  "ui-shell",
  "wasm-bindgen",
 ]
@@ -8919,6 +8920,7 @@ dependencies = [
  "getrandom 0.3.4",
  "kernel-input",
  "kernel-introspect",
+ "kernel-test-support",
  "ui-shell",
  "voxel-render",
  "voxel-svo",

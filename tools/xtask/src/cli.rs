@@ -100,7 +100,7 @@ pub fn build_cli() -> Command {
 
 fn test_subcommand() -> Command {
     Command::new("test")
-        .about("Run the interaction testing DAG (default: headless Rust B1,T1..T7; pass --browser for non-opt-in browser nodes, --all for everything)")
+        .about("Run the interaction testing DAG (default: headless Rust B1,T1..T10; pass --browser for non-opt-in browser nodes, --all for everything)")
         .arg(
             Arg::new("filter")
                 .long("filter")
@@ -175,7 +175,7 @@ fn test_subcommand() -> Command {
                 .long("browser")
                 .action(ArgAction::SetTrue)
                 .conflicts_with("headless-only")
-                .help("Include non-opt-in browser DAG nodes (B1,T1..T7,B2,W1..W4,B3,L1..L3); requires hardware WebGPU"),
+                .help("Include non-opt-in browser DAG nodes (B1,T1..T10,B2,W1..W4,B3,L1..L3,B4,G1,B5,R1,B6,S1); requires hardware WebGPU"),
         )
         .arg(
             Arg::new("all")
@@ -196,7 +196,7 @@ fn test_subcommand() -> Command {
                 .visible_alias("rust-only")
                 .action(ArgAction::SetTrue)
                 .conflicts_with_all(["browser", "all"])
-                .help("Select only headless Rust L1/in-process DAG nodes (B1,T1..T7; same as bare `cargo xtask test`)"),
+                .help("Select only headless Rust L1/in-process DAG nodes (B1,T1..T10; same as bare `cargo xtask test`)"),
         )
         .arg(
             Arg::new("timeout-secs")

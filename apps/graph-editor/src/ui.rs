@@ -65,6 +65,11 @@ pub fn GraphEditorRootUi() -> Element {
                             };
                             rsx! {
                                 div {
+                                    "data-build": option_env!("CTX_BUILD_FINGERPRINT").unwrap_or("dev"),
+                                    "data-node": "{node.id}",
+                                    "data-selected": "{selected}",
+                                    "data-x": node.center_px.map(|p| p.x.to_string()),
+                                    "data-y": node.center_px.map(|p| p.y.to_string()),
                                     class: "{badge_cls}",
                                     style: "left: {sx:.1}px; top: {sy:.1}px;",
                                     "{node.label}"

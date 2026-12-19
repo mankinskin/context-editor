@@ -89,6 +89,7 @@ pub struct GraphNodeInfo {
     pub label: String,
     pub cluster: u8,
     pub degree: usize,
+    pub center_px: Option<Vec2>,
     pub screen_pos: Option<(f32, f32)>,
 }
 
@@ -923,6 +924,9 @@ pub fn sync_graph_hud_state(world: &mut World) {
                 label: graph.labels[i].clone(),
                 cluster: graph.clusters[i],
                 degree: graph.degree(i),
+                center_px: cam_proj.as_ref().and_then(|(camera, transform)| {
+                    camera.world_to_viewport(transform, graph.positions[i]).ok()
+                }),
                 screen_pos,
             }
         })

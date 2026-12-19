@@ -85,6 +85,8 @@ pub fn StrategyRpgHud() -> Element {
                                 };
                                 rsx! {
                                     button {
+                                        "data-build": option_env!("CTX_BUILD_FINGERPRINT").unwrap_or("dev"),
+                                        "aria-pressed": "{selected}",
                                         class: "{cls}",
                                         onclick: move |_| send(RpgCmd::SelectUnit(idx)),
                                         span { "{u.name} ({u.role}) @({u.tile[0]},{u.tile[1]})" }

@@ -59,23 +59,34 @@ fn main() {
         },
         StrategyRpgHud,
         move |app| {
-            app.insert_resource(VoxelWorld::new(8));
-            app.insert_resource(battlefield::build_strategy_rpg_asset_store());
-            app.insert_resource(ui_state);
-            app.insert_resource(ui_cmds);
-            app.add_plugins((
-                KernelInputPlugin::new(
-                    &STRATEGY_UNIT_CONTROL_PROFILE,
-                    CaptureChain::DEFAULT,
-                ),
-                VoxelVolumePlugin,
-                VoxelRenderPlugin,
-                DiagramRenderPlugin,
-                CameraRigPlugin,
-                KernelIntrospectPlugin,
-            ));
-            app.add_systems(Startup, setup_strategy_rpg);
-            app.add_systems(Update, update_strategy_rpg);
+            install_scene(app, ui_state, ui_cmds);
+            app.add_plugins(VoxelRenderPlugin);
+            app.add_plugins(DiagramRenderPlugin);
         },
     );
 }
+
+fn install_scene(
+    app: &mut App,
+    ui_state: ui_shell::UiState<RpgSnapshot>,
+    ui_cmds: ui_shell::UiCommands<RpgCmd>,
+) {
+    app.insert_resource(VoxelWorld::new(8));
+    app.insert_resource(battlefield::build_strategy_rpg_asset_store());
+    app.insert_resource(ui_state);
+    app.insert_resource(ui_cmds);
+    app.add_plugins((
+        KernelInputPlugin::new(
+            &STRATEGY_UNIT_CONTROL_PROFILE,
+            CaptureChain::DEFAULT,
+        ),
+        VoxelVolumePlugin,
+        CameraRigPlugin,
+        KernelIntrospectPlugin,
+    ));
+    app.add_systems(Startup, setup_strategy_rpg);
+    app.add_systems(Update, update_strategy_rpg);
+}
+
+#[cfg(test)]
+mod interaction;

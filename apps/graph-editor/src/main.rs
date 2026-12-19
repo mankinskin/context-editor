@@ -72,39 +72,50 @@ fn main() {
         },
         GraphEditorRootUi,
         move |app| {
-            app.insert_resource(ui_state);
-            app.insert_resource(ui_cmds);
-            app.init_resource::<GraphSimConfig>();
-            app.add_plugins((
-                KernelInputPlugin::new(
-                    &GRAPH_EDITOR_PROFILE,
-                    GRAPH_CAPTURE_CHAIN,
-                ),
-                CameraRigPlugin,
-                DiagramRenderPlugin,
-                KernelIntrospectPlugin,
-            ));
-            app.register_inspectable_resource::<GraphSimConfig>()
-                .register_inspectable_resource::<CameraRigSettings>()
-                .register_inspectable_resource::<FrameMetrics>();
-            app.add_systems(
-                Startup,
-                (register_graph_inspectors, setup_graph_scene),
-            );
-            app.add_systems(
-                Update,
-                (
-                    process_graph_commands,
-                    update_graph_simulation_and_diagrams,
-                )
-                    .chain(),
-            );
-            app.add_systems(
-                PostUpdate,
-                sync_graph_hud_state
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .after(bevy::camera::CameraUpdateSystems),
-            );
+            install_scene(app, ui_state, ui_cmds);
+            app.add_plugins(DiagramRenderPlugin);
         },
     );
 }
+
+fn install_scene(
+    app: &mut App,
+    ui_state: ui_shell::UiState<GraphSnapshot>,
+    ui_cmds: ui_shell::UiCommands<GraphCmd>,
+) {
+    app.insert_resource(ui_state);
+    app.insert_resource(ui_cmds);
+    app.init_resource::<GraphSimConfig>();
+    app.add_plugins((
+        KernelInputPlugin::new(
+            &GRAPH_EDITOR_PROFILE,
+            GRAPH_CAPTURE_CHAIN,
+        ),
+        CameraRigPlugin,
+        KernelIntrospectPlugin,
+    ));
+    app.register_inspectable_resource::<GraphSimConfig>()
+        .register_inspectable_resource::<CameraRigSettings>()
+        .register_inspectable_resource::<FrameMetrics>();
+    app.add_systems(
+        Startup,
+        (register_graph_inspectors, setup_graph_scene),
+    );
+    app.add_systems(
+        Update,
+        (
+            process_graph_commands,
+            update_graph_simulation_and_diagrams,
+        )
+            .chain(),
+    );
+    app.add_systems(
+        PostUpdate,
+        sync_graph_hud_state
+            .after(bevy::transform::TransformSystems::Propagate)
+            .after(bevy::camera::CameraUpdateSystems),
+    );
+}
+
+#[cfg(test)]
+mod interaction;

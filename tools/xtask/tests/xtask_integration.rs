@@ -1517,26 +1517,26 @@ fn dag_selection_modes_default_headless_browser_all_opt_in_and_filter_never_broa
     let tmp = TempDir::new("selection_modes");
     let graph = DagGraph::validate_and_build(build_workspace_dag_nodes(&tmp.path)).unwrap();
 
-    let headless_expected: BTreeSet<String> = ["B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7"]
+    let headless_expected: BTreeSet<String> = ["B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10"]
         .into_iter()
         .map(String::from)
         .collect();
     let browser_expected: BTreeSet<String> = [
-        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "B2", "W1", "W2", "W3", "W4",
-        "B3", "L1", "L2", "L3",
+        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "B2", "W1", "W2", "W3", "W4",
+        "B3", "L1", "L2", "L3", "B4", "G1", "B5", "R1", "B6", "S1",
     ]
     .into_iter()
     .map(String::from)
     .collect();
     let all_expected: BTreeSet<String> = [
-        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "B2", "W1", "W2", "W3", "W4",
-        "B3", "L1", "L2", "L3", "L4",
+        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "B2", "W1", "W2", "W3", "W4",
+        "B3", "L1", "L2", "L3", "B4", "G1", "B5", "R1", "B6", "S1", "L4",
     ]
     .into_iter()
     .map(String::from)
     .collect();
 
-    // Bare default == --headless-only => {B1, T1..T7}
+    // Bare default == --headless-only => {B1, T1..T10}
     let bare = graph.select_nodes(&[], SelectionMode::default()).unwrap();
     let explicit_headless = graph
         .select_nodes(
@@ -1670,7 +1670,7 @@ fn cli_bare_test_is_headless_only_no_probe_no_playwright_and_rejects_broadening_
         .filter(|n| n["status"].as_str() != Some("SKIPPED"))
         .map(|n| n["id"].as_str().unwrap().to_string())
         .collect();
-    let expected: BTreeSet<String> = ["B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7"]
+    let expected: BTreeSet<String> = ["B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10"]
         .into_iter()
         .map(String::from)
         .collect();
@@ -1685,8 +1685,8 @@ fn cli_bare_test_is_headless_only_no_probe_no_playwright_and_rejects_broadening_
     assert_eq!(list_opt_in.status.code(), Some(0));
     let list_opt_in_stdout = String::from_utf8_lossy(&list_opt_in.stdout);
     assert!(
-        list_opt_in_stdout.contains("Selected for current flags (18):"),
-        "--include-opt-in alone must remain backward compatible and select all 18 nodes; got:\n{list_opt_in_stdout}"
+        list_opt_in_stdout.contains("Selected for current flags (27):"),
+        "--include-opt-in alone must remain backward compatible and select all 27 nodes; got:\n{list_opt_in_stdout}"
     );
     assert!(env.read_log_lines("probe_calls.log").is_empty());
 
