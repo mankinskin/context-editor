@@ -238,6 +238,11 @@ mod cpu_oracle {
                 height: 4.00,
                 half_z: 1.00,
             },
+            ArchetypeId::STONE_OUTCROP | ArchetypeId::IRON_OUTCROP => OracleBounds::Obb {
+                half_x: 0.80,
+                height: 1.40,
+                half_z: 0.80,
+            },
             ArchetypeId::TREE_STUMP => OracleBounds::Obb {
                 half_x: 0.45,
                 height: 0.45,
@@ -2510,3 +2515,6 @@ fn valley_pointer_suite_five_ordering_shuffle() {
 
     assert_eq!(records.len(), 5);
 }
+
+#[path = "valley_pointer_suite/stress.rs"]
+mod stress;
