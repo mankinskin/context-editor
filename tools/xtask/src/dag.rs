@@ -302,7 +302,7 @@ pub struct NodeSpec {
 }
 
 impl NodeSpec {
-    /// True when this node launches a real browser/WebGPU runtime (`W1`..`W7`, `L1`..`L4`).
+    /// True when this node launches a real browser/WebGPU runtime (`W1`..`W4`, `L1`..`L4`).
     /// WASM build nodes (`B2`, `B3`) and headless Rust nodes (`B1`, `T1`..`T7`) return `false`.
     pub fn is_browser_execution(&self) -> bool {
         self.required_capabilities

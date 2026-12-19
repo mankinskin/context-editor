@@ -1,6 +1,6 @@
 //! Hardware GPU probe runner and fail-closed per-node browser pass receipts.
 //!
-//! Routine browser nodes (`W1`..`W6`, `L1`..`L3`) may reuse a pass receipt only after:
+//! Routine browser nodes (`W1`..`W4`, `L1`..`L3`) may reuse a pass receipt only after:
 //! 1. A fresh `node apps/level-editor/e2e/probe-hardware.mjs` run succeeded in this
 //!    invocation and passed strict typed schema, launch-flag, and obvious-software checks.
 //! 2. The app's WASM fingerprint and `dist/.build-fingerprint.json` sidecar match.
@@ -8,7 +8,7 @@
 //!    invocation args/timeout/config, GPU/E2E env vars, validated probe digest, and (for
 //!    `W2`) host `sim-core` fingerprint + verified lockstep hashes.
 //!
-//! `W7`, `L4`, `--update`, `--scenario`, and `--check-isolation` never use receipts.
+//! `L4`, `--update`, `--scenario`, and `--check-isolation` never use receipts.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -219,12 +219,12 @@ pub struct ComputedReceiptKey {
     pub probe_digest: String,
 }
 
-/// Routine browser DAG nodes eligible for pass receipts (`W1`..`W6`, `L1`..`L3`).
-/// `W7` (stress) and `L4` (visual) are explicitly excluded and always run live.
+/// Routine browser DAG nodes eligible for pass receipts (`W1`..`W4`, `L1`..`L3`).
+/// `L4` (visual) is explicitly excluded and always run live.
 pub fn is_receipt_eligible_node(node_id: &str) -> bool {
     matches!(
         node_id,
-        "W1" | "W2" | "W3" | "W4" | "W5" | "W6" | "L1" | "L2" | "L3"
+        "W1" | "W2" | "W3" | "W4" | "L1" | "L2" | "L3"
     )
 }
 
@@ -841,7 +841,7 @@ fn is_receipt_affecting_env(key: &str) -> bool {
         || key.starts_with("GPU_")
 }
 
-/// Compute the versioned fail-closed receipt key for a routine browser node (`W1`..`W6`, `L1`..`L3`).
+/// Compute the versioned fail-closed receipt key for a routine browser node (`W1`..`W4`, `L1`..`L3`).
 pub fn compute_browser_receipt_key(
     inputs: &ReceiptKeyInputs<'_>,
 ) -> anyhow::Result<ComputedReceiptKey> {
@@ -915,10 +915,7 @@ pub fn compute_browser_receipt_key(
         let Some((sim_fp, payload)) = inputs.w2_lockstep_evidence else {
             anyhow::bail!("W2 receipt requires verified host sim-core lockstep evidence");
         };
-        if payload.schema_version != 1
-            || payload.fingerprint != sim_fp
-            || payload.scenarios.len() < 3
-        {
+        if !crate::workspace_dag::WorkspaceExecutor::is_valid_lockstep_payload(payload, sim_fp) {
             anyhow::bail!("W2 lockstep cache evidence is invalid or stale");
         }
         hash_kv(&mut hasher, "w2_sim_core_fp", sim_fp);

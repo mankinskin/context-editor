@@ -292,7 +292,15 @@ const TESTS = [
 
       await page.keyboard.down('KeyW');
       await page.keyboard.down('KeyE');
-      snap = await waitForEditorFrames(page, snap.frame, 5, 'WASD + QE movement');
+      // Movement integrates elapsed time. Five frames can be too short on a fast GPU.
+      snap = await waitForSnapshot(
+        page,
+        (s, start) => Math.hypot(s.orbit_target[0] - start[0], s.orbit_target[2] - start[2]) > 0.2
+          && s.orbit_target[1] - start[1] > 0.2,
+        before,
+        'WASD + QE movement',
+        5_000,
+      );
       await page.keyboard.up('KeyW');
       await page.keyboard.up('KeyE');
       snap = await waitForEditorFrames(page, snap.frame, 2, 'settle after key release');
@@ -446,6 +454,7 @@ const TESTS = [
 
       const bakeBtn = page.locator('#btn-sel-bake');
       await bakeBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('#btn-sel-bake:enabled').waitFor({ timeout: 5_000 });
       assert(!(await bakeBtn.isDisabled()), 'Bake -> World should be enabled for selected VoxelVolumeInstance');
 
       const undoBeforeBake = snap.undo_len;
@@ -484,6 +493,7 @@ const TESTS = [
         countBeforeSpawn,
         'spawned blueprint entity selected',
       );
+      await page.locator('#btn-sel-bake:enabled').waitFor({ timeout: 5_000 });
       assert(!(await bakeBtn.isDisabled()), 'Newly spawned blueprint entity should be selected and bakeable');
     },
   },
@@ -562,6 +572,8 @@ const TESTS = [
       const grid = page.locator('#btn-sim-sector-grid');
       await grid.click();
       snap = await waitForSnapshot(page, (s) => s.sim_show_sector_grid === true, null, 'sector grid toggle active');
+      // The DOM commit can trail the Bevy state snapshot by a frame.
+      await page.locator('#btn-sim-sector-grid.action-btn-active').waitFor({ timeout: 5_000 });
       assert((await grid.getAttribute('class'))?.includes('action-btn-active'), 'sector grid toggle is active');
 
       assert(snap.sim_conservation_ok === true, `expected sim_conservation_ok=true`);
@@ -587,9 +599,11 @@ const TESTS = [
         await btn.waitFor({ state: 'visible', timeout: 5_000 });
         await btn.click();
         await waitForSnapshot(page, (s, f) => s[f] === true, field, `${overlayId} toggle active`);
+        await page.locator(overlayId + '.action-btn-active').waitFor({ timeout: 5_000 });
         assert((await btn.getAttribute('class'))?.includes('action-btn-active'), `${overlayId} should toggle active`);
         await btn.click();
         await waitForSnapshot(page, (s, f) => s[f] === false, field, `${overlayId} toggle inactive`);
+        await page.locator(overlayId + ':not(.action-btn-active)').waitFor({ timeout: 5_000 });
         assert(!(await btn.getAttribute('class'))?.includes('action-btn-active'), `${overlayId} should toggle inactive`);
       }
 

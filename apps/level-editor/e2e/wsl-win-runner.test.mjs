@@ -28,7 +28,7 @@ import {
   verifyWinPlaywrightDirSafety,
   writeWinPlaywrightOwnerMarker,
 } from './lib/win-tooling.mjs';
-import { loadNativeLockstepHashes } from '../../econ-rts/e2e/verify-behavioral.mjs';
+import { loadNativeLockstepHashes } from '../../econ-rts/e2e/parity.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_ROOT = DEFAULT_WORKSPACE_ROOT;
@@ -122,7 +122,7 @@ test('buildAllowlistedWinEnv translates paths, sets WSLENV, and blocks Linux dis
       NODE_OPTIONS: '--max-old-space-size=4096',
       WSLENV: 'AMBIENT_LEAK/p',
       CTX_EXPECTED_BUILD_FINGERPRINT: 'deadbeef1234',
-      CTX_LOCKSTEP_CACHE_FILE: 'apps/econ-rts/e2e/verify-behavioral.mjs',
+      CTX_LOCKSTEP_CACHE_FILE: 'apps/econ-rts/e2e/parity.mjs',
       QA_SCREENSHOT_DIR: '/tmp/ctx-shots',
       E2E_HEADLESS: '1',
       UNRELATED_VAR: 'should_not_forward',
@@ -441,7 +441,7 @@ test('W2 loadNativeLockstepHashes fails closed without cargo fallback on missing
     writeFileSync(
       incomplete,
       JSON.stringify({
-        schema_version: 1,
+        schema_version: 2,
         fingerprint: 'abc',
         scenarios: { p0_canonical_lockstep: '0x94119e1ba1ce9a8d' },
       }),
@@ -459,7 +459,7 @@ test('W2 loadNativeLockstepHashes fails closed without cargo fallback on missing
     writeFileSync(
       valid,
       JSON.stringify({
-        schema_version: 1,
+        schema_version: 2,
         fingerprint: 'abc',
         scenarios: {
           p0_canonical_lockstep: '0x94119e1ba1ce9a8d',

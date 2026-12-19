@@ -1,5 +1,7 @@
 # 00 — Current-State Testing Map & Research Verdict
 
+> Historical research snapshot. For the current RTS testing commands and coverage after IT-4c, see the [migration inventory](04-rts-behavioral-inventory.md).
+
 > **Status: Baseline Analysis — Gate A Scope Approved (`2026-12-18`), Unimplemented**
 > Part of the [Interaction Testing Track](./README.md). Maps verified repository state as of `2026-12-18` and evaluates the user-provided local working-tree research note [`research/INTERACTION_TESTING.md`](../../research/INTERACTION_TESTING.md) *(untracked in git; referenced as local draft input only)* plus upstream Bevy `0.18.1` BRP / `bevy_brp` `v0.19.0` options.
 

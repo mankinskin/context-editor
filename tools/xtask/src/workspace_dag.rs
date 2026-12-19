@@ -1,4 +1,4 @@
-//! Concrete workspace DAG (`B1`/`B2`/`B3`, `T1`..`T7`, `W1`..`W7`, `L1`..`L4`),
+//! Concrete workspace DAG (`B1`/`B2`/`B3`, `T1`..`T7`, `W1`..`W4`, `L1`..`L4`),
 //! capability detection, `p0_lockstep_hash` deduplication, `trunk build` caching,
 //! and `--scenario` isolated single-scenario execution.
 
@@ -432,6 +432,9 @@ pub fn build_workspace_dag_nodes(workspace_root: &Path) -> Vec<NodeSpec> {
             id: "T3".to_string(),
             aliases: vec![
                 "econ_rts_inproc_pointer_suite".to_string(),
+                "W7".to_string(),
+                "econ_rts_picking_stress".to_string(),
+                "econ_rts_orders_cap5".to_string(),
                 "valley_pointer_suite".to_string(),
                 "econ_rts.valley_pointer_suite".to_string(),
             ],
@@ -550,7 +553,7 @@ pub fn build_workspace_dag_nodes(workspace_root: &Path) -> Vec<NodeSpec> {
         NodeSpec {
             id: "W2".to_string(),
             aliases: vec!["econ_rts_legacy_parity".to_string()],
-            description: "Run econ-rts legacy behavioral + Native/WASM lockstep parity".to_string(),
+            description: "Run econ-rts Native/WASM lockstep parity".to_string(),
             deps: vec!["W1".to_string(), "T2".to_string()],
             resources: ResourceRequest {
                 cpu: 1,
@@ -570,8 +573,8 @@ pub fn build_workspace_dag_nodes(workspace_root: &Path) -> Vec<NodeSpec> {
         },
         NodeSpec {
             id: "W3".to_string(),
-            aliases: vec!["econ_rts_picking_smoke".to_string()],
-            description: "Run econ-rts browser --group picking smoke".to_string(),
+            aliases: vec!["econ_rts_picking_smoke".to_string(), "W5".to_string(), "econ_rts_badges_same_frame".to_string()],
+            description: "Run econ-rts pointer, order and projected badge smoke".to_string(),
             deps: vec!["W1".to_string()],
             resources: ResourceRequest {
                 cpu: 1,
@@ -591,8 +594,8 @@ pub fn build_workspace_dag_nodes(workspace_root: &Path) -> Vec<NodeSpec> {
         },
         NodeSpec {
             id: "W4".to_string(),
-            aliases: vec!["econ_rts_orders_cap5".to_string()],
-            description: "Run econ-rts browser --group orders".to_string(),
+            aliases: vec!["econ_rts_hud".to_string(), "W6".to_string(), "econ_rts_placement".to_string()],
+            description: "Run econ-rts placement feedback, HUD and ledger smoke".to_string(),
             deps: vec!["W1".to_string()],
             resources: ResourceRequest {
                 cpu: 1,
@@ -607,69 +610,6 @@ pub fn build_workspace_dag_nodes(workspace_root: &Path) -> Vec<NodeSpec> {
                 Capability::Xvfb,
             ],
             opt_in: false,
-            headless_rust: false,
-            required_baseline_files: vec![],
-        },
-        NodeSpec {
-            id: "W5".to_string(),
-            aliases: vec!["econ_rts_badges_same_frame".to_string()],
-            description: "Run econ-rts browser --group badges".to_string(),
-            deps: vec!["W1".to_string()],
-            resources: ResourceRequest {
-                cpu: 1,
-                browser_slot: true,
-                webgpu_slot: true,
-                ..Default::default()
-            },
-            required_capabilities: vec![
-                Capability::Node,
-                Capability::Playwright,
-                Capability::WebGpu,
-                Capability::Xvfb,
-            ],
-            opt_in: false,
-            headless_rust: false,
-            required_baseline_files: vec![],
-        },
-        NodeSpec {
-            id: "W6".to_string(),
-            aliases: vec!["econ_rts_placement".to_string()],
-            description: "Run econ-rts browser --group placement".to_string(),
-            deps: vec!["W1".to_string()],
-            resources: ResourceRequest {
-                cpu: 1,
-                browser_slot: true,
-                webgpu_slot: true,
-                ..Default::default()
-            },
-            required_capabilities: vec![
-                Capability::Node,
-                Capability::Playwright,
-                Capability::WebGpu,
-                Capability::Xvfb,
-            ],
-            opt_in: false,
-            headless_rust: false,
-            required_baseline_files: vec![],
-        },
-        NodeSpec {
-            id: "W7".to_string(),
-            aliases: vec!["econ_rts_picking_stress".to_string()],
-            description: "Run econ-rts opt-in browser --group picking-stress".to_string(),
-            deps: vec!["W1".to_string()],
-            resources: ResourceRequest {
-                cpu: 1,
-                browser_slot: true,
-                webgpu_slot: true,
-                ..Default::default()
-            },
-            required_capabilities: vec![
-                Capability::Node,
-                Capability::Playwright,
-                Capability::WebGpu,
-                Capability::Xvfb,
-            ],
-            opt_in: true,
             headless_rust: false,
             required_baseline_files: vec![],
         },
@@ -775,15 +715,10 @@ pub fn build_workspace_dag_nodes(workspace_root: &Path) -> Vec<NodeSpec> {
     ]
 }
 
-/// Default watchdog timeout for `W2` (`econ_rts_legacy_parity`, full legacy + 3-scenario parity):
+/// Default watchdog timeout for `W2` (`econ_rts_legacy_parity`, 3-scenario parity):
 /// cold WSL runs were observed at 275.86s (internal scenario step budgets sum >300s), so `W2`
 /// defaults to 600s unless `--timeout-secs` is explicitly passed.
 pub const W2_DEFAULT_TIMEOUT_SECS: u64 = 600;
-
-/// Default watchdog timeout for `W7` (`econ_rts_picking_stress`, 100 real-pointer cases):
-/// on WSL at ~4–8 fps, 100 cases (~250–400 Bevy frames + Playwright oracle IPC + boot)
-/// can approach or exceed 300s, so `W7` defaults to 600s unless `--timeout-secs` is explicitly passed.
-pub const W7_DEFAULT_TIMEOUT_SECS: u64 = 600;
 
 #[derive(Clone, Debug)]
 pub struct RunnerOptions {
@@ -863,7 +798,6 @@ impl WorkspaceExecutor {
         if !self.opts.timeout_explicit {
             match node_id {
                 "W2" => return Duration::from_secs(W2_DEFAULT_TIMEOUT_SECS),
-                "W7" => return Duration::from_secs(W7_DEFAULT_TIMEOUT_SECS),
                 _ => {}
             }
         }
@@ -887,12 +821,6 @@ impl WorkspaceExecutor {
             .map(|f| f.hex);
         if let Some(ref hex) = fp {
             env.insert("CTX_EXPECTED_BUILD_FINGERPRINT".to_string(), hex.clone());
-        }
-        if node_id == "W7" && self.opts.timeout_explicit {
-            env.insert(
-                "CTX_PICKING_STRESS_TIMEOUT_MS".to_string(),
-                node_timeout.as_millis().to_string(),
-            );
         }
         if node_id == "W2" {
             if let Ok(sim_fp) = self.fingerprint_for("sim-core") {
@@ -1197,15 +1125,23 @@ impl WorkspaceExecutor {
                     val.get("scenario").and_then(|v| v.as_str()),
                     val.get("state_hash").and_then(|v| v.as_str()),
                 ) {
-                    scenarios.insert(sc.to_string(), hash.to_string());
+                    let ticks = match sc {
+                        "p0_canonical_lockstep" => 180,
+                        "01_bootstrap_loop" => 1000,
+                        "02_depletion_and_farming" => 4000,
+                        _ => continue,
+                    };
+                    if val["ticks"].as_u64() == Some(ticks) {
+                        scenarios.insert(sc.to_string(), hash.to_string());
+                    }
                 }
             }
         }
-        if scenarios.len() < 3 {
+        if !Self::valid_hashes(&scenarios) {
             return NodeExecutionResult::fail(
                 NodeFailureKind::Fail,
                 format!(
-                    "p0_lockstep_hash --scenario all returned fewer than 3 scenarios: {:?}",
+                    "p0_lockstep_hash --scenario all returned invalid ticks or hashes: {:?}",
                     scenarios
                 ),
                 Some(fp.hex),
@@ -1215,15 +1151,25 @@ impl WorkspaceExecutor {
         }
 
         let payload = LockstepCachePayload {
-            schema_version: 1,
+            schema_version: 2,
             fingerprint: fp.hex.clone(),
             scenarios,
         };
-        if let Some(parent) = cache_file.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&payload) {
-            let _ = fs::write(&cache_file, format!("{json}\n"));
+        let write_cache = || -> anyhow::Result<()> {
+            if let Some(parent) = cache_file.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&cache_file, serde_json::to_vec_pretty(&payload)?)?;
+            Ok(())
+        };
+        if let Err(err) = write_cache() {
+            return NodeExecutionResult::fail(
+                NodeFailureKind::Fail,
+                format!("Cannot persist T2 hashes for browser parity: {err}"),
+                Some(fp.hex),
+                res.stdout,
+                res.stderr,
+            );
         }
         self.lockstep_cache
             .lock()
@@ -1285,6 +1231,10 @@ impl WorkspaceExecutor {
         }
         let mut env = BTreeMap::new();
         env.insert("CTX_BUILD_FINGERPRINT".to_string(), fp.hex.clone());
+        // Trunk parses NO_COLOR as a boolean, while terminals often export "1".
+        if std::env::var("NO_COLOR").as_deref() == Ok("1") {
+            env.insert("NO_COLOR".to_string(), "true".to_string());
+        }
         let res = self.exec_command(
             "trunk",
             &args,
@@ -1342,10 +1292,22 @@ impl WorkspaceExecutor {
         Ok(guard.entry(key).or_insert(computed).clone())
     }
 
-    fn is_valid_lockstep_payload(payload: &LockstepCachePayload, expected_fp: &str) -> bool {
-        payload.schema_version == 1
+    // V2 writers check native tick counts before caching. Require all three
+    // canonical identities and reject unrelated or malformed cache entries.
+    fn valid_hashes(scenarios: &BTreeMap<String, String>) -> bool {
+        scenarios.len() == 3
+            && scenarios.get("p0_canonical_lockstep").map(String::as_str) == Some("0x94119e1ba1ce9a8d")
+            && ["01_bootstrap_loop", "02_depletion_and_farming"].iter().all(|key| {
+                scenarios.get(*key).is_some_and(|s| {
+                    s.len() == 18 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            })
+    }
+
+    pub(crate) fn is_valid_lockstep_payload(payload: &LockstepCachePayload, expected_fp: &str) -> bool {
+        payload.schema_version == 2
             && payload.fingerprint == expected_fp
-            && payload.scenarios.len() >= 3
+            && Self::valid_hashes(&payload.scenarios)
     }
 
     fn load_w2_lockstep_evidence(&self) -> Option<(String, LockstepCachePayload)> {
@@ -1643,25 +1605,14 @@ impl NodeExecutor for WorkspaceExecutor {
             }
             "B2" => self.run_wasm_build("econ-rts"),
             "W1" => self.run_econ_rts_boot_check(),
-            "W2" | "W3" | "W4" | "W5" | "W6" | "W7" => {
-                let mut leaf_args = Vec::new();
-                let group = match node.id.as_str() {
-                    "W3" => Some("picking"),
-                    "W4" => Some("orders"),
-                    "W5" => Some("badges"),
-                    "W6" => Some("placement"),
-                    "W7" => Some("picking-stress"),
-                    _ => None,
+            "W2" | "W3" | "W4" => {
+                let mode = match node.id.as_str() {
+                    "W2" => "--parity",
+                    "W3" => "--smoke",
+                    _ => "--hud",
                 };
-                if let Some(g) = group {
-                    leaf_args.push("--group".to_string());
-                    leaf_args.push(g.to_string());
-                }
                 self.run_browser_node(
-                    &node.id,
-                    "econ-rts",
-                    "apps/econ-rts/e2e/verify-behavioral.mjs",
-                    leaf_args,
+                    &node.id, "econ-rts", ECON_RTS_BOOT_SCRIPT_REL, vec![mode.to_string()],
                 )
             },
             "B3" => self.run_wasm_build("level-editor"),
@@ -1700,5 +1651,37 @@ impl NodeExecutor for WorkspaceExecutor {
                 String::new(),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod lockstep_tests {
+    use super::*;
+
+    #[test]
+    fn parity_requires_validated_native_fixtures() {
+        let mut payload = LockstepCachePayload {
+            schema_version: 2,
+            fingerprint: "native".into(),
+            scenarios: BTreeMap::from([
+                ("p0_canonical_lockstep".into(), "0x94119e1ba1ce9a8d".into()),
+                ("01_bootstrap_loop".into(), "0x1111111111111111".into()),
+                ("02_depletion_and_farming".into(), "0x2222222222222222".into()),
+            ]),
+        };
+        let valid = |p: &LockstepCachePayload| WorkspaceExecutor::is_valid_lockstep_payload(p, "native");
+        assert!(valid(&payload));
+        payload.schema_version = 1;
+        assert!(!valid(&payload));
+        payload.schema_version = 2;
+        for key in payload.scenarios.keys().cloned().collect::<Vec<_>>() {
+            let hash = payload.scenarios.remove(&key).unwrap();
+            assert!(!valid(&payload));
+            payload.scenarios.insert(key.clone(), "invalid".into());
+            assert!(!valid(&payload));
+            payload.scenarios.insert(key, hash);
+        }
+        payload.scenarios.insert("p0_canonical_lockstep".into(), "0x0000000000000000".into());
+        assert!(!valid(&payload));
     }
 }

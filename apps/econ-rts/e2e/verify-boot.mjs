@@ -8,6 +8,7 @@
 //   node apps/econ-rts/e2e/verify-boot.mjs --url <url>      # attaches to Linux-served loopback URL
 //   node apps/econ-rts/e2e/verify-boot.mjs --build          # runs `trunk build` before serving
 
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -27,7 +28,7 @@ const APP_DIR = path.resolve(__dirname, '..');
 const VIEWPORT = { width: 1280, height: 720 };
 
 function printUsage() {
-  console.log(`Usage: node verify-boot.mjs [--url <url>] [--build] [--help]
+  console.log(`Usage: node verify-boot.mjs [--url <url>] [--build] [--parity|--smoke|--hud] [--help]
 
 Verifies econ-rts WASM/WebGPU boot, runtime build_fingerprint parity, and zero console/page errors.`);
 }
@@ -36,10 +37,14 @@ function parseArgs(argv) {
   let url = null;
   let build = false;
   let help = false;
+  let mode = 'boot';
   for (let i = 2; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       help = true;
+    } else if (['--smoke', '--parity', '--hud'].includes(arg)) {
+      if (mode !== 'boot') throw new Error('INVALID_CLI: select one browser mode');
+      mode = arg.slice(2);
     } else if (arg === '--build') {
       build = true;
     } else if (arg === '--url' && argv[i + 1]) {
@@ -50,7 +55,7 @@ function parseArgs(argv) {
       throw new Error(`INVALID_CLI: Unknown argument: ${arg} (use --help for usage)`);
     }
   }
-  return { url, build, help };
+  return { url, build, help, mode };
 }
 
 async function main() {
@@ -91,14 +96,14 @@ async function main() {
       build: args.build,
       expectedFingerprint: expected,
     });
-    const targetUrl = withQueryParams(server.url, { e2e: '1' });
+    const targetUrl = withQueryParams(server.url, args.mode === 'smoke' ? { e2e: '1', e2e_extra_pioneers: '2' } : { e2e: '1' });
 
     browser = await launchBrowser();
     await withWarmContext(browser, VIEWPORT, async (page) => {
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       page.on('console', (m) => {
-        if (m.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(m.text())) {
+        if ((m.type() === 'error' || /panicked at|wasm trap|WebGPU.*validation|validation error.*GPU/i.test(m.text())) && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(m.text())) {
           errors.push(m.text());
         }
       });
@@ -117,8 +122,21 @@ async function main() {
         snap.build_fingerprint,
         { checkSidecar: !args.url },
       );
-      if (errors.length > 0) {
-        throw new Error(`Console/page errors: ${errors.join('; ')}`);
+      try {
+        await page.waitForFunction(f => window.__econRtsE2E.readSnapshot().frame > f, snap.frame);
+        if (args.mode === 'parity') {
+          const { runParity } = await import('./parity.mjs');
+          await runParity(page);
+        } else if (args.mode !== 'boot') {
+          const { runSmoke, runHud } = await import('./smoke.mjs');
+          await (args.mode === 'smoke' ? runSmoke : runHud)(page);
+        }
+        if (errors.length) throw new Error(errors.join('; '));
+      } catch (error) {
+        const dir = process.env.QA_SCREENSHOT_DIR || path.resolve(APP_DIR, '../../target/e2e-screenshots');
+        mkdirSync(dir, { recursive: true });
+        await page.screenshot({ path: path.join(dir, 'econ-rts-' + args.mode + '-failure.png') }).catch(() => {});
+        throw new Error([error.message, ...errors].join('\n'));
       }
       console.log(`BOOT_OK fingerprint=${snap.build_fingerprint}`);
     });

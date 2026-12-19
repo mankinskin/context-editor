@@ -175,20 +175,20 @@ fn test_subcommand() -> Command {
                 .long("browser")
                 .action(ArgAction::SetTrue)
                 .conflicts_with("headless-only")
-                .help("Include non-opt-in browser DAG nodes (B1,T1..T7,B2,W1..W6,B3,L1..L3); requires hardware WebGPU"),
+                .help("Include non-opt-in browser DAG nodes (B1,T1..T7,B2,W1..W4,B3,L1..L3); requires hardware WebGPU"),
         )
         .arg(
             Arg::new("all")
                 .long("all")
                 .action(ArgAction::SetTrue)
                 .conflicts_with_all(["headless-only", "filter", "scenario", "check-isolation"])
-                .help("Run all DAG nodes including browser and opt-in W7/L4 (equivalent to --browser --include-opt-in)"),
+                .help("Run all DAG nodes including browser and opt-in L4 (equivalent to --browser --include-opt-in)"),
         )
         .arg(
             Arg::new("include-opt-in")
                 .long("include-opt-in")
                 .action(ArgAction::SetTrue)
-                .help("Include opt-in DAG nodes (W7, L4); alone selects all non-opt-in + opt-in nodes (explicit --filter still narrows)"),
+                .help("Include opt-in DAG nodes (L4); alone selects all non-opt-in + opt-in nodes (explicit --filter still narrows)"),
         )
         .arg(
             Arg::new("headless-only")
@@ -203,7 +203,7 @@ fn test_subcommand() -> Command {
                 .long("timeout-secs")
                 .default_value("300")
                 .value_parser(clap::value_parser!(u64))
-                .help("Per-node watchdog timeout in seconds (default 300; W2 and W7 default to 600 unless explicitly set)"),
+                .help("Per-node watchdog timeout in seconds (default 300; W2 defaults to 600 unless explicitly set)"),
         )
         .arg(
             Arg::new("browser-backend")
@@ -363,7 +363,7 @@ fn run_test_subcommand(
             .map(|n| n.id.as_str())
             .collect();
 
-        println!("Selection modes: (bare)/--headless-only = headless Rust; --browser = +WASM/browser; --all/--include-opt-in = +W7/L4; --filter = exact closure; --force-rerun = bypass receipts");
+        println!("Selection modes: (bare)/--headless-only = headless Rust; --browser = +WASM/browser; --all/--include-opt-in = +L4; --filter = exact closure; --force-rerun = bypass receipts");
         println!(
             "Browser backend: {} (requested={})",
             browser_backend.as_str(),

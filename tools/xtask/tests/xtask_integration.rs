@@ -242,6 +242,15 @@ fn filter_computes_exact_transitive_prerequisite_closure() {
         .map(String::from)
         .collect();
     assert_eq!(w4_closure, expected_w4);
+    for (alias, target) in [
+        ("W5", "W3"),
+        ("W6", "W4"),
+        ("W7", "T3"),
+        ("econ_rts_orders_cap5", "T3"),
+        ("econ_rts_picking_stress", "T3"),
+    ] {
+        assert_eq!(graph.resolve_name(alias), Some(target));
+    }
 
     let l4_closure = graph
         .select_closure(&["level_editor_visual_7".to_string()], false, false)
@@ -981,13 +990,12 @@ fn timing_deltas_require_explicit_compare_results_and_match_honestly() {
 }
 
 #[test]
-fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env() {
+fn w2_timeout_defaults_to_600s_with_explicit_cli_override_and_minimal_env() {
     use clap::parser::ValueSource;
     use xtask::{
         cli::build_cli,
         workspace_dag::{
             CapabilitySet, RunnerOptions, WorkspaceExecutor, W2_DEFAULT_TIMEOUT_SECS,
-            W7_DEFAULT_TIMEOUT_SECS,
         },
     };
 
@@ -995,14 +1003,9 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
         W2_DEFAULT_TIMEOUT_SECS, 600,
         "W2 default timeout must safely exceed observed 275.86s cold WSL runtime"
     );
-    assert_eq!(
-        W7_DEFAULT_TIMEOUT_SECS, 600,
-        "W7 default timeout must accommodate 100 cases at ~4-8fps on WSL"
-    );
-
     // Verify CLI parses default vs explicit `--timeout-secs` ValueSource accurately.
     let m_default = build_cli()
-        .try_get_matches_from(["xtask", "test", "--filter", "W7"])
+        .try_get_matches_from(["xtask", "test", "--filter", "W3"])
         .unwrap();
     let sub_default = m_default.subcommand_matches("test").unwrap();
     assert_ne!(
@@ -1011,7 +1014,7 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
     );
 
     let m_override = build_cli()
-        .try_get_matches_from(["xtask", "test", "--filter", "W7", "--timeout-secs", "900"])
+        .try_get_matches_from(["xtask", "test", "--filter", "W3", "--timeout-secs", "900"])
         .unwrap();
     let sub_override = m_override.subcommand_matches("test").unwrap();
     assert_eq!(
@@ -1021,7 +1024,7 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
     assert_eq!(sub_override.get_one::<u64>("timeout-secs"), Some(&900));
 
     let m_explicit_300 = build_cli()
-        .try_get_matches_from(["xtask", "test", "--filter", "W2,W7", "--timeout-secs", "300"])
+        .try_get_matches_from(["xtask", "test", "--filter", "W2,W3", "--timeout-secs", "300"])
         .unwrap();
     let sub_explicit_300 = m_explicit_300.subcommand_matches("test").unwrap();
     assert_eq!(
@@ -1029,7 +1032,7 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
         Some(ValueSource::CommandLine)
     );
 
-    let tmp = TempDir::new("w2_w7_timeouts");
+    let tmp = TempDir::new("w2_timeouts");
     let root = &tmp.path;
     fs::create_dir_all(root.join("apps/econ-rts/e2e")).unwrap();
     fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
@@ -1063,10 +1066,6 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
         exec_default.timeout_for_node("W2"),
         Duration::from_secs(W2_DEFAULT_TIMEOUT_SECS)
     );
-    assert_eq!(
-        exec_default.timeout_for_node("W7"),
-        Duration::from_secs(W7_DEFAULT_TIMEOUT_SECS)
-    );
     assert_eq!(exec_default.timeout_for_node("W1"), Duration::from_secs(300));
     assert_eq!(exec_default.timeout_for_node("W3"), Duration::from_secs(300));
     assert_eq!(exec_default.timeout_for_node("L1"), Duration::from_secs(300));
@@ -1088,7 +1087,7 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
         caps.clone(),
     );
     assert_eq!(exec_override.timeout_for_node("W2"), Duration::from_secs(900));
-    assert_eq!(exec_override.timeout_for_node("W7"), Duration::from_secs(900));
+    assert_eq!(exec_override.timeout_for_node("W3"), Duration::from_secs(900));
 
     let exec_low_override = WorkspaceExecutor::new(
         RunnerOptions {
@@ -1111,13 +1110,13 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
         Duration::from_secs(15)
     );
     assert_eq!(
-        exec_low_override.timeout_for_node("W7"),
+        exec_low_override.timeout_for_node("W3"),
         Duration::from_secs(15)
     );
 
-    // Default runs emit zero unrelated timeout env vars (`CTX_NODE_TIMEOUT_MS` is never injected;
-    // `CTX_PICKING_STRESS_TIMEOUT_MS` is only relayed to W7 when `--timeout-secs` is explicitly passed).
-    for node_id in ["W2", "W3", "W7", "L1"] {
+    // Browser nodes no longer need per-case stress budgets.
+
+    for node_id in ["W2", "W3", "L1"] {
         let (env, _, _) = exec_default.browser_node_env(node_id);
         assert!(
             !env.contains_key("CTX_NODE_TIMEOUT_MS"),
@@ -1129,30 +1128,11 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
         );
     }
 
-    let (w7_env_override, _, w7_t_override) = exec_override.browser_node_env("W7");
-    assert_eq!(w7_t_override, Duration::from_secs(900));
-    assert!(!w7_env_override.contains_key("CTX_NODE_TIMEOUT_MS"));
-    assert_eq!(
-        w7_env_override
-            .get("CTX_PICKING_STRESS_TIMEOUT_MS")
-            .map(String::as_str),
-        Some("900000")
-    );
-
     let (w2_env_override, _, w2_t_override) = exec_override.browser_node_env("W2");
     assert_eq!(w2_t_override, Duration::from_secs(900));
     assert!(!w2_env_override.contains_key("CTX_NODE_TIMEOUT_MS"));
     assert!(!w2_env_override.contains_key("CTX_PICKING_STRESS_TIMEOUT_MS"));
 
-    let (w7_env_low, _, w7_t_low) = exec_low_override.browser_node_env("W7");
-    assert_eq!(w7_t_low, Duration::from_secs(15));
-    assert!(!w7_env_low.contains_key("CTX_NODE_TIMEOUT_MS"));
-    assert_eq!(
-        w7_env_low
-            .get("CTX_PICKING_STRESS_TIMEOUT_MS")
-            .map(String::as_str),
-        Some("15000")
-    );
 }
 
 #[cfg(unix)]
@@ -1221,14 +1201,13 @@ impl MockXtaskEnv {
             ("apps/econ-rts/index.html", "<html>econ-rts</html>\n"),
             ("apps/econ-rts/src/main.rs", "fn main() {}\n"),
             ("apps/econ-rts/e2e/verify-boot.mjs", "// econ boot v1\n"),
-            ("apps/econ-rts/e2e/verify-lockstep.mjs", "// lockstep v1\n"),
             (
-                "apps/econ-rts/e2e/verify-behavioral.mjs",
+                "apps/econ-rts/e2e/smoke.mjs",
                 "// econ behavioral v1\n",
             ),
             (
-                "apps/econ-rts/e2e/verify-picking-stress.mjs",
-                "// picking stress v1\n",
+                "apps/econ-rts/e2e/parity.mjs",
+                "// parity v1\n",
             ),
             (
                 "apps/level-editor/Cargo.toml",
@@ -1419,7 +1398,7 @@ exit 0
         };
         env.prepare_warm_dist("econ-rts");
         env.prepare_warm_dist("level-editor");
-        env.prepare_lockstep_cache("hash_v1");
+        env.prepare_lockstep_cache("0x1111111111111111");
         env
     }
 
@@ -1440,12 +1419,12 @@ exit 0
         let dir = self.ws.join("target/xtask-cache/lockstep");
         fs::create_dir_all(&dir).unwrap();
         let payload = serde_json::json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "fingerprint": sim_fp.hex,
             "scenarios": {
-                "combat": scenario_hash,
-                "gather": scenario_hash,
-                "pathfind": scenario_hash,
+                "p0_canonical_lockstep": "0x94119e1ba1ce9a8d",
+                "01_bootstrap_loop": scenario_hash,
+                "02_depletion_and_farming": scenario_hash,
             },
         });
         fs::write(
@@ -1543,15 +1522,15 @@ fn dag_selection_modes_default_headless_browser_all_opt_in_and_filter_never_broa
         .map(String::from)
         .collect();
     let browser_expected: BTreeSet<String> = [
-        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "B2", "W1", "W2", "W3", "W4", "W5", "W6",
+        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "B2", "W1", "W2", "W3", "W4",
         "B3", "L1", "L2", "L3",
     ]
     .into_iter()
     .map(String::from)
     .collect();
     let all_expected: BTreeSet<String> = [
-        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "B2", "W1", "W2", "W3", "W4", "W5", "W6",
-        "W7", "B3", "L1", "L2", "L3", "L4",
+        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "B2", "W1", "W2", "W3", "W4",
+        "B3", "L1", "L2", "L3", "L4",
     ]
     .into_iter()
     .map(String::from)
@@ -1706,8 +1685,8 @@ fn cli_bare_test_is_headless_only_no_probe_no_playwright_and_rejects_broadening_
     assert_eq!(list_opt_in.status.code(), Some(0));
     let list_opt_in_stdout = String::from_utf8_lossy(&list_opt_in.stdout);
     assert!(
-        list_opt_in_stdout.contains("Selected for current flags (21):"),
-        "--include-opt-in alone must remain backward compatible and select all 21 nodes; got:\n{list_opt_in_stdout}"
+        list_opt_in_stdout.contains("Selected for current flags (18):"),
+        "--include-opt-in alone must remain backward compatible and select all 18 nodes; got:\n{list_opt_in_stdout}"
     );
     assert!(env.read_log_lines("probe_calls.log").is_empty());
 
@@ -1748,7 +1727,7 @@ fn wasm_fingerprint_covers_gpu_policy_mjs_and_ignores_unrelated_runner_changes()
         ),
         ("apps/econ-rts/Cargo.toml", "[package]\nname=\"econ-rts\"\n"),
         ("apps/econ-rts/src/main.rs", "fn main() {}\n"),
-        ("apps/econ-rts/e2e/verify-behavioral.mjs", "// v1\n"),
+        ("apps/econ-rts/e2e/smoke.mjs", "// v1\n"),
         (
             "apps/level-editor/Cargo.toml",
             "[package]\nname=\"level-editor\"\n",
@@ -1783,7 +1762,7 @@ fn wasm_fingerprint_covers_gpu_policy_mjs_and_ignores_unrelated_runner_changes()
     )
     .unwrap();
     fs::write(
-        ws.join("apps/econ-rts/e2e/verify-behavioral.mjs"),
+        ws.join("apps/econ-rts/e2e/smoke.mjs"),
         "// v2 changed\n",
     )
     .unwrap();
@@ -2086,7 +2065,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     //    W3 fails while W1 & W4 hit receipts; W3 writes NO receipt; fixing W3 resumes under
     //    DISPLAY=:102 with W1/W4 reused and ONLY W3 live, followed by full W1+W3+W4 hit!
     env.clear_logs();
-    env.set_fail_pattern("picking");
+    env.set_fail_pattern("--smoke");
     let out_fail = env.run_xtask_local(
         &["test", "--filter", "W3,W4", "--no-rebuild"],
         &[("DISPLAY", ":101")],
@@ -2121,7 +2100,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     // 4. --force-rerun is independent of --no-rebuild (no trunk build!),
     //    invalidates old receipts BEFORE execution, so a forced failure leaves no stale pass!
     env.clear_logs();
-    env.set_fail_pattern("orders");
+    env.set_fail_pattern("--hud");
     let out_force_fail = env.run_xtask_local(&["test", "--filter", "W4", "--force-rerun"], &[]);
     assert_eq!(out_force_fail.status.code(), Some(1));
     assert_eq!(
@@ -2254,7 +2233,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 0); // W1 + W2 both reused
 
     env.clear_logs();
-    env.prepare_lockstep_cache("hash_v2_changed");
+    env.prepare_lockstep_cache("0x2222222222222222");
     let out_w2_inv = env.run_xtask_local(&["test", "--filter", "W2", "--no-rebuild"], &[]);
     assert_eq!(out_w2_inv.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 1); // W1 reused, W2 invalidated!
@@ -2277,22 +2256,12 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     env.prepare_warm_dist("econ-rts");
     env.prepare_warm_dist("level-editor");
 
-    // 7. Always-live exclusions: W7 (stress), L4 (visual), and --update NEVER write or reuse receipts!
+    // The W7 alias now runs Rust only, even without browser prerequisites.
     env.clear_logs();
-    let out_w7_1 = env.run_xtask_local(&["test", "--filter", "W7", "--no-rebuild"], &[]);
-    assert_eq!(out_w7_1.status.code(), Some(0));
-    assert!(!receipts_dir.join("W7.json").exists());
-
-    env.clear_logs();
-    let out_w7_2 = env.run_xtask_local(&["test", "--filter", "W7", "--no-rebuild"], &[]);
-    assert_eq!(out_w7_2.status.code(), Some(0));
-    assert_eq!(
-        env.read_log_lines("browser_calls.log").len(),
-        1,
-        "W7 must always execute live (W1 reused, W7 live)"
-    );
-    assert!(!receipts_dir.join("W7.json").exists());
-
+    let stress = env.run_xtask_local(&["test", "--filter", "W7"], &[]);
+    assert_eq!(stress.status.code(), Some(0));
+    assert!(env.read_log_lines("browser_calls.log").is_empty());
+    assert!(env.read_log_lines("cargo_calls.log").iter().any(|l| l.contains("valley_pointer_suite")));
     env.clear_logs();
     let out_l4_1 = env.run_xtask_local(&["test", "--filter", "L4", "--no-rebuild"], &[]);
     assert_eq!(out_l4_1.status.code(), Some(0));
@@ -2877,10 +2846,10 @@ exit 0
         l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app econ-rts --script apps/econ-rts/e2e/verify-boot.mjs --"
     }));
     assert!(test_calls.iter().any(|l| {
-        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app econ-rts --script apps/econ-rts/e2e/verify-behavioral.mjs --"
+        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app econ-rts --script apps/econ-rts/e2e/verify-boot.mjs -- --parity"
     }));
     assert!(test_calls.iter().any(|l| {
-        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app econ-rts --script apps/econ-rts/e2e/verify-behavioral.mjs -- --group picking"
+        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app econ-rts --script apps/econ-rts/e2e/verify-boot.mjs -- --smoke"
     }));
     assert!(test_calls.iter().any(|l| {
         l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app level-editor --script apps/level-editor/e2e/verify-behavioral.mjs -- --only T1"
@@ -2894,13 +2863,13 @@ exit 0
     let env_calls = env.read_log_lines("win_env_calls.log");
     let w2_line = env_calls
         .iter()
-        .find(|l| l.contains("verify-behavioral.mjs --|"))
+        .find(|l| l.contains("verify-boot.mjs -- --parity|"))
         .expect("W2 call recorded");
     assert!(w2_line.contains("FP=") && !w2_line.contains("FP=NONE"));
     assert!(w2_line.contains("target/xtask-cache/lockstep/"));
     let w3_line = env_calls
         .iter()
-        .find(|l| l.contains("--group picking"))
+        .find(|l| l.contains("--smoke"))
         .expect("W3 call recorded");
     assert!(
         w3_line.contains("LS=NONE"),
@@ -3107,9 +3076,8 @@ exit 0
         description: "mock browser scenario",
         program: "node",
         args: &[
-            "apps/econ-rts/e2e/verify-behavioral.mjs",
-            "--group",
-            "picking",
+            "apps/econ-rts/e2e/verify-boot.mjs",
+            "--smoke",
         ],
         cwd_rel: ".",
         required_capabilities: &[
@@ -3151,10 +3119,9 @@ exit 0
             "--app",
             "econ-rts",
             "--script",
-            "apps/econ-rts/e2e/verify-behavioral.mjs",
+            "apps/econ-rts/e2e/verify-boot.mjs",
             "--",
-            "--group",
-            "picking"
+            "--smoke"
         ])
     );
     assert_eq!(recorded["fp"].as_str(), Some("deadbeef"));
