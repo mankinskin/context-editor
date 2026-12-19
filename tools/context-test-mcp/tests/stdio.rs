@@ -52,7 +52,10 @@ impl Client {
 }
 
 fn connect() -> (std::process::Child, Client) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_context-test-mcp"))
+    connect_server(Command::new(env!("CARGO_BIN_EXE_context-test-mcp")))
+}
+fn connect_server(mut server: Command) -> (std::process::Child, Client) {
+    let mut child = server
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -246,7 +249,24 @@ fn native_worker() {
             .as_str()
             .unwrap()
             .contains("first divergence at step 1"));
-        assert_eq!(call("replay", None)["hash"], after["hash"]);
+        let replay = call("replay", None);
+        assert_eq!(replay["hash"], after["hash"]);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/interaction-runs")
+            .join(format!("native-{}", config["scope"].as_str().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, value) in [
+            ("trace", trace),
+            ("divergence", failed),
+            ("recovery", replay),
+            ("manifest", config),
+        ] {
+            std::fs::write(
+                dir.join(format!("{file}.json")),
+                serde_json::to_vec_pretty(&value).unwrap(),
+            )
+            .unwrap();
+        }
         assert_eq!(call("stop", None)["status"], "detached");
     }
     drop(client);
@@ -302,6 +322,35 @@ fn native_apps() {
         let mut call = |args| native(&mut client, &mut seq, args);
         let info = call(json!({"action":"launch","fixture":fixture}));
         assert_eq!(info["capabilities"]["fixture"], fixture);
+        assert!(info["capabilities"]["unavailable"]["gpu"].is_string());
+        if !fixture.starts_with("svo-") {
+            let keys = call(json!({"action":"inspect","query":"bindings"}));
+            assert!(keys["total"].as_u64().unwrap() > 0);
+        }
+        if fixture.starts_with("level-") || fixture.starts_with("svo-") {
+            let cell =
+                call(json!({"action":"inspect","query":{"voxel":[1,1,1]}}));
+            assert_eq!(cell["cell"], json!([1, 1, 1]));
+            if fixture.starts_with("level-") {
+                assert!(
+                    call(json!({"action":"inspect","query":"assets"}))
+                        ["instances"]
+                        .as_array()
+                        .unwrap()
+                        .len()
+                        > 0
+                );
+            } else {
+                assert!(
+                    call(json!({"action":"inspect","query":{"kind":"nodes"}}))
+                        ["items"]
+                        .as_array()
+                        .unwrap()
+                        .len()
+                        > 0
+                );
+            }
+        }
         let before = call(json!({"action":"inspect"}));
         let page = call(
             json!({"action":"inspect","query":{"kind":"entities","limit":1}}),
@@ -313,9 +362,13 @@ fn native_apps() {
         );
         assert_eq!(&detail["entity"], id);
         assert!(detail["components"].is_array());
-        for q in ["resources", "camera"] {
+        for q in ["resources", "camera", "events", "schedules"] {
             assert!(call(json!({"action":"inspect","query":q})).is_object());
         }
+        let systems = call(
+            json!({"action":"inspect","query":{"kind":"schedules","phase":"Update"}}),
+        );
+        assert!(!systems["items"].as_array().unwrap().is_empty());
         let ray = call(
             json!({"action":"inspect","query":{"kind":"ray","logical_px":[640,360]}}),
         );
@@ -331,7 +384,11 @@ fn native_apps() {
         assert_eq!(done["status"], "done", "{done}");
         let after = call(json!({"action":"inspect"}));
         if !expected.is_null() {
-            assert_eq!(after[check], expected, "{fixture}")
+            assert_eq!(after[check], expected, "{fixture}");
+            let diff = call(
+                json!({"action":"inspect","query":{"kind":"diff","since":checkpoint["revision"]}}),
+            );
+            assert_eq!(diff["changes"][check]["after"], expected, "{diff}");
         }
         let trace = call(json!({"action":"trace","job":"primary"}));
         assert_eq!(trace["steps"][0]["snapshot"], after);
@@ -363,6 +420,39 @@ fn native_apps() {
             for q in ["input", "metrics", "logs", "graph"] {
                 assert!(call(json!({"action":"inspect","query":q})).is_object());
             }
+            call(json!({"action":"submit","job":"controls","actions":[
+                {"op":"move","at":[50,100]},{"op":"press","at":[50,100],"button":"Left"},
+                {"op":"move","at":[55,110]},{"op":"release","button":"Left"},
+                {"op":"click","at":[50,100],"button":"Left"},
+                {"op":"drag","from":[20,20],"to":[40,40],"steps":3,"button":"Middle"},
+                {"op":"wheel","at":[100,100],"delta":1},
+                {"op":"key","key":"a","ctrl":true,"shift":true},
+                {"op":"text","text":"graph"},{"op":"focus","focused":false}
+            ]}));
+            let controls = wait_job(&mut call, "controls");
+            assert_eq!(controls["status"], "done", "{controls}");
+            let input = call(json!({"action":"inspect","query":"input"}));
+            assert_eq!(input["focused"], false);
+            assert_eq!(input["buttons"], json!([]));
+            assert_eq!(input["keys"], json!([]));
+            call(json!({"action":"submit","job":"predicate","actions":[
+                {"op":"assert","field":"running","equals":!after["running"].as_bool().unwrap()},
+                {"op":"wait_until","field":"nodes","equals":-1,"max_frames":2}
+            ]}));
+            let fail = wait_job(&mut call, "predicate");
+            assert_eq!(fail["step"], 1, "{fail}");
+            assert!(
+                fail["reason"].as_str().unwrap().contains("after 2 frames"),
+                "{fail}"
+            );
+            call(json!({"action":"submit","job":"readonly","actions":[
+                {"op":"edit","section":"frame_metrics","field":"fps","value":999}
+            ]}));
+            let fail = wait_job(&mut call, "readonly");
+            assert!(
+                fail["reason"].as_str().unwrap().contains("read-only"),
+                "{fail}"
+            );
             let reset = call(json!({"action":"reset"}));
             assert_ne!(reset["scope"], info["scope"]);
             assert_eq!(before, call(json!({"action":"inspect"})));
@@ -405,6 +495,14 @@ fn native_clock() {
     let mut seq = 10;
     let mut call = |args| native(&mut client, &mut seq, args);
     call(json!({"action":"launch"}));
+    for alias in ["worker_1", "deposit_1"] {
+        let target = call(json!({"action":"inspect","query":alias}));
+        let ray = call(
+            json!({"action":"inspect","query":{"kind":"pick","logical_px":target["viewport_px"]}}),
+        );
+        assert_eq!(ray["hits"][0]["id"], target["id"], "{ray}");
+        assert_eq!(ray["hits"][0]["occluded"], false);
+    }
     let before = call(json!({"action":"inspect","query":"economy"}));
     assert!(before["commands"].is_array());
     call(json!({"action":"submit","job":"clock","actions":[
@@ -422,6 +520,184 @@ fn native_clock() {
         "{trace}"
     );
     assert_eq!(steps[3]["snapshot"]["paused"], false);
+    for cmd in ["stockpile", "cancel_placement"] {
+        call(
+            json!({"action":"submit","job":cmd,"actions":[{"op":"domain","command":cmd}]}),
+        );
+        assert_eq!(wait_job(&mut call, cmd)["status"], "done");
+        let p = call(json!({"action":"inspect","query":"placement"}));
+        assert_eq!(p["archetype"].is_null(), cmd == "cancel_placement", "{p}");
+    }
+    call(json!({"action":"stop"}));
+    drop(client);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires browser hardware"]
+fn browser_client() {
+    let (mut child, mut client) = connect();
+    let run = client.request(
+        2,
+        "tools/call",
+        json!({"name":"test_run","arguments":{"version":1,"id":"G1"}}),
+    );
+    let data = &run["result"]["structuredContent"];
+    assert_eq!(data["exit_code"], 0, "{run}");
+    assert!(
+        data["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == "G1" && n["status"] == "PASS"),
+        "{data}"
+    );
+    drop(client);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn unavailable_browser() {
+    let mut server = Command::new(env!("CARGO_BIN_EXE_context-test-mcp"));
+    server.env("PATH", "");
+    let (mut child, mut client) = connect_server(server);
+    let run = client.request(
+        2,
+        "tools/call",
+        json!({"name":"test_run","arguments":{"version":1,"id":"G1"}}),
+    );
+    let data = &run["result"]["structuredContent"];
+    assert_eq!(data["exit_code"], 3, "{run}");
+    assert!(
+        data["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["status"] == "UNAVAILABLE"),
+        "{data}"
+    );
+    drop(client);
+    assert!(child.wait().unwrap().success());
+}
+
+fn commands(
+    call: &mut impl FnMut(Value) -> Value,
+    job: &str,
+    commands: Value,
+) -> Value {
+    let actions = commands
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| json!({"op":"domain","command":command}))
+        .collect::<Vec<_>>();
+    let ack = call(json!({"action":"submit","job":job,"actions":actions}));
+    assert_eq!(ack["status"], "queued");
+    let result = wait_job(call, job);
+    assert_eq!(result["status"], "done", "{result}");
+    call(json!({"action":"trace","job":job}))["steps"].clone()
+}
+
+#[test]
+#[ignore = "launches app providers for domain command coverage"]
+fn native_domains() {
+    let (mut child, mut client) = connect();
+    let mut seq = 10;
+    let mut call = |args| native(&mut client, &mut seq, args);
+    call(json!({"action":"launch","fixture":"level-editor/dynamic-entities"}));
+    let cell = json!({"action":"inspect","query":{"voxel":[3,60,3]}});
+    let before = call(cell.clone());
+    let steps = commands(
+        &mut call,
+        "fill",
+        json!([{"region":[[3,60,3],[4,61,4]]},"fill"]),
+    );
+    let filled = call(cell.clone());
+    assert_ne!(before, filled, "{steps}");
+    commands(&mut call, "undo", json!(["undo"]));
+    assert_eq!(call(cell.clone()), before);
+    commands(&mut call, "redo", json!(["redo", "extract"]));
+    assert_eq!(call(cell), filled);
+    let assets = call(json!({"action":"inspect","query":"assets"}));
+    let id = assets["blueprints"].as_array().unwrap().last().unwrap();
+    commands(&mut call, "stamp", json!([{"stamp":id}]));
+    let stamped = call(json!({"action":"inspect","query":{"voxel":[6,60,3]}}));
+    assert_eq!(stamped["material"], filled["material"]);
+    commands(
+        &mut call,
+        "objects",
+        json!([{"spawn":id},"bake","copy","paste","detach"]),
+    );
+    let tools = commands(
+        &mut call,
+        "tools",
+        json!([
+            "open_palette",
+            "close_palette",
+            "paint",
+            "carve",
+            "select",
+            "rotate",
+            "scale",
+            "translate",
+            "orbit",
+            "ortho",
+            "fly",
+            "step",
+            "crater"
+        ]),
+    );
+    assert_eq!(tools[0]["snapshot"]["palette"], true);
+    assert_eq!(tools[3]["snapshot"]["tool"], "Carve");
+    commands(
+        &mut call,
+        "preset",
+        json!([{"preset":"Dynamic Entities"},"reset"]),
+    );
+    call(json!({"action":"stop"}));
+    call(json!({"action":"launch","fixture":"graph-editor/sample-graph"}));
+    let graph = commands(
+        &mut call,
+        "graph",
+        json!(["open_palette","close_palette","toggle_labels","toggle_layout",{"select":1},"focus","add_node","add_edge","delete_selected"]),
+    );
+    assert_eq!(graph[0]["snapshot"]["palette"], true);
+    assert_eq!(
+        graph[6]["snapshot"]["nodes"].as_u64().unwrap(),
+        graph[8]["snapshot"]["nodes"].as_u64().unwrap() + 1
+    );
+    call(json!({"action":"stop"}));
+    call(json!({"action":"launch","fixture":"turnbased-rpg/battlefield"}));
+    let rpg = commands(
+        &mut call,
+        "rpg",
+        json!([{"select":1},"focus",{"cursor":[1,0]},"move","wall","crater","reset"]),
+    );
+    assert_eq!(rpg[0]["snapshot"]["active"], 1);
+    assert_ne!(rpg[1]["snapshot"]["cursor"], rpg[2]["snapshot"]["cursor"]);
+    call(json!({"action":"stop"}));
+    call(json!({"action":"launch","fixture":"svo-demo/showcase"}));
+    let svo = commands(
+        &mut call,
+        "svo",
+        json!(["lit","normals","depth","steps","lod_view",{"lod":false},{"orbit":false},{"shadow":false},{"reflection":false}]),
+    );
+    for index in 0..5 {
+        assert_eq!(svo[index]["snapshot"]["view"], index)
+    }
+    for setting in ["lod", "orbit", "shadows", "reflections"] {
+        assert_eq!(svo[8]["snapshot"][setting], false)
+    }
+    call(json!({"action":"stop"}));
+    call(json!({"action":"launch","fixture":"econ-rts/worker-harvest"}));
+    let before = call(json!({"action":"inspect","query":"placement"}));
+    commands(
+        &mut call,
+        "rts",
+        json!(["select_all", "autonomous", "ledger", "grid", "crater"]),
+    );
+    let after = call(json!({"action":"inspect","query":"placement"}));
+    assert_ne!(before["edits"], after["edits"]);
     call(json!({"action":"stop"}));
     drop(client);
     assert!(child.wait().unwrap().success());

@@ -69,6 +69,7 @@ pub struct Session {
     pub build: String,
     pub epoch: u64,
     revision: u64,
+    baseline: Option<(String, Value)>,
     pub lease_duration: Duration,
     lease: Option<(String, Instant)>,
     pub capabilities: Value,
@@ -93,6 +94,7 @@ impl Session {
             build,
             epoch: 0,
             revision: 0,
+            baseline: None,
             lease_duration: Duration::from_secs(30),
             lease: None,
             capabilities,
@@ -119,6 +121,7 @@ impl Session {
         self.cancel = self.active;
         self.pending = None;
         self.epoch += 1;
+        self.baseline = None;
         self.last = None;
         self.trace = None;
         self.seen.clear();
@@ -152,9 +155,12 @@ fn dispatch(
     let mut s = world.resource_mut::<Session>();
     s.expire();
     if method == "ctx_e2e/discover" {
+        let capabilities = s.capabilities.clone();
+        let capabilities = inspect::manifest(world, capabilities);
+        let s = world.resource::<Session>();
         return Ok(
             json!({"version":1,"app":s.app,"build":s.build,"epoch":s.epoch,
-            "kernel_queries":inspect::QUERIES, "scope":s.scope, "methods":METHODS,"capabilities":s.capabilities,"lease_ms":s.lease_duration.as_millis()}),
+            "kernel_queries":capabilities["kernel_queries"], "scope":s.scope, "methods":METHODS,"capabilities":capabilities,"lease_ms":s.lease_duration.as_millis()}),
         );
     }
     if params["version"] != 1
@@ -165,14 +171,38 @@ fn dispatch(
     }
     if method == "ctx_e2e/query" {
         let query = s.query;
-        if params["query"] == "checkpoint" {
+        let req = &params["query"];
+        if req == "checkpoint" || req["kind"] == "diff" {
             if s.active || s.pending.is_some() {
                 return Err(error(-32001, "job busy"));
             }
             let token = format!("{}:{}:{}", s.scope, s.epoch, s.revision);
-            return Ok(
-                json!({"revision":token,"snapshot":query(world,&json!("snapshot"))?}),
-            );
+            let baseline = s.baseline.clone();
+            let snapshot = query(world, &json!("snapshot"))?;
+            if req == "checkpoint" {
+                return Ok(json!({"revision":token,"snapshot":snapshot}));
+            }
+            if req["since"] == token {
+                return Ok(json!({"revision":token,"changes":{}}));
+            }
+            let (_, before) = baseline
+                .filter(|(revision, _)| req["since"] == *revision)
+                .ok_or_else(|| {
+                    error(-32602, "diff requires previous revision")
+                })?;
+            let mut changes = json!({});
+            for key in before
+                .as_object()
+                .into_iter()
+                .chain(snapshot.as_object())
+                .flat_map(|o| o.keys())
+            {
+                if before.get(key) != snapshot.get(key) {
+                    changes[key] =
+                        json!({"before":before[key],"after":snapshot[key]})
+                }
+            }
+            return Ok(json!({"revision":token,"changes":changes}));
         }
         return inspect::query(world, &params["query"])
             .unwrap_or_else(|| query(world, &params["query"]));
@@ -244,9 +274,14 @@ fn dispatch(
     {
         return Err(error(-32602, "expected 1..64 actions"));
     }
+    let revision = format!("{}:{}:{}", s.scope, s.epoch, s.revision);
+    let query = s.query;
+    let snapshot = query(world, &json!("snapshot"))?;
+    let mut s = world.resource_mut::<Session>();
     if s.seen.len() >= 1024 || !s.seen.insert(id.into()) {
         return Err(error(-32602, "stale job or lease limit reached"));
     }
+    s.baseline = Some((revision, snapshot));
     let ack = json!({"status":"queued","job":id});
     s.pending = Some((id.into(), actions.clone()));
     s.last = Some((id.into(), actions.clone(), ack.clone()));

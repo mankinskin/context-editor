@@ -1684,7 +1684,7 @@ fn serve() {
     };
     let _guard = lock_global_state();
     let fixture = "level-editor/dynamic-entities";
-    let state = build_fixture(fixture, |app| {
+    let mut state = build_fixture(fixture, |app| {
         driver::configure(
             app,
             option_env!("CTX_BUILD_FINGERPRINT"),
@@ -1704,10 +1704,46 @@ fn serve() {
                 "step",
                 "crater",
                 "reset",
+                "fly","orbit","ortho","fill","detach","extract","open_palette","close_palette",
+                {"region":"two in-bounds xyz corners, max 16 cells per side"},{"preset":"name"},{"stamp":"blueprint ID"},{"spawn":"blueprint ID"},
                 "gizmo_undo"
             ]),
             json!([{"op":"domain","command":"gizmo_undo"}]),
             |world, q| {
+                if q == "bindings" || q["kind"] == "bindings" {
+                    return driver::bindings::<editor_tools::LevelEditorAction>(
+                        world, q,
+                    );
+                }
+                if q == "assets" {
+                    let library =
+                        world.resource::<editor_tools::BlueprintLibrary>();
+                    let vox = world.resource::<VoxelWorld>();
+                    let instances=world.archetypes().iter().flat_map(|a|a.entities()).filter_map(|e|{
+                        let inst=world.get::<VoxelVolumeInstance>(e.id())?;
+                        Some(json!({"name":world.get::<Name>(e.id()).map(Name::as_str),"scale":inst.voxel_scale,"flags":inst.flags,"tint":inst.tint}))
+                    }).take(64).collect::<Vec<_>>();
+                    return Ok(
+                        json!({"presets":world_preset_names(),"instances":instances,"nodes":vox.nodes.len(),"depth":vox.max_depth,
+                        "cached_assets":world.resource::<BlueprintAssetCache>().handles.len(),
+                        "blueprints":library.items.iter().take(64).map(|b|&b.id).collect::<Vec<_>>()}),
+                    );
+                }
+                if let Some(cell) = q.get("voxel") {
+                    let vox = world.resource::<VoxelWorld>();
+                    let xyz: [i32; 3] =
+                        context_test_native::serde_json::from_value(
+                            cell.clone(),
+                        )
+                        .map_err(|_| error(-32602, "expected cell index"))?;
+                    if !xyz.iter().all(|i| (0..1 << vox.max_depth).contains(i))
+                    {
+                        return Err(error(-32602, "outside volume"));
+                    }
+                    return Ok(
+                        json!({"cell":xyz,"material":vox.get_voxel(xyz.into()).map(|m|json!({"rgb":[m.r,m.g,m.b],"metallic":m.metallic,"roughness":m.roughness}))}),
+                    );
+                }
                 if q != "snapshot" {
                     return Err(error(-32602, "expected snapshot"));
                 }
@@ -1717,6 +1753,8 @@ fn serve() {
                 Ok(
                     json!({"hash":format!("0x{:016x}",LevelEditorProbe.state_hash(world)),
                 "tool":format!("{:?}",world.resource::<EditorState>().active_tool),
+                "palette":world.resource::<SavedSvoSlot>().palette_open,
+                "status":world.resource::<SavedSvoSlot>().status,
                 "transform_undo":undo.undo_len(),"transform_redo":undo.redo_len(),
                 "voxel_undo":vox.undo_len(),"voxel_redo":vox.redo_len(),
                 "selected":s.entities.len(),"region":s.voxel_region.map(|(a,b)|[a.to_array(),b.to_array()])}),
@@ -1724,19 +1762,84 @@ fn serve() {
             },
         )
     });
+    // Keep loaded scene assets, then isolate all blueprint writes.
+    use ui_shell::StorageBackend;
+    let source = state.harness.app.world().resource::<AssetStore>();
+    let mut store = AssetStore::new_memory();
+    for uri in source.list_with_extension("blueprints/", "svob") {
+        store.write_bytes(&uri, &source.read_bytes(&uri).unwrap()).unwrap();
+    }
+    state.harness.app.insert_resource(store);
+    let ready_frame = state.harness.frame_count();
     driver::serve(
-        state,
-        |s| &mut s.harness,
-        |s, v| {
+        (state, ready_frame),
+        |s| &mut s.0.harness,
+        |(s, ready_frame), v| {
+            use editor_tools::camera_rig::CameraModeKind;
             use LevelEditorCommand as C;
             let command = match v.as_str() {
                 Some("gizmo_undo") => {
+                    if s.harness.frame_count() != *ready_frame {
+                        return Err("reset before scripted gizmo flow".into());
+                    }
                     run_worked_flow_b(s);
                     return Ok(());
                 },
                 Some("reset") => {
                     reset_to_dynamic_entities(s);
                     return Ok(());
+                },
+                Some("fly") => C::SetCameraMode(CameraModeKind::FreeFly),
+                Some("orbit") => C::SetCameraMode(CameraModeKind::OrbitFocus),
+                Some("ortho") => C::SetCameraMode(CameraModeKind::Orthographic),
+                Some("open_palette") => C::SetPaletteOpen(true),
+                Some("close_palette") => C::SetPaletteOpen(false),
+                Some("fill") => C::SelectionFill,
+                _ if v.get("region").is_some() => {
+                    let [lo, hi]: [[i32; 3]; 2] =
+                        context_test_native::serde_json::from_value(v["region"].clone())
+                            .map_err(|_| "expected two xyz corners")?;
+                    let world = s.harness.app.world_mut();
+                    let size = 1 << world.resource::<VoxelWorld>().max_depth;
+                    if lo.iter().chain(&hi).any(|x| !(0..size).contains(x))
+                        || lo.iter().zip(hi).any(|(a,b)| a.abs_diff(b) >= 16) {
+                        return Err("outside bounded region".into());
+                    }
+                    let mut selection = world.resource_mut::<SelectedEntities>();
+                    selection.clear_entities();
+                    selection.set_voxel_region(lo.into(),hi.into());
+                    s.harness.app.update();
+                    return Ok(());
+                },
+                Some("detach") => C::DetachSelectionToEntity,
+                Some("extract") => {
+                    if s.harness.app.world().resource::<AssetStore>().root_dir().is_some() {
+                        return Err("fixture requires an in-memory asset store".into());
+                    }
+                    C::ExtractBlueprint
+                },
+                _ if v["preset"].is_string() => C::ApplyPreset(
+                    world_preset_names()
+                        .iter()
+                        .position(|name| v["preset"] == *name)
+                        .ok_or("unknown preset")?,
+                ),
+                _ if v["stamp"].is_string() || v["spawn"].is_string() => {
+                    let id = v["stamp"]
+                        .as_str()
+                        .or_else(|| v["spawn"].as_str())
+                        .ok_or("missing blueprint")?;
+                    s.harness
+                        .app
+                        .world()
+                        .resource::<editor_tools::BlueprintLibrary>()
+                        .get(id)
+                        .ok_or("unknown blueprint")?;
+                    if v["stamp"].is_string() {
+                        C::StampBlueprint(id.into())
+                    } else {
+                        C::SpawnBlueprintEntity(id.into())
+                    }
                 },
                 Some("select") => C::SetTool(EditorTool::Select),
                 Some("paint") => C::SetTool(EditorTool::Paint),

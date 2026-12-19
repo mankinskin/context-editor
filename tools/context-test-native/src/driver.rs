@@ -35,11 +35,33 @@ use std::time::{
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    Assert {
+        field: String,
+        equals: Value,
+    },
+    WaitUntil {
+        field: String,
+        equals: Value,
+        max_frames: u32,
+    },
     Frame {
         count: u32,
     },
     Move {
         at: [f32; 2],
+    },
+    Focus {
+        focused: bool,
+    },
+    Text {
+        text: String,
+    },
+    Press {
+        at: [f32; 2],
+        button: MouseButtonKind,
+    },
+    Release {
+        button: MouseButtonKind,
     },
     Click {
         at: [f32; 2],
@@ -168,7 +190,7 @@ pub fn serve<T>(
         let w = harness(&mut state).app.world_mut();
         w.run_schedule(RemoteLast);
         let mut session = w.resource_mut::<Session>();
-        if session.epoch > 0 {
+        if session.epoch > 0 && std::env::var_os("CTX_BRP_OWNED").is_some() {
             return;
         }
         let Some((job, raw)) = session.take() else {
@@ -188,6 +210,7 @@ pub fn run_batch<T>(
     raw: Value,
 ) {
     let mut observations = Vec::new();
+    let mut held = None;
     let start = Instant::now();
     let outcome = (|| -> Result<(), String> {
         let actions = serde_json::from_value::<Vec<Action>>(raw.clone())
@@ -200,7 +223,21 @@ pub fn run_batch<T>(
             if session.cancel {
                 return Err("cancelled".into());
             }
+            match &action {
+                Action::Press { .. }
+                | Action::Click { .. }
+                | Action::Drag { .. }
+                | Action::Focus { .. }
+                    if held.is_some() =>
+                    return Err("release held button first".into()),
+                Action::Release { button } if held != Some(*button) =>
+                    return Err("button not held".into()),
+                _ => {},
+            }
             let frames = match &action {
+                Action::Assert { .. } => 0,
+                Action::WaitUntil { max_frames, .. } => u64::from(*max_frames),
+                Action::Text { .. } => 2,
                 Action::Frame { count } => u64::from(*count),
                 Action::Drag { steps, .. } => u64::from(*steps) + 2,
                 Action::Click { .. } | Action::Key { .. } => 2,
@@ -212,8 +249,24 @@ pub fn run_batch<T>(
                 return Err("batch budget exceeded".into());
             }
             match action {
+                Action::Assert { field, equals } =>
+                    wait_for(h, &field, &equals, 0, start)?,
+                Action::WaitUntil {
+                    field,
+                    equals,
+                    max_frames,
+                } if (1..=64).contains(&max_frames) =>
+                    wait_for(h, &field, &equals, max_frames, start)?,
                 Action::Domain { command } => domain(state, &command)?,
-                other => physical(h, other, start)?,
+                other => {
+                    let next = match &other {
+                        Action::Press { button, .. } => Some(*button),
+                        Action::Release { .. } => None,
+                        _ => held,
+                    };
+                    physical(h, other, start)?;
+                    held = next;
+                },
             }
             let h = harness(state);
             if h.app.world().resource::<Session>().cancel {
@@ -226,11 +279,20 @@ pub fn run_batch<T>(
             }
             let world = h.app.world();
             let query = world.resource::<Session>().query;
-            observations.push(json!({"frame":h.frame_count(),"capture":h.capture_owner(),
+            observations.push(json!({"step":observations.len(),"elapsed_us":start.elapsed().as_micros(),"frame":h.frame_count(),"capture":h.capture_owner(),
                     "snapshot":query(world,&json!("snapshot")).map_err(|e|e.message)?}));
         }
         Ok(())
     })();
+    let outcome = if let Some(button) = held {
+        let cleanup =
+            physical(harness(state), Action::Release { button }, start);
+        outcome
+            .and(cleanup)
+            .and(Err("batch ended with held button".into()))
+    } else {
+        outcome
+    };
     let status = match outcome {
         Ok(()) => json!({"job":job,"status":"done","steps":observations.len()}),
         Err(reason) if reason == "cancelled" =>
@@ -244,6 +306,37 @@ pub fn run_batch<T>(
         .world_mut()
         .resource_mut::<Session>()
         .finish(status, Some(trace));
+}
+
+fn wait_for(
+    h: &mut Harness,
+    field: &str,
+    expected: &Value,
+    frames: u32,
+    start: Instant,
+) -> Result<(), String> {
+    for frame in 0..=frames {
+        let mut session = h.app.world_mut().resource_mut::<Session>();
+        session.expire();
+        if session.cancel {
+            return Err("cancelled".into());
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("batch budget exceeded".into());
+        }
+        let query = session.query;
+        let snapshot =
+            query(h.app.world(), &json!("snapshot")).map_err(|e| e.message)?;
+        let actual = snapshot.get(field).ok_or("unknown snapshot field")?;
+        if expected == actual {
+            return Ok(());
+        }
+        if frame == frames {
+            return Err(format!("predicate failed after {frame} frames: {field} expected {expected}, observed {actual}"));
+        }
+        h.app.update();
+    }
+    unreachable!()
 }
 
 fn physical(
@@ -271,6 +364,48 @@ fn physical(
         Action::Move { at: p } => {
             h.move_cursor(at(p)?).map_err(failure)?;
             h.app.update()
+        },
+        Action::Press { at: p, button } => {
+            h.move_cursor(at(p)?).map_err(failure)?;
+            h.mouse_button(button, ButtonState::Pressed)
+                .map_err(failure)?;
+            h.app.update();
+        },
+        Action::Release { button } => {
+            h.mouse_button(button, ButtonState::Released)
+                .map_err(failure)?;
+            h.app.update();
+        },
+        Action::Focus { focused } => {
+            let window = h.primary_window_entity().map_err(failure)?;
+            let w = h.app.world_mut();
+            w.get_mut::<Window>(window).ok_or("missing window")?.focused =
+                focused;
+            w.write_message(bevy::window::WindowFocused { window, focused });
+            if !focused {
+                w.write_message(bevy::input::keyboard::KeyboardFocusLost);
+            }
+            h.app.update();
+        },
+        Action::Text { text } if (1..=256).contains(&text.len()) => {
+            use bevy::input::keyboard::{
+                KeyboardInput,
+                NativeKeyCode,
+            };
+            let window = h.primary_window_entity().map_err(failure)?;
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                h.app.world_mut().write_message(KeyboardInput {
+                    key_code: KeyCode::Unidentified(
+                        NativeKeyCode::Unidentified,
+                    ),
+                    logical_key: Key::Character(text.as_str().into()),
+                    state,
+                    window,
+                    repeat: false,
+                    text: state.is_pressed().then(|| text.as_str().into()),
+                });
+                h.app.update();
+            }
         },
         Action::Click { at: p, button } => {
             h.click_viewport(at(p)?, button, 0).map_err(failure)?;
@@ -454,4 +589,22 @@ mod tests {
             .pressed(MouseButton::Left));
         assert!(h.capture_owner().is_none());
     }
+}
+
+/// Read the resolved profile so mode switches and overrides are visible.
+pub fn bindings<A: Copy + Eq + Send + Sync + std::fmt::Debug + 'static>(
+    world: &World,
+    req: &Value,
+) -> super::BrpResult {
+    let active = world
+        .get_resource::<kernel_input::ActiveProfile<A>>()
+        .ok_or_else(|| super::error(-32004, "profile unavailable"))?;
+    let profile = &active.profile;
+    let offset = req["offset"].as_u64().unwrap_or(0) as usize;
+    let items=profile.bindings.iter().skip(offset).take(64).map(|b|json!({
+        "action":format!("{:?}",b.action),"chord":format!("{:?}",b.chord),"trigger":format!("{:?}",b.trigger)
+    })).collect::<Vec<_>>();
+    Ok(
+        json!({"profile":profile.id,"total":profile.bindings.len(),"items":items}),
+    )
 }

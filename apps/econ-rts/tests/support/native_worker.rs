@@ -21,10 +21,116 @@ fn query(
     world: &World,
     req: &Value,
 ) -> BrpResult {
+    if req == "bindings" || req["kind"] == "bindings" {
+        return context_test_native::driver::bindings::<
+            econ_rts::keymap::EconRtsAction,
+        >(world, req);
+    }
     let sim = &world.resource::<SimWorldRes>().0;
     let targets = world.resource::<Targets>();
     let control = world.resource::<SimControl>();
+    let cfg = world.resource::<WorldGenConfig>();
+    let origin = world.resource::<FloatingOrigin>();
+    let sel = world.resource::<RtsSelectionState>();
+    if req["kind"] == "pick" {
+        use kernel_test_support::oracle::{
+            ray_march_surface,
+            OracleSurfaceSample,
+        };
+        let bad = || error(-32602, "expected in-viewport logical_px");
+        let px: [f32; 2] = serde_json::from_value(req["logical_px"].clone())
+            .map_err(|_| bad())?;
+        if !(0.0..VIEWPORT_W as f32).contains(&px[0])
+            || !(0.0..VIEWPORT_H as f32).contains(&px[1])
+        {
+            return Err(bad());
+        }
+        let camera = world
+            .archetypes()
+            .iter()
+            .flat_map(|a| a.entities())
+            .map(|e| e.id())
+            .find(|e| world.get::<Camera3d>(*e).is_some())
+            .ok_or_else(bad)?;
+        let ray = world
+            .get::<Camera>(camera)
+            .ok_or_else(bad)?
+            .viewport_to_world(
+                world.get::<GlobalTransform>(camera).ok_or_else(bad)?,
+                px.into(),
+            )
+            .map_err(|_| bad())?;
+        let relative =
+            |v: Vec3| (v - cfg.svo_origin.as_vec3()) * cfg.voxel_scale;
+        let start = relative(ray.origin);
+        let dir = *ray.direction;
+        let geo = cfg.geology();
+        let base = origin.world_origin;
+        let surface = ray_march_surface(start, dir, 256., |p| {
+            let pos = WorldPos {
+                x: base.x + (p.x * FIXED_SCALE as f32).round() as i64,
+                y: base.y + (p.y * FIXED_SCALE as f32).round() as i64,
+                z: base.z + (p.z * FIXED_SCALE as f32).round() as i64,
+            };
+            let s = geo.sample_surface_with_wear(
+                pos,
+                &sim.terrain_edits,
+                &sim.surface_wear,
+            );
+            Some(OracleSurfaceSample {
+                ground_y_m: (s.ground_y - base.y) as f32 / FIXED_SCALE as f32,
+                water_surface_y_m: (s.water_surface_y - base.y) as f32
+                    / FIXED_SCALE as f32,
+                has_water: s.water_depth() > 0,
+            })
+        });
+        let mut hits = Vec::new();
+        for (i, (id, _)) in targets.0.iter().enumerate() {
+            let Some(slot) = sim.entities.slot_of(*id) else {
+                continue;
+            };
+            let bounds = if i == 0 {
+                OracleBounds::Cylinder {
+                    radius: 0.45,
+                    height: 1.8,
+                }
+            } else {
+                OracleBounds::Obb {
+                    half_x: 1.,
+                    half_z: 1.,
+                    height: 4.,
+                }
+            };
+            let c = OracleCandidate {
+                id: to_gen_id(*id),
+                base_center_m: relative(world_pos_to_render_vec3(
+                    sim.entities.positions[slot],
+                    origin,
+                    cfg,
+                )),
+                bounds,
+                yaw_rad: 0.,
+            };
+            if let Some((id, d)) =
+                pick_nearest_candidate(start, dir, &[c], 256.)
+            {
+                hits.push((d, json!({"id":id,"distance_m":d})))
+            }
+        }
+        if let Some((d, water, pos)) = surface {
+            hits.push((d,json!({"surface":if water{"water"}else{"ground"},"distance_m":d,"relative_m":pos.to_array()})))
+        }
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return Ok(
+            json!({"basis":"initial fixture bounds and sampled surface","hits":hits.into_iter().enumerate().map(|(i,(_,mut v))|{v["occluded"]=json!(i>0);v}).collect::<Vec<_>>()}),
+        );
+    }
     match req.as_str() {
+        Some("placement") => Ok(
+            json!({"archetype":sel.placement_archetype.map(|a|a.0),"suitability":sel.placement_suitability.map(|s|s.label()),"error":sel.placement_error,
+            "ghost_m":sel.placement_ghost_world_pos_fp.map(|p|p.to_meters_f64()),"hover":format!("{:?}",sel.hover_pick),"marquee":sel.marquee_start.map(|p|p.to_array()),
+            "origin_m":origin.world_origin.to_meters_f64(),"voxel_m":cfg.voxel_scale,"edits":sim.terrain_edits.ops().len()}),
+        ),
         Some("economy") => {
             let id = targets.0[0].0;
             Ok(
@@ -40,17 +146,24 @@ fn query(
             "worker_1":to_gen_id(targets.0[0].0),"deposit_1":to_gen_id(targets.0[1].0),
         })),
         Some(alias @ ("worker_1" | "deposit_1")) => {
-            let (id, point) = targets.0[usize::from(alias == "deposit_1")];
+            let (id, _) = targets.0[usize::from(alias == "deposit_1")];
             let slot = sim
                 .entities
                 .slot_of(id)
                 .ok_or_else(|| error(-32602, "stale target"))?;
+            let point = world_pos_to_render_vec3(
+                sim.entities.positions[slot],
+                origin,
+                cfg,
+            ) + Vec3::Y
+                * (if alias == "worker_1" { 0.9 } else { 2.0 })
+                / cfg.voxel_scale;
             let vp =
                 HeadlessAppHarness::project_world_to_viewport(world, point)
                     .map_err(|_| error(-32602, "projection failed"))?;
             Ok(
                 json!({"id":to_gen_id(id),"archetype":sim.entities.archetype_ids[slot].0,
-                "position_m":sim.entities.positions[slot].to_meters_f64(),"viewport_px":vp.to_array()}),
+                "control":format!("{:?}",sim.entities.control_modes[slot]),"target_m":sim.entities.move_targets[slot].map(|p|p.to_meters_f64()),"position_m":sim.entities.positions[slot].to_meters_f64(),"viewport_px":vp.to_array()}),
             )
         },
         _ => Err(error(-32602, "unknown query")),
@@ -70,8 +183,8 @@ fn serve() {
             Session::new(
                 "econ-rts",
                 build.into(),
-                json!({"fixture":"econ-rts/worker-harvest","queries":["snapshot","worker_1","deposit_1","economy"],
-          "actions":harvest_actions(),"units":"logical_px","clock":"manual","domain":["pause","step","resume"],"controls":["frame","move","click","drag","key","wheel","edit","domain"]}),
+                json!({"fixture":"econ-rts/worker-harvest","queries":["snapshot","worker_1","deposit_1","economy","placement","pick"],
+          "actions":harvest_actions(),"units":"logical_px","clock":"manual","domain":["pause","step","resume","stockpile","cancel_placement","grid","crater","ledger","select_all","autonomous"],"controls":["frame","move","click","drag","key","wheel","edit","domain"]}),
                 query,
             ),
         )
@@ -90,7 +203,7 @@ fn serve() {
         let world = fixture.harness.app.world_mut();
         world.run_schedule(RemoteLast);
         let mut session = world.resource_mut::<Session>();
-        if session.epoch > 0 {
+        if session.epoch > 0 && std::env::var_os("CTX_BRP_OWNED").is_some() {
             return;
         }
         if let Some((job, actions)) = session.take() {
@@ -101,18 +214,27 @@ fn serve() {
                     |f| &mut f.harness,
                     |f, v| {
                         let app = &mut f.harness.app;
-                        let mut control =
-                            app.world_mut().resource_mut::<SimControl>();
-                        match v.as_str() {
-                            Some("pause") => control.paused = true,
-                            Some("resume") => control.paused = false,
-                            Some("step") if control.paused =>
-                                control.step_once_requested = true,
+                        use econ_rts::interaction::RtsUiCmd as C;
+                        let paused =
+                            app.world().resource::<SimControl>().paused;
+                        let cmd = match v.as_str() {
+                            Some("pause") if !paused => C::TogglePause,
+                            Some("resume") if paused => C::TogglePause,
+                            Some("step") if paused => C::StepOnce,
+                            Some("stockpile") =>
+                                C::StartPlacement(Some(ArchetypeId::STOCKPILE)),
+                            Some("cancel_placement") => C::StartPlacement(None),
+                            Some("grid") => C::ToggleGridSnap,
+                            Some("ledger") => C::ToggleLedger,
+                            Some("crater") => C::ApplyTestCrater,
+                            Some("select_all") => C::SelectAllUnits,
+                            Some("autonomous") => C::ReleaseToAutonomous,
                             _ => return Err(
-                                "expected pause, resume or step while paused"
+                                "unknown command or invalid clock transition"
                                     .into(),
                             ),
-                        }
+                        };
+                        f.handles.cmds.send(cmd);
                         app.update();
                         Ok(())
                     },
@@ -131,6 +253,13 @@ fn serve() {
                     .map_err(|e| e.to_string())
                     .and_then(|actions| fixture.apply(&actions));
             let (out, trace) = match result {
+                _ if fixture
+                    .harness
+                    .app
+                    .world()
+                    .resource::<Session>()
+                    .cancel =>
+                    (json!({"status":"cancelled"}), None),
                 Ok(()) => (
                     json!({"status":"done","hash":fixture.harness.trace.final_state_hash}),
                     Some(json!(fixture.harness.trace)),

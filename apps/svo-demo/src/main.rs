@@ -534,6 +534,13 @@ fn serve() {
         json!([{"op":"domain","command":"normals"}]),
         |world, q| {
             let vox = world.resource::<VoxelWorld>();
+            if q["kind"] == "nodes" {
+                let skip = q["offset"].as_u64().unwrap_or(0) as usize;
+                let rows=vox.nodes.iter().enumerate().skip(skip).take(64).map(|(index,n)|json!({"index":index,"child_pointer":n.child_pointer,"color_data":n.color_data})).collect::<Vec<_>>();
+                return Ok(
+                    json!({"root":vox.root_index,"depth":vox.max_depth,"total":vox.nodes.len(),"items":rows}),
+                );
+            }
             if let Some(cell) = q.get("voxel") {
                 let xyz: [i32; 3] = serde_json::from_value(cell.clone())
                     .map_err(|_| error(-32602, "expected cell index"))?;

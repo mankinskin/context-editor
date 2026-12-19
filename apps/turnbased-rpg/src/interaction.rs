@@ -98,6 +98,11 @@ fn serve() {
             json!(["cycle","focus","move","crater","wall","reset",{"select":"unit index"},{"cursor":"[dx,dz]"}]),
             json!([{"op":"domain","command":"cycle"}]),
             |world, q| {
+                if q == "bindings" || q["kind"] == "bindings" {
+                    return driver::bindings::<keymap::StrategyRpgAction>(
+                        world, q,
+                    );
+                }
                 if q != "snapshot" {
                     return Err(error(-32602, "expected snapshot"));
                 }

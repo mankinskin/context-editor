@@ -192,6 +192,8 @@ fn fail_with_bundle(harness: &HeadlessAppHarness, probe: &EconRtsProbe, reason: 
 }
 
 struct WorkerFixture {
+    #[cfg(all(debug_assertions,feature="e2e-brp", not(target_arch="wasm32")))]
+    handles: econ_rts::EconRtsChannelHandles,
     harness: HeadlessAppHarness,
     probe: EconRtsProbe,
     deposit: SimEntityId,
@@ -466,6 +468,8 @@ fn worker_fixture(configure: impl FnOnce(&mut App)) -> WorkerFixture {
     }
 
     WorkerFixture {
+        #[cfg(all(debug_assertions,feature="e2e-brp", not(target_arch="wasm32")))]
+        handles: _handles,
         harness,
         probe,
         deposit: deposit_1,
@@ -502,6 +506,10 @@ impl WorkerFixture {
         let probe = &self.probe;
         let harness = &mut self.harness;
         for (index, step) in actions.iter().enumerate() {
+            #[cfg(all(debug_assertions,feature="e2e-brp", not(target_arch="wasm32")))]
+            if harness.app.world().get_resource::<context_test_native::Session>().is_some_and(|s|s.cancel) {
+                return Err("cancelled".into());
+            }
             step.validate()
                 .map_err(|e| format!("step {index}: {e:?}"))?;
             match step {

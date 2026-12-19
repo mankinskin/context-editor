@@ -22,6 +22,8 @@ use serde_json::{
 };
 
 pub const QUERIES: &[&str] = &[
+    "schedules",
+    "events",
     "entities",
     "entity",
     "resources",
@@ -90,7 +92,27 @@ fn read(
         items.truncate(limit);
         json!({"items":items,"next":more.then_some(skip+limit)})
     };
-    Ok(match name {
+    let result=match name {
+        "schedules"=>{
+            let schedules=w.get_resource::<bevy::ecs::schedule::Schedules>().ok_or_else(missing)?;
+            let mut rows=schedules.iter().map(|(label,s)|(format!("{label:?}"),s)).collect::<Vec<_>>();
+            rows.sort_by(|a,b|a.0.cmp(&b.0));
+            if let Some(phase)=req["phase"].as_str(){
+                let (_,schedule)=rows.into_iter().find(|(key,_)|key==phase).ok_or_else(invalid)?;
+                let systems=schedule.systems().map_err(|_|missing())?;
+                page(systems.skip(skip).take(limit+1).map(|(_,system)|json!(system.name().to_string())).collect())
+            }else{
+                page(rows.into_iter().skip(skip).take(limit+1).map(|(label,s)|json!({"phase":label,"systems":s.systems_len()})).collect())
+            }
+        }
+        "events"=>{
+            use bevy::input::{mouse::{MouseButtonInput,MouseMotion,MouseWheel},keyboard::KeyboardInput};
+            json!({"frame":w.get_resource::<bevy::diagnostic::FrameCount>().map(|c|c.0),
+                "retained":{"button":w.get_resource::<Messages<MouseButtonInput>>().map(Messages::len),
+                "motion":w.get_resource::<Messages<MouseMotion>>().map(Messages::len),
+                "wheel":w.get_resource::<Messages<MouseWheel>>().map(Messages::len),
+                "key":w.get_resource::<Messages<KeyboardInput>>().map(Messages::len)}})
+        }
         "entities"=>{
             let filter=req["name"].as_str().unwrap_or("");
             page(ids(w).filter(|id|filter.is_empty() || w.get::<Name>(*id).is_some_and(|s|s.as_str().contains(filter)))
@@ -155,5 +177,76 @@ fn read(
             json!({"fps":m.fps,"frame_ms":m.frame_ms,"entities":m.entity_count,"svo_nodes":m.svo_node_count})
         }
         _=>return Err(invalid())
-    })
+    };
+    Ok(result)
+}
+
+pub fn manifest(
+    w: &World,
+    mut capabilities: Value,
+) -> Value {
+    let mut queries = vec!["checkpoint", "diff"];
+    let mut unavailable = json!({"gpu":"headless fixture without renderer","dom":"use browser smoke checks","native_ui":"mock window"});
+    for &q in QUERIES {
+        let supported = match q {
+            "input" => w.contains_resource::<UiInputGate>(),
+            "inspector" => w.contains_resource::<InspectableRegistry>(),
+            "metrics" => w.contains_resource::<FrameMetrics>(),
+            "logs" => w.contains_resource::<LogRingBuffer>(),
+            "ray" | "project" | "camera" =>
+                ids(w).any(|e| w.get::<Camera3d>(e).is_some()),
+            _ => true,
+        };
+        if supported {
+            queries.push(q)
+        } else {
+            unavailable[q] = json!("resource absent from fixture")
+        }
+    }
+    let mut controls = vec![
+        "assert",
+        "wait_until",
+        "frame",
+        "move",
+        "press",
+        "release",
+        "click",
+        "drag",
+        "key",
+        "wheel",
+        "focus",
+        "text",
+        "domain",
+    ];
+    if queries.contains(&"inspector") {
+        controls.push("edit")
+    }
+    let app = w.resource::<Session>().app;
+    let mut extra = vec!["snapshot"];
+    if app != "svo-demo" {
+        extra.push("bindings")
+    }
+    match app {
+        "graph-editor" => extra.push("graph"),
+        "level-editor" => extra.extend(["assets", "voxel"]),
+        "econ-rts" => extra.extend([
+            "economy",
+            "placement",
+            "worker_1",
+            "deposit_1",
+            "pick",
+        ]),
+        "svo-demo" => extra.extend(["nodes", "voxel"]),
+        _ => {},
+    }
+    capabilities["viewport"]=ids(w).find_map(|e|w.get::<Window>(e)).map(|win|json!({"logical_px":[win.width(),win.height()],"dpr":win.scale_factor()})).unwrap_or(Value::Null);
+    capabilities["schedule"] = json!({"inspection":"RemoteLast","input":"before PreUpdate","sample":"after App::update"});
+    capabilities["schema_version"] = json!(1);
+    capabilities["controls"] = json!(controls);
+    capabilities["queries"] = json!(extra);
+    capabilities["unavailable"] = unavailable;
+    capabilities["limits"] =
+        json!({"actions":64,"frames":512,"wall_ms":10000,"page":64});
+    capabilities["kernel_queries"] = json!(queries);
+    capabilities
 }

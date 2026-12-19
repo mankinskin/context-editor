@@ -128,6 +128,11 @@ fn serve() {
             json!(["toggle_layout","toggle_labels","focus","add_node","add_edge","delete_selected","open_palette","close_palette",{"select":"node index"}]),
             json!([{"op":"domain","command":{"select":1}}]),
             |world, q| {
+                if q == "bindings" || q["kind"] == "bindings" {
+                    return driver::bindings::<keymap::GraphEditorAction>(
+                        world, q,
+                    );
+                }
                 let g = world.resource::<GraphWorld>();
                 match q.as_str() {
                     Some("snapshot") => Ok(

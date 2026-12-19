@@ -265,6 +265,7 @@ impl Session {
             let mut child = Command::new(&executable)
                 .current_dir(root())
                 .env("CTX_BRP_KEY", &key)
+                .env("CTX_BRP_OWNED", "1")
                 .args(["--exact", "--ignored", target.entry, "--nocapture"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -299,6 +300,17 @@ impl Session {
                 None,
             )
         };
+        Self::connect(target, executable, hash, addr, key, child).await
+    }
+
+    async fn connect(
+        target: &'static Target,
+        executable: PathBuf,
+        hash: String,
+        addr: SocketAddr,
+        key: String,
+        child: Option<Child>,
+    ) -> Result<Self> {
         if addr.ip() != Ipv4Addr::LOCALHOST || addr.port() == 0 {
             return Err(invalid("loopback endpoint required"));
         }
@@ -487,5 +499,64 @@ pub async fn handle(
                 .replay(session.call("trace", params).await?, req.checkpoint)
                 .await,
         _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "launches external graph fixture"]
+    async fn attached_controller_does_not_own_process() {
+        let target = &TARGETS[2];
+        let (exe, hash) = build(target).await.unwrap();
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes).unwrap();
+        let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let mut host = Command::new(&exe)
+            .current_dir(root())
+            .env("CTX_BRP_KEY", &key)
+            .env_remove("CTX_BRP_OWNED")
+            .args(["--exact", "--ignored", target.entry, "--nocapture"])
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(host.stdout.take().unwrap()).lines();
+        let addr = timeout(Duration::from_secs(20), async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if let Some(addr) = line.strip_prefix("CTX_BRP_READY ") {
+                    return addr.parse::<SocketAddr>().unwrap();
+                }
+            }
+            panic!("host never became ready")
+        })
+        .await
+        .unwrap();
+        let args = |action: &str| {
+            serde_json::from_value(
+                json!({"version":1,"action":action,"job":"j"}),
+            )
+            .unwrap()
+        };
+        for epoch in 0..2 {
+            let session = Session::connect(
+                target,
+                exe.clone(),
+                hash.clone(),
+                addr,
+                key.clone(),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(session.info["epoch"], epoch);
+            let mut slot = Some(session);
+            assert!(handle(&mut slot, args("reset")).await.is_err());
+            handle(&mut slot, args("submit")).await.unwrap();
+            handle(&mut slot, args("stop")).await.unwrap();
+            assert!(host.try_wait().unwrap().is_none());
+        }
+        host.kill().await.unwrap();
     }
 }
