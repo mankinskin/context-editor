@@ -1,9 +1,9 @@
 # 03 — Phased Implementation & Verification Slices
 
-> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4` & `IT-4b` `QA_VERIFIED`; `IT-0`, `IT-5`–`IT-7` `PENDING`**
+> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4` & `IT-4b` `QA_VERIFIED`; `IT-0`, `IT-4c`, `IT-5`–`IT-7` `PENDING`**
 > Part of the [Interaction Testing Track](./README.md). Prioritizes a thin first proof on `econ-rts`, a second-app proof on `level-editor`, regression-free migration of existing suites, Windows-native WSL2 browser execution (`IT-4b`), minimal onboarding of the 3 uncovered apps, and explicit deferral of optional extensions.
 >
-> **Gate A (`G-A1`–`G-A5`) is approved for implementation scope (`2026-12-18`).** `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4`, and `IT-4b` are implemented, contract-reviewed, and `QA_VERIFIED` (see [Slice `IT-4`](#slice-it-4--regression-free-browser-suite-migration-econ-rts--level-editor-qa_verified) and [Slice `IT-4b`](#slice-it-4b--wsl2-windows-native-browser-testing-backend-qa_verified); `IT-4` is not reopened, and `IT-4b` unblocks WSL2 browser validation). **Next action: `IT-5`** (3 uncovered apps onboarding + full `sim-core` bounds audit); optional parallel `IT-0` and follow-on slices `IT-5`–`IT-7` remain **`PENDING`** (see locked dispositions in [README.md](./README.md#gate-a-scope-decisions-approved-2026-12-18)). `G-A5` thresholds remain unhardened; `Gate B-BRP` (`IT-0` Go/No-Go), `Gate B` (`IT-7`), and `Plan 03 P1.7` remain open.
+> **Gate A (`G-A1`–`G-A5`) is approved for implementation scope (`2026-12-18`).** `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4`, and `IT-4b` are implemented, contract-reviewed, and `QA_VERIFIED` (see [Slice `IT-4`](#slice-it-4--regression-free-browser-suite-migration-econ-rts--level-editor-qa_verified) and [Slice `IT-4b`](#slice-it-4b--wsl2-windows-native-browser-testing-backend-qa_verified); `IT-4` is not reopened, and `IT-4b` unblocks WSL2 browser validation). **Next action: `IT-4c`** (Rust behavioral consolidation); optional parallel `IT-0` and follow-on slices `IT-4c`, `IT-5`–`IT-7` remain **`PENDING`** (see locked dispositions in [README.md](./README.md#gate-a-scope-decisions-approved-2026-12-18)). `G-A5` thresholds remain unhardened; `Gate B-BRP` (`IT-0` Go/No-Go), `Gate B` (`IT-7`), and `Plan 03 P1.7` remain open.
 
 ---
 
@@ -28,7 +28,9 @@
                    │                                    │                     │            │                 │
                    │                                    │                     │            │ (unblocks WSL2  │
                    │                                    │                     │            │   browser E2E)  ▼
-                   └──► IT-3  (Second App Proof: level-editor Reuse) ─────────┴────────────┴──► IT-5 (Next: 3 Uncovered Apps
+                   └──► IT-3  (Second App Proof: level-editor Reuse) ─────────┴────────────┴──► IT-4c (Rust consolidation)
+                                                                                                             ▼
+                                                                                                        IT-5 (3 Uncovered Apps
                                                                                                       + Full Bounds Audit)
                                                                                  [IT-5 headless/bounds work & IT-0 unaffected]
 
@@ -37,7 +39,7 @@
 
 *Sequencing & Parallelism Policy (`G-A4` & `G-A2`):*
 - **Immediate First Proof (`IT-1a`):** Starts immediately after Gate A implementation scope approval **without waiting for `Plan 03 P1.7` browser revalidation, L4 human playtest repeat, slow browser suites, or `IT-0`/BRP**, building the Shared Rust Test API (scenarios, 3-level interaction, probes, traces) that `tools/context-test-mcp` wraps.
-- **Completed Browser Slice (`IT-4b` Before `IT-5`, `QA_VERIFIED`):** `IT-4b` depended on `IT-2` and `IT-4` (without reopening `IT-4`) and preceded `IT-5`. With `IT-4b` `QA_VERIFIED`, WSL2 browser validation is unblocked and **`IT-5`** is the next slice (independent headless/bounds work and parallel `IT-0` remain unaffected).
+- **Completed Browser Slice (`IT-4b` Before `IT-5`, `QA_VERIFIED`):** `IT-4b` depended on `IT-2` and `IT-4` (without reopening `IT-4`) and preceded `IT-5`. With `IT-4b` `QA_VERIFIED`, WSL2 browser validation is unblocked and **`IT-4c`** is the next slice (independent headless/bounds work and parallel `IT-0` remain unaffected).
 - **Parallelism & Narrow Serialization:** Test-only `econ-rts` work (`apps/econ-rts/tests/**`, non-overlapping helpers) and non-overlapping crates/apps (`kernel-test-support`, optional `kernel-test-driver`, `level-editor`, `tools/xtask`) run in parallel with `P1.7`. Coordinate/serialize **only actual competing file writes** (e.g., overlapping edits in `apps/econ-rts/src/**` or `apps/econ-rts/e2e/**`) and **concurrent competing workspace/Trunk builds**.
 - **Unchanged `P1.7` Obligations & No Automatic Full Reruns:** All `Plan 03 P1.7` gates remain active and unchanged; adding test-only instrumentation or harnesses runs targeted verification and does **not** trigger an automatic full browser/slow suite rerun.
 - **`IT-0` Optional & Parallel:** `G-A2`/`IT-0` has zero dependency to start `IT-1a` or `IT-1b`; its Go/No-Go outcome selects the native backend (Candidate B allowlisted BRP vs. Candidate C narrow loopback/stdio fallback) inside `tools/context-test-mcp` in `IT-6`.
@@ -251,7 +253,7 @@
 
 ## Slice `IT-4b` — WSL2 Windows-Native Browser Testing Backend *(`QA_VERIFIED`)*
 
-- **Status:** **`QA_VERIFIED`** — all verification criteria met including `git diff --check` after EOF whitespace repair (approved at `6e3c522`, living specs reconciled; does **not** reopen `IT-4`). WSL2 browser blocker is removed — **next action: `IT-5`**.
+- **Status:** **`QA_VERIFIED`** — all verification criteria met including `git diff --check` after EOF whitespace repair (approved at `6e3c522`, living specs reconciled; does **not** reopen `IT-4`). WSL2 browser blocker is removed — **next action: `IT-4c`**.
 - **QA Verification Record (`VERDICT: PASS`; concise measured evidence):**
   - **Rust, JS, Spec Health & Diff Checks:** `25` Rust `xtask` tests (`cargo test -p xtask`) and `cargo check -p xtask --tests` passed; `18` JS tests passed (`0` skipped); `16` specs healthy (`issues_count=0`); `git diff --check` clean after EOF whitespace repair.
   - **Windows Host Preflight:** Windows `10.0.26300` x64 Node/npm with isolated Playwright `1.62.1` and Chromium `151.0.7922.34` passed NVIDIA Blackwell `deviceVerified` non-fallback hardware WebGPU preflight in both headed and `E2E_HEADLESS=1` modes.
@@ -283,10 +285,35 @@
 
 ---
 
+<a id="it-4c"></a>
+## Slice `IT-4c` — Rust behavioral consolidation and retirement of the RTS JavaScript suite
+
+**Approved 2026-12-19 · PENDING · Depends on IT-1b, IT-2, IT-3 and IT-4b.** The verified IT-4 migration provides the comparison baseline. This slice changes the ongoing coverage contract for `econ-rts`. Review the level editor separately.
+
+Keep reusable input, frame synchronization, targeting and independent geometry in `crates/kernel-test-support`. Keep RTS fixtures, probes and gameplay assertions in `apps/econ-rts/tests`. New gameplay scenarios should run headlessly without JavaScript changes. IT-6 can reuse the same Rust interfaces.
+
+| Step | Work and evidence |
+|---|---|
+| IT-4c.1 | Map each assertion in `apps/econ-rts/e2e/verify-behavioral.mjs` to an existing or proposed named test. Record W1–W7 timings, including opt-in W7, host, build and cache state. |
+| IT-4c.2 | Compare the JS oracle with the Rust oracle and extend only missing reusable capabilities. Drive the real input systems through `HeadlessAppHarness`. Derive expectations independently of production picking and hover results. |
+| IT-4c.3 | Move camera projection, badge anchoring, terrain occlusion, boundary and overlap checks into Rust. Preserve 100 seeded picks, all target classes, at least 99 exact selections and 100% nearest-occluder accuracy with nonzero overlap cases. Exercise both existing DPR settings. |
+| IT-4c.4 | Extend the valley and harvest tests for uncovered workflows, marquee and five-unit cap, contextual orders, progression, HUD and ledger state, strategic and possessed placement, pause/resume and invalid placement invariants. Check state through probes after input. |
+| IT-4c.5 | Retain a small Playwright suite for boot, fingerprint and hardware WebGPU health, JS/WASM/GPU errors, real pointer selection and orders, canvas scaling, DOM controls and same-frame badge alignment within 2 CSS pixels during camera movement. Keep native/WASM parity for P0 with and without camera input and both P1 scenarios. Rust owns fixtures and expected hashes. |
+| IT-4c.6 | Update `tools/xtask` nodes, aliases, dependencies, fingerprints, timeouts, integration tests, Windows bridge invocation, specs and run instructions. Document each former W-node's replacement and the reduction in real-browser stress coverage. |
+| IT-4c.7 | Verify the replacements side by side, then delete `apps/econ-rts/e2e/verify-behavioral.mjs` and its JS oracle. Recheck the runner after deletion and remove stale active references. |
+
+**Exit criteria**
+
+- Every prior assertion has a recorded disposition and passing replacement. Distinguish Rust coverage from actual browser evidence. The seeded Rust suite replaces exhaustive browser sampling and cannot certify DOM event delivery.
+- Run the focused Rust suites, `cargo test -p xtask`, `cargo xtask test --headless-only`, isolation checks and the full hardware browser path. Require passing integration checks on the supported WSL2 backend with zero runtime errors. Blocked or unavailable checks leave the slice pending.
+- Record comparable cold and warm timings before and after migration, separating headless, browser and total time. Report coverage changes alongside timings. No new performance threshold is assumed.
+
+---
+
 ## Slice `IT-5` — Minimal Onboarding of 3 Uncovered Apps & Full Canonical Bounds Audit
 
 - **Owner:** Editor & UI Engineer (`graph-editor`, `svo-demo`) + Simulation & Gameplay Engineer (`turnbased-rpg`, `sim-core`)
-- **Dependencies:** `IT-2`, `IT-3`, and `IT-4b` for WSL2 browser validation *(independent `sim-core` bounds audit and headless Rust tests in `IT-5` do not wait on `IT-4b`)*
+- **Dependencies:** `IT-2`, `IT-3`, and `IT-4c` for browser onboarding (using `IT-4b` on WSL2) *(independent `sim-core` bounds audit and headless Rust tests in `IT-5` do not wait on `IT-4b` or `IT-4c`)*
 - **Candidate `WRITE_SCOPE`:** `crates/sim-core/src/picking.rs`, `apps/{graph-editor,turnbased-rpg,svo-demo}/{tests,e2e}/**`
 - **Deliverables:**
   1. Expand `crates/sim-core/src/picking.rs::canonical_archetype_pick_bounds_match_procedural_volumes` to assert bounds & origin alignment for **all** `(ArchetypeId, stage)` entries in `build_all_stage_volumes()` and wire `cargo test -p sim-core --features bevy` as a mandatory DAG L1 node.
