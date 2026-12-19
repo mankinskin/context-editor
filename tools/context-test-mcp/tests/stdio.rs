@@ -239,3 +239,100 @@ fn native_worker() {
     drop(client);
     assert!(child.wait().unwrap().success());
 }
+
+fn native(
+    client: &mut Client,
+    id: &mut u32,
+    args: Value,
+) -> Value {
+    *id += 1;
+    let mut args = args;
+    args["version"] = json!(1);
+    let response = client.request(
+        *id,
+        "tools/call",
+        json!({"name":"native_session","arguments":args}),
+    );
+    let data = response["result"]["structuredContent"].clone();
+    assert!(!data.is_null(), "{args}: {response}");
+    data
+}
+
+fn wait_job(
+    call: &mut impl FnMut(Value) -> Value,
+    job: &str,
+) -> Value {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let reply = call(json!({"action":"status","job":job}));
+        if reply["status"] != "queued" {
+            return reply;
+        }
+        assert!(std::time::Instant::now() < deadline, "{job} timed out");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "launches explicit native fixtures"]
+fn native_apps() {
+    let (mut child, mut client) = connect();
+    let mut seq = 10;
+    for (fixture, check, expected) in [
+        ("graph-editor/sample-graph", "selected", json!(1)),
+        ("turnbased-rpg/battlefield", "active", json!(1)),
+        ("svo-demo/showcase", "view", json!(1)),
+        ("level-editor/dynamic-entities", "selected", Value::Null),
+    ] {
+        eprintln!("checking {fixture}");
+        let mut call = |args| native(&mut client, &mut seq, args);
+        let info = call(json!({"action":"launch","fixture":fixture}));
+        assert_eq!(info["capabilities"]["fixture"], fixture);
+        let before = call(json!({"action":"inspect"}));
+        let page = call(
+            json!({"action":"inspect","query":{"kind":"entities","limit":1}}),
+        );
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        let id = &page["items"][0]["entity"];
+        let detail = call(
+            json!({"action":"inspect","query":{"kind":"entity","entity":id}}),
+        );
+        assert_eq!(&detail["entity"], id);
+        assert!(detail["components"].is_array());
+        for q in ["resources", "camera"] {
+            assert!(call(json!({"action":"inspect","query":q})).is_object());
+        }
+        let ray = call(
+            json!({"action":"inspect","query":{"kind":"ray","logical_px":[640,360]}}),
+        );
+        assert_eq!(ray["direction"].as_array().unwrap().len(), 3);
+        assert_eq!(before, call(json!({"action":"inspect"})));
+        let ack = call(json!({"action":"submit","job":"primary"}));
+        assert_eq!(ack["status"], "queued");
+        let done = wait_job(&mut call, "primary");
+        assert_eq!(done["status"], "done", "{done}");
+        let after = call(json!({"action":"inspect"}));
+        if !expected.is_null() {
+            assert_eq!(after[check], expected, "{fixture}")
+        }
+        let trace = call(json!({"action":"trace","job":"primary"}));
+        assert_eq!(trace["steps"][0]["snapshot"], after);
+        let invalid = call(
+            json!({"action":"submit","job":"invalid","actions":[{"op":"frame","count":999999}]}),
+        );
+        assert_eq!(invalid["status"], "queued");
+        let failed = wait_job(&mut call, "invalid");
+        assert_eq!(failed["status"], "failed", "{failed}");
+        assert_eq!(failed["step"], 0);
+        assert_eq!(after, call(json!({"action":"inspect"})));
+        if fixture.starts_with("graph-") {
+            let reset = call(json!({"action":"reset"}));
+            assert_ne!(reset["scope"], info["scope"]);
+            assert_eq!(before, call(json!({"action":"inspect"})));
+        }
+        assert_eq!(call(json!({"action":"stop"}))["status"], "detached");
+    }
+    drop(client);
+    assert!(child.wait().unwrap().success());
+}

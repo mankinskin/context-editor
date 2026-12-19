@@ -60,13 +60,16 @@ pub struct CommandArgs {
     pub version: u32,
     pub action: Action,
     pub job: Option<String>,
-    pub query: Option<String>,
+    pub query: Option<Value>,
+    pub fixture: Option<String>,
+    pub actions: Option<Vec<Value>>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Launch,
+    Reset,
     Attach,
     Inspect,
     Submit,
@@ -82,7 +85,51 @@ fn invalid(msg: &'static str) -> ErrorData {
     ErrorData::invalid_params(msg, None)
 }
 
+struct Target {
+    fixture: &'static str,
+    app: &'static str,
+    binary: &'static str,
+    entry: &'static str,
+}
+const TARGETS: &[Target] = &[
+    Target {
+        fixture: "econ-rts/worker-harvest",
+        app: "econ-rts",
+        binary: "worker_harvest_proof",
+        entry: "native_worker::serve",
+    },
+    Target {
+        fixture: "level-editor/dynamic-entities",
+        app: "level-editor",
+        binary: "level_editor_gizmo_undo",
+        entry: "serve",
+    },
+    Target {
+        fixture: "graph-editor/sample-graph",
+        app: "graph-editor",
+        binary: "graph-editor",
+        entry: "interaction::serve",
+    },
+    Target {
+        fixture: "turnbased-rpg/battlefield",
+        app: "turnbased-rpg",
+        binary: "turnbased-rpg",
+        entry: "interaction::serve",
+    },
+    Target {
+        fixture: "svo-demo/showcase",
+        app: "svo-demo",
+        binary: "svo-demo",
+        entry: "serve",
+    },
+];
+
+pub fn fixtures() -> Vec<&'static str> {
+    TARGETS.iter().map(|t| t.fixture).collect()
+}
+
 pub struct Session {
+    target: &'static Target,
     child: Option<Child>,
     executable: PathBuf,
     addr: SocketAddr,
@@ -91,7 +138,7 @@ pub struct Session {
     lease: Value,
 }
 
-async fn build() -> Result<(PathBuf, String)> {
+async fn build(target: &Target) -> Result<(PathBuf, String)> {
     let config = FingerprintConfig::for_target(
         "native-interaction",
         "dev",
@@ -108,11 +155,15 @@ async fn build() -> Result<(PathBuf, String)> {
             "test",
             "--locked",
             "-p",
-            "econ-rts",
+            target.app,
             "--features",
             "e2e-brp",
-            "--test",
-            "worker_harvest_proof",
+            if target.binary == target.app {
+                "--bin"
+            } else {
+                "--test"
+            },
+            target.binary,
             "--no-run",
             "--message-format=json-render-diagnostics",
         ])
@@ -129,10 +180,11 @@ async fn build() -> Result<(PathBuf, String)> {
         .split(|b| *b == b'\n')
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
         .find(|v| {
-            v["target"]["name"] == "worker_harvest_proof"
+            v["target"]["name"] == target.binary
+                && v["profile"]["test"] == true
                 && v["executable"].is_string()
         })
-        .ok_or_else(|| internal("worker host was not built"))?;
+        .ok_or_else(|| internal("fixture host was not built"))?;
     Ok((PathBuf::from(path["executable"].as_str().unwrap()), hash))
 }
 
@@ -185,10 +237,14 @@ impl Session {
         .map_err(|_| internal("BRP deadline exceeded"))?
     }
 
-    async fn open(owned: bool) -> Result<Self> {
-        let (executable, hash) = timeout(Duration::from_secs(600), build())
-            .await
-            .map_err(internal)??;
+    async fn open(
+        owned: bool,
+        target: &'static Target,
+    ) -> Result<Self> {
+        let (executable, hash) =
+            timeout(Duration::from_secs(600), build(target))
+                .await
+                .map_err(internal)??;
         let (addr, key, child) = if owned {
             let mut random = [0; 32];
             getrandom::fill(&mut random).map_err(internal)?;
@@ -197,12 +253,7 @@ impl Session {
             let mut child = Command::new(&executable)
                 .current_dir(root())
                 .env("CTX_BRP_KEY", &key)
-                .args([
-                    "--exact",
-                    "--ignored",
-                    "native_worker::serve",
-                    "--nocapture",
-                ])
+                .args(["--exact", "--ignored", target.entry, "--nocapture"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .kill_on_drop(true)
@@ -240,6 +291,7 @@ impl Session {
             return Err(invalid("loopback endpoint required"));
         }
         let mut session = Self {
+            target,
             addr,
             key,
             child,
@@ -250,8 +302,8 @@ impl Session {
         let info = session.call("discover", json!({})).await?;
         if info["version"] != VERSION
             || info["build"] != hash
-            || info["app"] != "econ-rts"
-            || info["capabilities"]["fixture"] != "econ-rts/worker-harvest"
+            || info["app"] != target.app
+            || info["capabilities"]["fixture"] != target.fixture
         {
             return Err(invalid("incompatible host, fixture or build"));
         }
@@ -315,9 +367,30 @@ pub async fn handle(
         if slot.is_some() {
             return Err(invalid("stop current session first"));
         }
-        let session = Session::open(req.action == Launch).await?;
+        let name = req.fixture.as_deref().unwrap_or(TARGETS[0].fixture);
+        let target = TARGETS
+            .iter()
+            .find(|t| t.fixture == name)
+            .ok_or_else(|| invalid("unknown fixture"))?;
+        let session = Session::open(req.action == Launch, target).await?;
         let info = session.info.clone();
         *slot = Some(session);
+        return Ok(info);
+    }
+    if req.action == Reset {
+        let session =
+            slot.as_ref().ok_or_else(|| invalid("no active session"))?;
+        if session.child.is_none() {
+            return Err(invalid("reset requires an owned fixture"));
+        }
+        let target = session.target;
+        let mut old = slot.take().unwrap();
+        if let Some(mut child) = old.child.take() {
+            child.kill().await.map_err(internal)?;
+        }
+        let new = Session::open(true, target).await?;
+        let info = new.info.clone();
+        *slot = Some(new);
         return Ok(info);
     }
     if req.action == Stop {
@@ -356,12 +429,21 @@ pub async fn handle(
         session.lease = r["lease"].clone();
     }
     let params = json!({"job":job});
-    match req.action{
-        Submit=>session.call("submit",json!({"job":job,"actions":session.info["capabilities"]["actions"]})).await,
-        Status=>session.call("status",params).await,
-        Cancel=>session.call("cancel",params).await,
-        Trace=>session.call("trace",params).await,
-        Replay=>session.replay(session.call("trace",params).await?).await,
-        _=>unreachable!()
+    let actions = req
+        .actions
+        .map(Value::Array)
+        .unwrap_or_else(|| session.info["capabilities"]["actions"].clone());
+    match req.action {
+        Submit =>
+            session
+                .call("submit", json!({"job":job,"actions":actions}))
+                .await,
+        Status => session.call("status", params).await,
+        Cancel => session.call("cancel", params).await,
+        Trace => session.call("trace", params).await,
+        Replay if session.target.app != "econ-rts" =>
+            Err(invalid("serialized replay unavailable for this fixture")),
+        Replay => session.replay(session.call("trace", params).await?).await,
+        _ => unreachable!(),
     }
 }

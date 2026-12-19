@@ -41,3 +41,11 @@ web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "L
 
 [dev-dependencies]
 kernel-test-support = { path = "../../crates/kernel-test-support" }
+
+[features]
+e2e-brp = ["dep:context-test-native"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.context-test-native]
+path = "../../tools/context-test-native"
+optional = true
+features = ["e2e-brp"]

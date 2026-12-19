@@ -2318,6 +2318,7 @@ name = "context-test-native"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "bevy",
  "bevy_app",
  "bevy_ecs",
  "bevy_remote",
@@ -2325,6 +2326,10 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "kernel-input",
+ "kernel-introspect",
+ "kernel-test-support",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -4335,6 +4340,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "camera-rig",
+ "context-test-native",
  "diagram-render",
  "dioxus",
  "futures-timer",
@@ -5303,6 +5309,7 @@ dependencies = [
  "bevy",
  "bevy_ecs",
  "bevy_rapier3d",
+ "context-test-native",
  "diagram-render",
  "dioxus",
  "editor-tools",
@@ -8339,6 +8346,7 @@ name = "svo-demo"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "context-test-native",
  "dioxus",
  "futures-timer",
  "getrandom 0.3.4",
@@ -8954,6 +8962,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "camera-rig",
+ "context-test-native",
  "diagram-render",
  "dioxus",
  "futures-timer",

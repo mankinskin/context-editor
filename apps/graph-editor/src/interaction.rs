@@ -6,7 +6,9 @@ use kernel_test_support::{
     ScenarioDescriptor,
 };
 
-fn fixture() -> (HeadlessAppHarness, GraphBridge) {
+fn fixture(
+    configure: impl FnOnce(&mut App)
+) -> (HeadlessAppHarness, GraphBridge) {
     let (state, handle) = ui_state_channel(GraphSnapshot::default());
     let (commands, sender) = ui_command_channel();
     let mut app = App::new();
@@ -14,6 +16,7 @@ fn fixture() -> (HeadlessAppHarness, GraphBridge) {
     app.init_resource::<diagram_render::DiagramDrawBuffer>();
     app.init_asset::<StandardMaterial>();
     install_scene(&mut app, state, commands);
+    configure(&mut app);
     app.update();
     app.update();
     let scenario = ScenarioDescriptor {
@@ -39,7 +42,7 @@ fn sample_graph() {
     use graph::GraphWorld;
     use kernel_input::UiInputGate;
     use kernel_introspect::SelectedEntities;
-    let (mut h, bridge) = fixture();
+    let (mut h, bridge) = fixture(|_| {});
     bridge.cmds.send(GraphCmd::SetPaletteOpen(true));
     h.app.update();
     assert!(bridge.state.snapshot().palette_open);
@@ -105,4 +108,72 @@ fn sample_graph() {
         }
         assert!(h.capture_owner().is_none());
     }
+}
+
+#[test]
+#[cfg(all(debug_assertions, feature = "e2e-brp", not(target_arch = "wasm32")))]
+#[ignore = "requires explicit authenticated local controller"]
+fn serve() {
+    use context_test_native::{
+        driver,
+        error,
+        serde_json::json,
+    };
+    use graph::GraphWorld;
+    let state = fixture(|app| {
+        driver::configure(
+            app,
+            option_env!("CTX_BUILD_FINGERPRINT"),
+            "graph-editor/sample-graph",
+            json!(["toggle_layout","toggle_labels","focus","add_node","add_edge","delete_selected","open_palette","close_palette",{"select":"node index"}]),
+            json!([{"op":"domain","command":{"select":1}}]),
+            |world, q| {
+                let g = world.resource::<GraphWorld>();
+                match q.as_str() {
+                    Some("snapshot") => Ok(
+                        json!({"nodes":g.labels.len(),"edges":g.edges.len(),"selected":g.selected,
+                    "palette":g.palette_open,"running":world.resource::<GraphSimConfig>().sim_running}),
+                    ),
+                    Some("graph") => Ok(
+                        json!({"labels":g.labels,"positions":g.positions.iter().map(|p|p.to_array()).collect::<Vec<_>>(),"edges":g.edges}),
+                    ),
+                    _ => Err(error(-32602, "unknown graph query")),
+                }
+            },
+        )
+    });
+    driver::serve(
+        state,
+        |s| &mut s.0,
+        |(h, bridge), v| {
+            let cmd = match v.as_str() {
+                Some("toggle_layout") => GraphCmd::ToggleSim,
+                Some("toggle_labels") => GraphCmd::ToggleLabels,
+                Some("focus") => GraphCmd::FocusSelected,
+                Some("add_node") => GraphCmd::AddNode,
+                Some("add_edge") => GraphCmd::AddEdge,
+                Some("delete_selected") => GraphCmd::DeleteSelected,
+                Some("open_palette") => GraphCmd::SetPaletteOpen(true),
+                Some("close_palette") => GraphCmd::SetPaletteOpen(false),
+                _ => {
+                    let i =
+                        v["select"].as_u64().ok_or("expected graph command")?
+                            as usize;
+                    if i >= h
+                        .app
+                        .world()
+                        .resource::<GraphWorld>()
+                        .positions
+                        .len()
+                    {
+                        return Err("unknown node".into());
+                    }
+                    GraphCmd::SelectNode(i)
+                },
+            };
+            bridge.cmds.send(cmd);
+            h.app.update();
+            Ok(())
+        },
+    );
 }

@@ -1,15 +1,33 @@
 use super::*;
-use bevy_remote::{BrpMessage, BrpRequest, BrpResponse, BrpSender};
-use http_body_util::{BodyExt, Full, Limited};
+use bevy_remote::{
+    BrpMessage,
+    BrpRequest,
+    BrpResponse,
+    BrpSender,
+};
+use http_body_util::{
+    BodyExt,
+    Full,
+    Limited,
+};
 use hyper::{
-    body::{Bytes, Incoming},
+    body::{
+        Bytes,
+        Incoming,
+    },
     service::service_fn,
-    Request, Response, StatusCode,
+    Request,
+    Response,
+    StatusCode,
 };
 use hyper_util::rt::TokioIo;
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::{
+        Ipv4Addr,
+        SocketAddr,
+        TcpListener,
+    },
     thread,
 };
 use tokio::sync::oneshot;
@@ -32,8 +50,14 @@ impl Drop for Endpoint {
     }
 }
 
-pub fn listen(world: &World, key: String) -> io::Result<Endpoint> {
-    if !allowed(world) || key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+pub fn listen(
+    world: &World,
+    key: String,
+) -> io::Result<Endpoint> {
+    if !allowed(world)
+        || key.len() != 64
+        || !key.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return Err(io::Error::other("invalid registry or local session key"));
     }
     let sender = (**world.resource::<BrpSender>()).clone();
@@ -94,15 +118,19 @@ async fn serve(
     if req.method() != hyper::Method::POST
         || req.uri().path() != "/"
         || h.contains_key("origin")
-        || h.get("host").and_then(|v| v.to_str().ok()) != Some(&addr.to_string())
-        || h.get("authorization").and_then(|v| v.to_str().ok()) != Some(&format!("Bearer {key}"))
+        || h.get("host").and_then(|v| v.to_str().ok())
+            != Some(&addr.to_string())
+        || h.get("authorization").and_then(|v| v.to_str().ok())
+            != Some(&format!("Bearer {key}"))
     {
         return reject(StatusCode::FORBIDDEN);
     }
-    let Ok(body) = Limited::new(req.into_body(), MAX_BYTES).collect().await else {
+    let Ok(body) = Limited::new(req.into_body(), MAX_BYTES).collect().await
+    else {
         return reject(StatusCode::PAYLOAD_TOO_LARGE);
     };
-    let Ok(call) = serde_json::from_slice::<BrpRequest>(&body.to_bytes()) else {
+    let Ok(call) = serde_json::from_slice::<BrpRequest>(&body.to_bytes())
+    else {
         return reject(StatusCode::BAD_REQUEST);
     };
     if call.jsonrpc != "2.0" || call.id.is_none() {

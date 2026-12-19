@@ -505,3 +505,99 @@ mod interaction {
         assert!(app.world().resource::<OrbitRig>().angle > angle);
     }
 }
+
+#[test]
+#[cfg(all(debug_assertions, feature = "e2e-brp", not(target_arch = "wasm32")))]
+#[ignore = "requires explicit authenticated local controller"]
+fn serve() {
+    use context_test_native::{
+        driver,
+        error,
+        serde_json::{
+            self,
+            json,
+        },
+        support::*,
+    };
+    let (world, stats) = build_showcase_scene();
+    let (ui, handle) = ui_state_channel(DemoSnapshot::default());
+    let (commands, sender) = ui_command_channel();
+    let mut app = App::new();
+    app.add_plugins(HeadlessCorePlugins::default());
+    app.init_resource::<UiInputState>();
+    install_demo(&mut app, world, stats, ui, commands);
+    driver::configure(
+        &mut app,
+        option_env!("CTX_BUILD_FINGERPRINT"),
+        "svo-demo/showcase",
+        json!(["lit","normals","depth","steps","lod_view",{"lod":"bool","orbit":"bool","shadow":"bool","reflection":"bool"}]),
+        json!([{"op":"domain","command":"normals"}]),
+        |world, q| {
+            let vox = world.resource::<VoxelWorld>();
+            if let Some(cell) = q.get("voxel") {
+                let xyz: [i32; 3] = serde_json::from_value(cell.clone())
+                    .map_err(|_| error(-32602, "expected cell index"))?;
+                if !xyz.iter().all(|i| (0..1 << vox.max_depth).contains(i)) {
+                    return Err(error(-32602, "outside volume"));
+                }
+                return Ok(
+                    json!({"cell":xyz,"material":vox.get_voxel(xyz.into()).map(|m|json!({
+                        "rgb":[m.r,m.g,m.b],"roughness":m.roughness,"metallic":m.metallic,"sdf":m.sdf_type
+                    }))}),
+                );
+            }
+            if q != "snapshot" {
+                return Err(error(-32602, "expected snapshot or voxel"));
+            }
+            let rig = world.resource::<OrbitRig>();
+            let settings = world.resource::<VoxelRenderSettings>();
+            Ok(
+                json!({"nodes":vox.nodes.len(),"depth":vox.max_depth,"raw_bytes":rig.stats.raw_bytes(),
+                "dag_bytes":rig.stats.dag_bytes(),"view":settings.debug_view_mode as u32,"orbit":rig.enabled,
+                "angle":rig.angle,"lod":settings.lod_enabled,"shadows":settings.shadow_rays,"reflections":settings.reflection_rays}),
+            )
+        },
+    );
+    app.update();
+    let scenario = ScenarioDescriptor {
+        id: "svo-demo/showcase".into(),
+        app: "svo-demo".into(),
+        fixture: "showcase".into(),
+        seed: 0,
+        viewport: Default::default(),
+        required_capabilities: vec![],
+        diagnostic_channels: vec![],
+    };
+    let state = (
+        HeadlessAppHarness::new(app, scenario, 0),
+        DemoBridge {
+            state: handle,
+            cmds: sender,
+        },
+    );
+    driver::serve(
+        state,
+        |s| &mut s.0,
+        |(h, b), v| {
+            let cmd = match v.as_str() {
+                Some("lit") => DemoCmd::SetViewMode(0),
+                Some("normals") => DemoCmd::SetViewMode(1),
+                Some("depth") => DemoCmd::SetViewMode(2),
+                Some("steps") => DemoCmd::SetViewMode(3),
+                Some("lod_view") => DemoCmd::SetViewMode(4),
+                _ if v["lod"].is_boolean() =>
+                    DemoCmd::SetLodEnabled(v["lod"] == true),
+                _ if v["orbit"].is_boolean() =>
+                    DemoCmd::SetOrbit(v["orbit"] == true),
+                _ if v["shadow"].is_boolean() =>
+                    DemoCmd::SetShadowRays(v["shadow"] == true),
+                _ if v["reflection"].is_boolean() =>
+                    DemoCmd::SetReflectionRays(v["reflection"] == true),
+                _ => return Err("unknown demo command".into()),
+            };
+            b.cmds.send(cmd);
+            h.app.update();
+            Ok(())
+        },
+    );
+}

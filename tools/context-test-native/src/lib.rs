@@ -1,14 +1,39 @@
-#![cfg(all(debug_assertions, feature = "e2e-brp", not(target_arch = "wasm32")))]
+#![cfg(all(
+    debug_assertions,
+    feature = "e2e-brp",
+    not(target_arch = "wasm32")
+))]
 //! Native opt-in bridge. HTTP owns no World references. Bevy dispatches
 //! provider calls at RemoteLast and queues control requests for the driver.
 use bevy_app::App;
 use bevy_ecs::prelude::*;
-pub use bevy_remote::{BrpError, BrpResult, RemoteLast};
-use bevy_remote::{RemoteMethodSystemId, RemoteMethods, RemotePlugin};
-use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+pub use bevy_remote::{
+    BrpError,
+    BrpResult,
+    RemoteLast,
+};
+use bevy_remote::{
+    RemoteMethodSystemId,
+    RemoteMethods,
+    RemotePlugin,
+};
+use serde_json::{
+    json,
+    Value,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
+pub mod driver;
 mod http;
-pub use http::{listen, Endpoint};
+pub use kernel_test_support as support;
+mod inspect;
+pub use http::{
+    listen,
+    Endpoint,
+};
+pub use serde_json;
 
 const METHODS: &[&str] = &[
     "ctx_e2e/discover",
@@ -21,7 +46,10 @@ const METHODS: &[&str] = &[
     "ctx_e2e/trace",
 ];
 
-pub fn error(code: i16, message: &str) -> BrpError {
+pub fn error(
+    code: i16,
+    message: &str,
+) -> BrpError {
     BrpError {
         code,
         message: message.into(),
@@ -36,6 +64,7 @@ pub fn nonce() -> String {
 
 #[derive(Resource)]
 pub struct Session {
+    scope: String,
     pub app: &'static str,
     pub build: String,
     pub epoch: u64,
@@ -58,6 +87,7 @@ impl Session {
         query: fn(&World, &Value) -> BrpResult,
     ) -> Self {
         Self {
+            scope: nonce(),
             app,
             build,
             epoch: 0,
@@ -97,7 +127,11 @@ impl Session {
         self.active = true;
         Some(job)
     }
-    pub fn finish(&mut self, result: Value, trace: Option<Value>) {
+    pub fn finish(
+        &mut self,
+        result: Value,
+        trace: Option<Value>,
+    ) {
         if let Some((_, _, out)) = &mut self.last {
             *out = result;
             self.trace = trace;
@@ -107,21 +141,29 @@ impl Session {
     }
 }
 
-fn dispatch(world: &mut World, method: &str, params: Value) -> BrpResult {
+fn dispatch(
+    world: &mut World,
+    method: &str,
+    params: Value,
+) -> BrpResult {
     let mut s = world.resource_mut::<Session>();
     s.expire();
     if method == "ctx_e2e/discover" {
         return Ok(
             json!({"version":1,"app":s.app,"build":s.build,"epoch":s.epoch,
-            "methods":METHODS,"capabilities":s.capabilities,"lease_ms":s.lease_duration.as_millis()}),
+            "kernel_queries":inspect::QUERIES, "scope":s.scope, "methods":METHODS,"capabilities":s.capabilities,"lease_ms":s.lease_duration.as_millis()}),
         );
     }
-    if params["version"] != 1 || params["build"] != s.build || params["epoch"] != s.epoch {
+    if params["version"] != 1
+        || params["build"] != s.build
+        || params["epoch"] != s.epoch
+    {
         return Err(error(-32602, "incompatible version, build or epoch"));
     }
     if method == "ctx_e2e/query" {
         let query = s.query;
-        return query(world, &params["query"]);
+        return inspect::query(world, &params["query"])
+            .unwrap_or_else(|| query(world, &params["query"]));
     }
     if method == "ctx_e2e/acquire" {
         if s.lease.is_some() || s.active {
@@ -149,11 +191,15 @@ fn dispatch(world: &mut World, method: &str, params: Value) -> BrpResult {
     if let Some((key, request, result)) = &s.last {
         if key == id {
             match method {
-                "ctx_e2e/submit" if request != &params["actions"] => {
-                    return Err(error(-32602, "conflicting retry"))
-                }
-                "ctx_e2e/status" | "ctx_e2e/submit" => return Ok(result.clone()),
-                "ctx_e2e/trace" => return s.trace.clone().ok_or_else(|| error(-32003, "no trace")),
+                "ctx_e2e/submit" if request != &params["actions"] =>
+                    return Err(error(-32602, "conflicting retry")),
+                "ctx_e2e/status" | "ctx_e2e/submit" =>
+                    return Ok(result.clone()),
+                "ctx_e2e/trace" =>
+                    return s
+                        .trace
+                        .clone()
+                        .ok_or_else(|| error(-32003, "no trace")),
                 "ctx_e2e/cancel" => {
                     if s.pending.is_some() {
                         s.pending = None;
@@ -162,8 +208,8 @@ fn dispatch(world: &mut World, method: &str, params: Value) -> BrpResult {
                         s.cancel = true;
                     }
                     return Ok(json!({"cancel_requested":true}));
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
     }
@@ -199,7 +245,10 @@ fn allowed(world: &World) -> bool {
         matches!((r.get(name),id),(Some(RemoteMethodSystemId::Instant(x)),RemoteMethodSystemId::Instant(y)) if x==y))
 }
 
-pub fn install(app: &mut App, session: Session) {
+pub fn install(
+    app: &mut App,
+    session: Session,
+) {
     let mut plugin = RemotePlugin::default();
     for &method in METHODS {
         plugin = plugin.with_method(

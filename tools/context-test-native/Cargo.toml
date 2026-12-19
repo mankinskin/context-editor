@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = []
-e2e-brp = ["dep:bevy_remote", "dep:bevy_app", "dep:bevy_ecs", "dep:async-channel", "dep:serde_json", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:getrandom"]
+e2e-brp = ["dep:bevy", "dep:kernel-test-support", "dep:kernel-introspect", "dep:kernel-input", "dep:serde", "dep:bevy_remote", "dep:bevy_app", "dep:bevy_ecs", "dep:async-channel", "dep:serde_json", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:getrandom"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bevy_remote = { version = "=0.18.1", default-features = false, optional = true }
@@ -19,3 +19,9 @@ hyper = { version = "1", features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"], optional = true }
+
+bevy = { version = "0.18", default-features = false, optional = true }
+kernel-test-support = { path = "../../crates/kernel-test-support", optional = true }
+kernel-introspect = { path = "../../crates/kernel-introspect", optional = true }
+kernel-input = { path = "../../crates/kernel-input", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }

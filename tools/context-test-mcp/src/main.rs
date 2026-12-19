@@ -75,7 +75,7 @@ fn catalog() -> Value {
         .filter(|n| n.is_browser_execution() && !n.opt_in)
         .map(|n| json!({"id":n.id,"description":n.description}))
         .collect();
-    json!({"version":VERSION,"scenarios":scenarios,"browser":browser,"native_attach":true,"native_fixtures":["econ-rts/worker-harvest"]})
+    json!({"version":VERSION,"scenarios":scenarios,"browser":browser,"native_attach":true,"native_fixtures":native::fixtures()})
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -222,7 +222,7 @@ struct Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Control the native worker-harvest fixture. Launch or attach, inspect snapshot, worker_1 or deposit_1, submit the fixture actions with a job ID, then status, trace, replay or stop."
+        description = "Launch or attach a discovered fixture, inspect snapshot or kernel state, submit declared actions with a job ID, then status, cancel, trace, reset or stop. Worker harvest also supports replay."
     )]
     async fn native_session(
         &self,

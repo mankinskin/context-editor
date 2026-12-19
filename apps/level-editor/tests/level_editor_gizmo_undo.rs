@@ -617,6 +617,10 @@ struct LevelEditorHarnessBundle {
 }
 
 fn build_dynamic_entities_harness(id: &str) -> LevelEditorHarnessBundle {
+    build_fixture(id, |_| {})
+}
+
+fn build_fixture(id: &str, configure: impl FnOnce(&mut App)) -> LevelEditorHarnessBundle {
     assert!(
         editor_bridge_is_uninitialized(),
         "EDITOR_BRIDGE OnceLock must remain uninitialized in headless tests"
@@ -630,6 +634,7 @@ fn build_dynamic_entities_harness(id: &str) -> LevelEditorHarnessBundle {
         fixed_frame_dt: Duration::from_millis(50),
     });
     configure_level_editor_core(&mut app, channels, true);
+    configure(&mut app);
 
     let dyn_idx = preset_index("Dynamic Entities");
     app.world_mut()
@@ -1665,5 +1670,92 @@ fn level_editor_dynamic_entities_five_ordering_shuffle() {
     let store = AssetStore::new_memory();
     assert!(
         load_volume_asset_from_store(&store, "blueprints/missing.svob").is_err()
+    );
+}
+
+#[test]
+#[cfg(all(debug_assertions, feature = "e2e-brp", not(target_arch = "wasm32")))]
+#[ignore = "requires explicit authenticated local controller"]
+fn serve() {
+    use context_test_native::{
+        driver,
+        error,
+        serde_json::json,
+    };
+    let _guard = lock_global_state();
+    let fixture = "level-editor/dynamic-entities";
+    let state = build_fixture(fixture, |app| {
+        driver::configure(
+            app,
+            option_env!("CTX_BUILD_FINGERPRINT"),
+            fixture,
+            json!([
+                "select",
+                "paint",
+                "carve",
+                "translate",
+                "rotate",
+                "scale",
+                "undo",
+                "redo",
+                "copy",
+                "paste",
+                "bake",
+                "step",
+                "crater",
+                "reset",
+                "gizmo_undo"
+            ]),
+            json!([{"op":"domain","command":"gizmo_undo"}]),
+            |world, q| {
+                if q != "snapshot" {
+                    return Err(error(-32602, "expected snapshot"));
+                }
+                let undo = world.resource::<TransformUndoStack>();
+                let vox = world.resource::<VoxelUndoStack>();
+                let s = world.resource::<SelectedEntities>();
+                Ok(
+                    json!({"hash":format!("0x{:016x}",LevelEditorProbe.state_hash(world)),
+                "tool":format!("{:?}",world.resource::<EditorState>().active_tool),
+                "transform_undo":undo.undo_len(),"transform_redo":undo.redo_len(),
+                "voxel_undo":vox.undo_len(),"voxel_redo":vox.redo_len(),
+                "selected":s.entities.len(),"region":s.voxel_region.map(|(a,b)|[a.to_array(),b.to_array()])}),
+                )
+            },
+        )
+    });
+    driver::serve(
+        state,
+        |s| &mut s.harness,
+        |s, v| {
+            use LevelEditorCommand as C;
+            let command = match v.as_str() {
+                Some("gizmo_undo") => {
+                    run_worked_flow_b(s);
+                    return Ok(());
+                },
+                Some("reset") => {
+                    reset_to_dynamic_entities(s);
+                    return Ok(());
+                },
+                Some("select") => C::SetTool(EditorTool::Select),
+                Some("paint") => C::SetTool(EditorTool::Paint),
+                Some("carve") => C::SetTool(EditorTool::Carve),
+                Some("translate") => C::SetGizmoMode(GizmoMode::Translate),
+                Some("rotate") => C::SetGizmoMode(GizmoMode::Rotate),
+                Some("scale") => C::SetGizmoMode(GizmoMode::Scale),
+                Some("undo") => C::Undo,
+                Some("redo") => C::Redo,
+                Some("copy") => C::SelectionCopy,
+                Some("paste") => C::SelectionPaste,
+                Some("bake") => C::BakeSelectedEntityToWorld,
+                Some("step") => C::SimStepOnce,
+                Some("crater") => C::SimSpawnCrater,
+                _ => return Err("unknown level editor command".into()),
+            };
+            s.handles.cmds.send(command);
+            s.harness.app.update();
+            Ok(())
+        },
     );
 }
