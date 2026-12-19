@@ -9,6 +9,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   HARDWARE_GPU_REQUIRED_MARKER,
+  LOOPBACK_UNREACHABLE_MARKER,
+  WIN_TOOLING_REQUIRED_MARKER,
   assertHardwareWebGpu,
   ensureXvfb,
   launchBrowser,
@@ -98,23 +100,48 @@ async function waitForBevyFrames(page, afterFrame, count, description, timeout =
   return readE2eSnapshot(page);
 }
 
-function loadNativeLockstepHashes() {
-  const cachePath = process.env.CTX_LOCKSTEP_CACHE_FILE;
+export function loadNativeLockstepHashes(env = process.env) {
+  const cachePath = env.CTX_LOCKSTEP_CACHE_FILE;
+  const noCargoFallback =
+    process.platform === 'win32' || env.CTX_NO_CARGO_LOCKSTEP_FALLBACK === '1';
+
   if (cachePath && existsSync(cachePath)) {
-    const payload = JSON.parse(readFileSync(cachePath, 'utf8'));
+    let payload;
+    try {
+      payload = JSON.parse(readFileSync(cachePath, 'utf8'));
+    } catch (err) {
+      if (noCargoFallback) {
+        throw new Error(
+          `LOCKSTEP_CACHE_INVALID: malformed JSON in CTX_LOCKSTEP_CACHE_FILE (${cachePath}): ${err.message} (cargo fallback disabled on Windows)`,
+        );
+      }
+      payload = null;
+    }
     const scenarios = payload?.scenarios ?? {};
     const p0 = scenarios.p0_canonical_lockstep;
     const s01 = scenarios['01_bootstrap_loop'];
     const s02 = scenarios['02_depletion_and_farming'];
-    if (
-      /^0x[0-9a-f]{16}$/i.test(p0 ?? '')
-      && /^0x[0-9a-f]{16}$/i.test(s01 ?? '')
-      && /^0x[0-9a-f]{16}$/i.test(s02 ?? '')
-    ) {
+    const valid =
+      payload &&
+      typeof payload === 'object' &&
+      (payload.schema_version === undefined || payload.schema_version === 1) &&
+      /^0x[0-9a-f]{16}$/i.test(p0 ?? '') &&
+      /^0x[0-9a-f]{16}$/i.test(s01 ?? '') &&
+      /^0x[0-9a-f]{16}$/i.test(s02 ?? '');
+    if (valid) {
       assert.equal(p0, EXPECTED_NATIVE_HASH, 'cached Native P0 lockstep hash fixture');
       log(`using cached T2 lockstep hashes from ${cachePath} (0 p0_lockstep_hash spawns)`);
       return { nativeHash: p0, s01NativeHash: s01, s02NativeHash: s02 };
     }
+    if (noCargoFallback) {
+      throw new Error(
+        `LOCKSTEP_CACHE_INVALID: missing or invalid lockstep scenario hashes in ${cachePath} (cargo fallback disabled on Windows)`,
+      );
+    }
+  } else if (noCargoFallback) {
+    throw new Error(
+      `LOCKSTEP_CACHE_INVALID: CTX_LOCKSTEP_CACHE_FILE ${cachePath ? `not found (${cachePath})` : 'is unset'} (cargo fallback disabled on Windows)`,
+    );
   }
 
   log('running `cargo run --quiet -p sim-core --example p0_lockstep_hash -- --scenario all`');
@@ -2128,14 +2155,14 @@ function parseArguments() {
     else if (arg.startsWith('--url=')) parsed.url = arg.slice('--url='.length);
     else if (arg === '--group') {
       const name = args[++i];
-      if (!name) throw new Error('--group requires one named group');
-      if (parsed.group) throw new Error('select one --group per invocation; groups run independently');
+      if (!name) throw new Error('INVALID_CLI: --group requires one named group');
+      if (parsed.group) throw new Error('INVALID_CLI: select one --group per invocation; groups run independently');
       if (!Object.hasOwn(INTERACTION_GROUPS, name)) {
-        throw new Error(`unknown interaction group "${name}"; use --list to see available groups`);
+        throw new Error(`INVALID_CLI: unknown interaction group "${name}"; use --list to see available groups`);
       }
       parsed.group = name;
     } else {
-      throw new Error(`unknown argument "${arg}"; use --help for usage`);
+      throw new Error(`INVALID_CLI: unknown argument "${arg}"; use --help for usage`);
     }
   }
   return parsed;
@@ -2263,6 +2290,7 @@ async function main() {
           path.join(APP_DIR, 'dist'),
           expectedFingerprint,
           e2eSnapshot.build_fingerprint,
+          { checkSidecar: !options.url },
         );
       }
       await waitForBevyFrames(page, e2eSnapshot.frame, 5, 'initial app boot');
@@ -2322,12 +2350,27 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  const msg = String(err?.message ?? err);
-  console.error(`[econ-rts-e2e] FAIL: ${err.stack ?? msg}`);
-  process.exitCode = msg.includes('STALE_FINGERPRINT:')
-    ? 4
-    : msg.includes(HARDWARE_GPU_REQUIRED_MARKER)
-      ? 3
-      : 1;
-});
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]).toLowerCase() ===
+    path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
+
+if (isMain) {
+  main().catch((err) => {
+    const msg = String(err?.message ?? err);
+    console.error(`[econ-rts-e2e] FAIL: ${err.stack ?? msg}`);
+    if (msg.includes('INVALID_CLI:')) {
+      process.exitCode = 2;
+    } else if (msg.includes('STALE_FINGERPRINT:')) {
+      process.exitCode = 4;
+    } else if (
+      msg.includes(WIN_TOOLING_REQUIRED_MARKER) ||
+      msg.includes(LOOPBACK_UNREACHABLE_MARKER) ||
+      msg.includes(HARDWARE_GPU_REQUIRED_MARKER)
+    ) {
+      process.exitCode = 3;
+    } else {
+      process.exitCode = 1;
+    }
+  });
+}

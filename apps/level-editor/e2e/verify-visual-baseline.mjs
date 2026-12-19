@@ -32,6 +32,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   HARDWARE_GPU_REQUIRED_MARKER,
+  LOOPBACK_UNREACHABLE_MARKER,
+  WIN_TOOLING_REQUIRED_MARKER,
   assertHardwareWebGpu,
   ensureXvfb,
   launchBrowser,
@@ -155,12 +157,14 @@ function fail(message, code = null) {
     code ??
     (text.includes('STALE_FINGERPRINT:')
       ? 4
-      : text.includes(HARDWARE_GPU_REQUIRED_MARKER)
+      : text.includes(HARDWARE_GPU_REQUIRED_MARKER) ||
+          text.includes(WIN_TOOLING_REQUIRED_MARKER) ||
+          text.includes(LOOPBACK_UNREACHABLE_MARKER)
         ? 3
         : text.includes('INVALID_CLI:')
           ? 2
           : 1);
-  if (inferred === 4 || inferred === 3 || !process.exitCode) {
+  if (inferred === 4 || inferred === 3 || inferred === 2 || !process.exitCode) {
     process.exitCode = inferred;
   }
 }
@@ -252,7 +256,9 @@ async function bootstrapApp(page, expectedFingerprint, hasLocalDist) {
     45_000,
   );
   if (hasLocalDist || expectedFingerprint) {
-    verifyBuildFingerprint(path.join(SANDBOX_APP_DIR, 'dist'), expectedFingerprint, snap.build_fingerprint);
+    verifyBuildFingerprint(path.join(SANDBOX_APP_DIR, 'dist'), expectedFingerprint, snap.build_fingerprint, {
+      checkSidecar: hasLocalDist,
+    });
   }
   await waitForEditorFrames(page, snap.frame, 2, 'initial app boot');
   return { canvas, snap: await readSnapshot(page) };

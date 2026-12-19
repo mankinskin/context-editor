@@ -16,9 +16,21 @@ import {
   formatHardwareGpuError,
   installWebGpuHardwareGuard,
 } from '../../../../crates/ui-shell/src/gpu-policy.mjs';
+import {
+  DEFAULT_WORKSPACE_ROOT,
+  LOOPBACK_UNREACHABLE_MARKER,
+  WIN_TOOLING_REQUIRED_MARKER,
+  formatLoopbackUnreachableError,
+  importWindowsPlaywrightTest,
+  installWinStdinEofCleanup,
+  recordWinRunnerPidIfRequested,
+  verifyLoopbackReachable,
+} from './win-tooling.mjs';
 
 export {
   HARDWARE_GPU_REQUIRED_MARKER,
+  LOOPBACK_UNREACHABLE_MARKER,
+  WIN_TOOLING_REQUIRED_MARKER,
   classifyWebGpuAdapter,
   evaluateWebGpuAdapter,
   formatHardwareGpuError,
@@ -26,6 +38,16 @@ export {
 };
 
 const verifiedBrowsers = new WeakMap();
+const activeBrowsers = new Set();
+
+async function closeAllActiveBrowsers() {
+  const browsers = [...activeBrowsers];
+  activeBrowsers.clear();
+  await Promise.allSettled(browsers.map((b) => b.close().catch(() => {})));
+}
+
+recordWinRunnerPidIfRequested();
+installWinStdinEofCleanup(closeAllActiveBrowsers);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -104,7 +126,25 @@ export function verifyBuildFingerprint(
   distDir,
   expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null,
   runtimeFingerprint = null,
+  options = {},
 ) {
+  const checkSidecar = options.checkSidecar !== false;
+  if (!checkSidecar) {
+    if (expectedFingerprint) {
+      if (!runtimeFingerprint) {
+        throw new Error(
+          `STALE_FINGERPRINT: missing runtime build_fingerprint (expected ${expectedFingerprint})`,
+        );
+      }
+      if (runtimeFingerprint !== expectedFingerprint) {
+        throw new Error(
+          `STALE_FINGERPRINT: runtime build_fingerprint=${runtimeFingerprint} != expected=${expectedFingerprint}`,
+        );
+      }
+    }
+    return null;
+  }
+
   const meta = readBuildFingerprint(distDir);
   if (!expectedFingerprint) {
     if (meta?.build_fingerprint && runtimeFingerprint && meta.build_fingerprint !== runtimeFingerprint) {
@@ -186,6 +226,9 @@ export async function startServer({
   expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null,
 }) {
   if (url) {
+    if (process.platform === 'win32' || process.env.CTX_WIN_RUNNER === '1') {
+      await verifyLoopbackReachable(url);
+    }
     return { url, close: async () => {} };
   }
 
@@ -244,6 +287,7 @@ export async function startServer({
     url: servedUrl,
     close: () =>
       new Promise((resolve) => {
+        server.closeAllConnections?.();
         server.close(() => resolve());
       }),
   };
@@ -270,14 +314,30 @@ export function getBrowserLaunchOptions(baseEnv = process.env) {
 
 /**
  * Launch Playwright Chromium configured for hardware-only WebGPU with reduced process fan-out.
+ * On Windows (`win32`), resolves Playwright strictly from the isolated Windows dependency
+ * directory without ever falling back to Linux/repo `node_modules`.
  */
 export async function launchBrowser() {
-  const { chromium } = await import('@playwright/test');
-  return chromium.launch(getBrowserLaunchOptions());
+  const pw =
+    process.platform === 'win32'
+      ? await importWindowsPlaywrightTest({ workspaceRoot: DEFAULT_WORKSPACE_ROOT })
+      : await import('@playwright/test');
+  const browser = await pw.chromium.launch(getBrowserLaunchOptions());
+  activeBrowsers.add(browser);
+  browser.once('disconnected', () => {
+    activeBrowsers.delete(browser);
+  });
+  return browser;
 }
 
 function normalizeHardwareGpuError(err) {
   const raw = err?.message ?? String(err);
+  if (
+    raw.includes(WIN_TOOLING_REQUIRED_MARKER) ||
+    raw.includes(LOOPBACK_UNREACHABLE_MARKER)
+  ) {
+    return err instanceof Error ? err : new Error(raw);
+  }
   const idx = raw.indexOf(HARDWARE_GPU_REQUIRED_MARKER);
   if (idx >= 0) {
     const line = raw.slice(idx).split(/\r?\n/)[0].trim();
@@ -314,6 +374,7 @@ export async function startLoopbackProbeServer() {
     url: `http://127.0.0.1:${addr.port}/`,
     close: () =>
       new Promise((resolve) => {
+        server.closeAllConnections?.();
         server.close(() => resolve());
       }),
   };
@@ -452,7 +513,18 @@ export async function probeBrowserHardwareGpu(browser, options = {}) {
     await installLoopbackOnlyNetworkGuard(context, rejectRouteFailure);
     const page = await context.newPage();
     const probePromise = (async () => {
-      await page.goto(probeUrl, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+      try {
+        await page.goto(probeUrl, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+      } catch (err) {
+        if (options.probeUrl) {
+          throw new Error(
+            formatLoopbackUnreachableError(
+              `Chromium navigation to WSL2 loopback probe ${probeUrl} failed: ${err?.message ?? String(err)}`,
+            ),
+          );
+        }
+        throw err;
+      }
       return probePageHardwareWebGpu(page);
     })();
     probePromise.catch(() => {});

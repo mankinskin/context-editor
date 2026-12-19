@@ -16,6 +16,7 @@ use std::{
 use xtask::{
     dag::{
         execute_dag,
+        BrowserBackend,
         CacheFlag,
         Capability,
         DagGraph,
@@ -487,11 +488,14 @@ fn visual_baseline_script_fails_closed_without_update_when_baseline_missing() {
         e2e_dir.join("verify-visual-baseline.mjs"),
     )
     .unwrap();
-    fs::copy(
-        workspace_root.join("apps/level-editor/e2e/lib/harness.mjs"),
-        lib_dir.join("harness.mjs"),
-    )
-    .unwrap();
+    for entry in
+        fs::read_dir(workspace_root.join("apps/level-editor/e2e/lib")).unwrap()
+    {
+        let entry = entry.unwrap();
+        if entry.path().is_file() {
+            fs::copy(entry.path(), lib_dir.join(entry.file_name())).unwrap();
+        }
+    }
     let gpu_policy_src = workspace_root.join("crates/ui-shell/src/gpu-policy.mjs");
     if gpu_policy_src.is_file() {
         fs::copy(gpu_policy_src, gpu_policy_dir.join("gpu-policy.mjs")).unwrap();
@@ -589,6 +593,7 @@ fn workspace_executor_fingerprints_keyed_by_target_and_triple_never_alias() {
             update_baselines: false,
             timeout: Duration::from_secs(30),
             timeout_explicit: false,
+            browser_backend: BrowserBackend::Local,
             hardware_probe: None,
         },
         CapabilitySet::probe(workspace_root),
@@ -1049,6 +1054,7 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
             update_baselines: false,
             timeout: Duration::from_secs(300),
             timeout_explicit: false,
+            browser_backend: BrowserBackend::Local,
             hardware_probe: None,
         },
         caps.clone(),
@@ -1076,6 +1082,7 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
             update_baselines: false,
             timeout: Duration::from_secs(900),
             timeout_explicit: true,
+            browser_backend: BrowserBackend::Local,
             hardware_probe: None,
         },
         caps.clone(),
@@ -1094,6 +1101,7 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
             update_baselines: false,
             timeout: Duration::from_secs(15),
             timeout_explicit: true,
+            browser_backend: BrowserBackend::Local,
             hardware_probe: None,
         },
         caps,
@@ -1212,6 +1220,7 @@ impl MockXtaskEnv {
             ),
             ("apps/econ-rts/index.html", "<html>econ-rts</html>\n"),
             ("apps/econ-rts/src/main.rs", "fn main() {}\n"),
+            ("apps/econ-rts/e2e/verify-boot.mjs", "// econ boot v1\n"),
             ("apps/econ-rts/e2e/verify-lockstep.mjs", "// lockstep v1\n"),
             (
                 "apps/econ-rts/e2e/verify-behavioral.mjs",
@@ -1498,6 +1507,18 @@ exit 0
             cmd.env(k, v);
         }
         cmd.output().expect("failed to run xtask binary")
+    }
+
+    fn run_xtask_local(
+        &self,
+        args: &[&str],
+        extra_env: &[(&str, &str)],
+    ) -> std::process::Output {
+        let mut full = Vec::with_capacity(args.len() + 2);
+        full.extend_from_slice(args);
+        full.push("--browser-backend");
+        full.push("local");
+        self.run_xtask(&full, extra_env)
     }
 
     fn read_results_json(&self) -> serde_json::Value {
@@ -1985,7 +2006,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     let receipts_dir = env.ws.join("target/xtask-cache/browser-receipts");
 
     // 1. Cold run of W4 (closure: B2, W1, W4) under DISPLAY=:99: probe runs ONCE, W1 & W4 write receipts.
-    let out1 = env.run_xtask(
+    let out1 = env.run_xtask_local(
         &["test", "--filter", "W4", "--no-rebuild"],
         &[("DISPLAY", ":99")],
     );
@@ -2025,7 +2046,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     //    probe runs ONCE, ZERO browser launches, both W1 & W4 reuse receipts, report stays free of display/paths!
     env.clear_logs();
     env.set_probe_mode("ok_noisy");
-    let out2 = env.run_xtask(
+    let out2 = env.run_xtask_local(
         &["test", "--filter", "W4", "--no-rebuild"],
         &[("DISPLAY", ":100")],
     );
@@ -2066,7 +2087,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     //    DISPLAY=:102 with W1/W4 reused and ONLY W3 live, followed by full W1+W3+W4 hit!
     env.clear_logs();
     env.set_fail_pattern("picking");
-    let out_fail = env.run_xtask(
+    let out_fail = env.run_xtask_local(
         &["test", "--filter", "W3,W4", "--no-rebuild"],
         &[("DISPLAY", ":101")],
     );
@@ -2077,7 +2098,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
 
     env.clear_logs();
     env.set_fail_pattern("");
-    let out_resume = env.run_xtask(
+    let out_resume = env.run_xtask_local(
         &["test", "--filter", "W3,W4", "--no-rebuild"],
         &[("DISPLAY", ":102")],
     );
@@ -2086,7 +2107,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     assert!(receipts_dir.join("W3.json").is_file());
 
     env.clear_logs();
-    let out_full_hit = env.run_xtask(
+    let out_full_hit = env.run_xtask_local(
         &["test", "--filter", "W3,W4", "--no-rebuild"],
         &[("DISPLAY", ":103")],
     );
@@ -2101,7 +2122,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     //    invalidates old receipts BEFORE execution, so a forced failure leaves no stale pass!
     env.clear_logs();
     env.set_fail_pattern("orders");
-    let out_force_fail = env.run_xtask(&["test", "--filter", "W4", "--force-rerun"], &[]);
+    let out_force_fail = env.run_xtask_local(&["test", "--filter", "W4", "--force-rerun"], &[]);
     assert_eq!(out_force_fail.status.code(), Some(1));
     assert_eq!(
         env.read_log_lines("trunk_calls.log").len(),
@@ -2117,14 +2138,14 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     // Subsequent normal run MUST execute W4 live (no stale receipt reuse!)
     env.clear_logs();
     env.set_fail_pattern("");
-    let out_after_fail = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let out_after_fail = env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(out_after_fail.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 1); // W1 reused, W4 live
 
     // 5. Corrupt & non-PASS receipts are rejected and re-run live
     env.clear_logs();
     fs::write(receipts_dir.join("W4.json"), "{not-valid-json").unwrap();
-    let out_corrupt = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let out_corrupt = env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(out_corrupt.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 1);
 
@@ -2137,7 +2158,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
         serde_json::to_string(&non_pass).unwrap(),
     )
     .unwrap();
-    let out_non_pass = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let out_non_pass = env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(out_non_pass.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 1);
 
@@ -2145,7 +2166,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     //    (a) dist bytes modified without updating sidecar
     env.clear_logs();
     fs::write(env.ws.join("apps/econ-rts/dist/app.wasm"), "tampered-bytes").unwrap();
-    let out_dist = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let out_dist = env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(out_dist.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 2); // Both W1 & W4 invalidated!
 
@@ -2156,20 +2177,20 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
         "export const HARNESS_VERSION = 2;\n",
     )
     .unwrap();
-    let out_harness = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let out_harness = env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(out_harness.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
 
     //    (c) fresh probe result changed (different GPU, or headless/xvfb switch)
     env.clear_logs();
     env.set_probe_mode("gpu2");
-    let out_gpu2 = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let out_gpu2 = env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(out_gpu2.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
 
     env.clear_logs();
     env.set_probe_mode("headless");
-    let out_headless = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let out_headless = env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(out_headless.status.code(), Some(0));
     assert_eq!(
         env.read_log_lines("browser_calls.log").len(),
@@ -2186,13 +2207,14 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
         "{\"browsers\":[{\"name\":\"chromium\",\"revision\":\"1199\"}]}\n",
     )
     .unwrap();
-    let out_pw = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let out_pw =
+        env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(out_pw.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
 
     //    (e) legitimate GPU/E2E env vars invalidate receipts (E2E_HEADLESS, VK_ICD_FILENAMES)
     env.clear_logs();
-    let out_env = env.run_xtask(
+    let out_env = env.run_xtask_local(
         &["test", "--filter", "W4", "--no-rebuild"],
         &[("E2E_HEADLESS", "0")],
     );
@@ -2200,7 +2222,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
 
     env.clear_logs();
-    let out_vk = env.run_xtask(
+    let out_vk = env.run_xtask_local(
         &["test", "--filter", "W4", "--no-rebuild"],
         &[(
             "VK_ICD_FILENAMES",
@@ -2212,7 +2234,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
 
     //    (f) W2 host lockstep evidence change invalidates W2 receipt (and never runs duplicate cargo lockstep!)
     env.clear_logs();
-    let out_w2_cold = env.run_xtask(&["test", "--filter", "W2", "--no-rebuild"], &[]);
+    let out_w2_cold = env.run_xtask_local(&["test", "--filter", "W2", "--no-rebuild"], &[]);
     assert_eq!(out_w2_cold.status.code(), Some(0));
     assert!(receipts_dir.join("W2.json").is_file());
     assert!(
@@ -2227,13 +2249,13 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     );
 
     env.clear_logs();
-    let out_w2_hit = env.run_xtask(&["test", "--filter", "W2", "--no-rebuild"], &[]);
+    let out_w2_hit = env.run_xtask_local(&["test", "--filter", "W2", "--no-rebuild"], &[]);
     assert_eq!(out_w2_hit.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 0); // W1 + W2 both reused
 
     env.clear_logs();
     env.prepare_lockstep_cache("hash_v2_changed");
-    let out_w2_inv = env.run_xtask(&["test", "--filter", "W2", "--no-rebuild"], &[]);
+    let out_w2_inv = env.run_xtask_local(&["test", "--filter", "W2", "--no-rebuild"], &[]);
     assert_eq!(out_w2_inv.status.code(), Some(0));
     assert_eq!(env.read_log_lines("browser_calls.log").len(), 1); // W1 reused, W2 invalidated!
 
@@ -2244,7 +2266,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
         "export const GPU_POLICY = 'v2-changed';\n",
     )
     .unwrap();
-    let out_stale = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let out_stale = env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(
         out_stale.status.code(),
         Some(4),
@@ -2257,12 +2279,12 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
 
     // 7. Always-live exclusions: W7 (stress), L4 (visual), and --update NEVER write or reuse receipts!
     env.clear_logs();
-    let out_w7_1 = env.run_xtask(&["test", "--filter", "W7", "--no-rebuild"], &[]);
+    let out_w7_1 = env.run_xtask_local(&["test", "--filter", "W7", "--no-rebuild"], &[]);
     assert_eq!(out_w7_1.status.code(), Some(0));
     assert!(!receipts_dir.join("W7.json").exists());
 
     env.clear_logs();
-    let out_w7_2 = env.run_xtask(&["test", "--filter", "W7", "--no-rebuild"], &[]);
+    let out_w7_2 = env.run_xtask_local(&["test", "--filter", "W7", "--no-rebuild"], &[]);
     assert_eq!(out_w7_2.status.code(), Some(0));
     assert_eq!(
         env.read_log_lines("browser_calls.log").len(),
@@ -2272,12 +2294,12 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
     assert!(!receipts_dir.join("W7.json").exists());
 
     env.clear_logs();
-    let out_l4_1 = env.run_xtask(&["test", "--filter", "L4", "--no-rebuild"], &[]);
+    let out_l4_1 = env.run_xtask_local(&["test", "--filter", "L4", "--no-rebuild"], &[]);
     assert_eq!(out_l4_1.status.code(), Some(0));
     assert!(!receipts_dir.join("L4.json").exists());
 
     env.clear_logs();
-    let out_l4_2 = env.run_xtask(&["test", "--filter", "L4", "--no-rebuild"], &[]);
+    let out_l4_2 = env.run_xtask_local(&["test", "--filter", "L4", "--no-rebuild"], &[]);
     assert_eq!(out_l4_2.status.code(), Some(0));
     assert_eq!(
         env.read_log_lines("browser_calls.log").len(),
@@ -2287,7 +2309,7 @@ fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_e
 
     // --update must NOT reuse or write receipts even for L1
     env.clear_logs();
-    let out_upd = env.run_xtask(&["test", "--filter", "L4", "--no-rebuild", "--update"], &[]);
+    let out_upd = env.run_xtask_local(&["test", "--filter", "L4", "--no-rebuild", "--update"], &[]);
     assert_eq!(out_upd.status.code(), Some(0));
     assert_eq!(
         env.read_log_lines("browser_calls.log").len(),
@@ -2302,12 +2324,14 @@ fn missing_hardware_gpu_fails_closed_before_builds_even_when_valid_receipts_exis
     let env = MockXtaskEnv::new("missing_gpu_with_receipts");
 
     // First populate valid W1 and W4 receipts under working hardware probe
-    let warm = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    let warm =
+        env.run_xtask_local(&["test", "--filter", "W4", "--no-rebuild"], &[]);
     assert_eq!(warm.status.code(), Some(0));
-    assert!(env
-        .ws
-        .join("target/xtask-cache/browser-receipts/W4.json")
-        .is_file());
+    assert!(
+        env.ws
+            .join("target/xtask-cache/browser-receipts/W4.json")
+            .is_file()
+    );
 
     // Make econ-rts source stale so B2 WOULD invoke `trunk build` if builds ran!
     fs::write(
@@ -2319,7 +2343,7 @@ fn missing_hardware_gpu_fails_closed_before_builds_even_when_valid_receipts_exis
     env.set_probe_mode("missing_gpu");
 
     // Probe must run ONCE before builds and before receipts, fail closed with exit 3!
-    let fail = env.run_xtask(&["test", "--filter", "W4"], &[]);
+    let fail = env.run_xtask_local(&["test", "--filter", "W4"], &[]);
     assert_eq!(
         fail.status.code(),
         Some(3),
@@ -2382,7 +2406,7 @@ fn missing_hardware_gpu_fails_closed_before_builds_even_when_valid_receipts_exis
     ] {
         env.clear_logs();
         env.set_probe_mode(bad_mode);
-        let out = env.run_xtask(&["test", "--filter", "W4"], &[]);
+        let out = env.run_xtask_local(&["test", "--filter", "W4"], &[]);
         assert_eq!(
             out.status.code(),
             Some(3),
@@ -2395,7 +2419,7 @@ fn missing_hardware_gpu_fails_closed_before_builds_even_when_valid_receipts_exis
     // Probe watchdog timeout must fail closed with exit 5!
     env.clear_logs();
     env.set_probe_mode("timeout");
-    let out_timeout = env.run_xtask(&["test", "--filter", "W4", "--timeout-secs", "1"], &[]);
+    let out_timeout = env.run_xtask_local(&["test", "--filter", "W4", "--timeout-secs", "1"], &[]);
     assert_eq!(
         out_timeout.status.code(),
         Some(5),
@@ -2502,4 +2526,762 @@ fn timing_deltas_never_treat_receipt_reuse_as_live() {
         .as_deref()
         .unwrap_or("")
         .contains("receipt-reused"));
+}
+
+#[test]
+fn browser_backend_resolution_and_cli_parsing() {
+    use xtask::{
+        cli::build_cli,
+        dag::{
+            BrowserBackendArg,
+            detect_wsl2,
+            resolve_browser_backend_with,
+        },
+    };
+
+    assert_eq!(
+        resolve_browser_backend_with(BrowserBackendArg::Auto, true),
+        BrowserBackend::Windows
+    );
+    assert_eq!(
+        resolve_browser_backend_with(BrowserBackendArg::Auto, false),
+        BrowserBackend::Local
+    );
+    assert_eq!(
+        resolve_browser_backend_with(BrowserBackendArg::Local, true),
+        BrowserBackend::Local
+    );
+    assert_eq!(
+        resolve_browser_backend_with(BrowserBackendArg::Local, false),
+        BrowserBackend::Local
+    );
+    assert_eq!(
+        resolve_browser_backend_with(BrowserBackendArg::Windows, true),
+        BrowserBackend::Windows
+    );
+    assert_eq!(
+        resolve_browser_backend_with(BrowserBackendArg::Windows, false),
+        BrowserBackend::Windows
+    );
+
+    let m_default =
+        build_cli().try_get_matches_from(["xtask", "test"]).unwrap();
+    assert_eq!(
+        m_default
+            .subcommand_matches("test")
+            .unwrap()
+            .get_one::<String>("browser-backend")
+            .map(String::as_str),
+        Some("auto")
+    );
+
+    for val in ["auto", "local", "windows"] {
+        let m = build_cli()
+            .try_get_matches_from(["xtask", "test", "--browser-backend", val])
+            .unwrap();
+        assert_eq!(
+            m.subcommand_matches("test")
+                .unwrap()
+                .get_one::<String>("browser-backend")
+                .map(String::as_str),
+            Some(val)
+        );
+    }
+
+    assert!(
+        build_cli()
+            .try_get_matches_from([
+                "xtask",
+                "test",
+                "--browser-backend",
+                "bogus"
+            ])
+            .is_err()
+    );
+
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let list_auto = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(workspace_root)
+        .args(["test", "--list"])
+        .output()
+        .unwrap();
+    assert_eq!(list_auto.status.code(), Some(0));
+    let expected_auto = if detect_wsl2() { "windows" } else { "local" };
+    assert!(
+        String::from_utf8_lossy(&list_auto.stdout).contains(&format!(
+            "Browser backend: {expected_auto} (requested=auto)"
+        )),
+        "unexpected --list backend line: {}",
+        String::from_utf8_lossy(&list_auto.stdout)
+    );
+}
+
+#[test]
+fn windows_probe_validation_and_capability_checks() {
+    use xtask::{
+        receipt::{
+            HARDWARE_GPU_REQUIRED_MARKER,
+            parse_and_validate_probe_output_for_backend,
+        },
+        workspace_dag::CapabilitySet,
+    };
+
+    let sha_upper = "ABCDEF0123456789".repeat(4);
+    let sha_lower = sha_upper.to_ascii_lowercase();
+    let valid_win = serde_json::json!({
+        "schemaVersion": 1,
+        "status": "ok",
+        "marker": HARDWARE_GPU_REQUIRED_MARKER,
+        "backend": "windows",
+        "playwright": {
+            "version": "1.50.0",
+            "inputsSha256": sha_upper,
+        },
+        "gpu": {
+            "vendor": "nvidia",
+            "architecture": "ampere",
+            "device": "0x2484",
+            "description": "NVIDIA GeForce RTX 3070",
+            "isFallbackAdapter": false,
+            "deviceVerified": true
+        },
+        "browser": {
+            "name": "chromium",
+            "channel": "chromium",
+            "version": "134.0.6998.35"
+        },
+        "platform": {
+            "os": "win32",
+            "arch": "x64",
+            "release": "10.0.22631",
+            "xvfb": false,
+            "port": 54321,
+            "profileDir": "C:\\Temp\\volatile-prof"
+        },
+        "node": {
+            "version": "v22.10.0"
+        },
+        "launchOptions": {
+            "headless": false,
+            "channel": "chromium",
+            "args": ["--enable-unsafe-webgpu"],
+            "ignoreDefaultArgs": ["--enable-unsafe-swiftshader"]
+        }
+    });
+
+    let parsed = parse_and_validate_probe_output_for_backend(
+        &valid_win.to_string(),
+        BrowserBackend::Windows,
+    )
+    .unwrap();
+    assert_eq!(parsed.report.backend.as_deref(), Some("windows"));
+    assert_eq!(parsed.report.playwright.as_ref().unwrap().version, "1.50.0");
+    assert_eq!(
+        parsed.report.playwright.as_ref().unwrap().inputs_sha256,
+        sha_lower
+    );
+    assert_eq!(parsed.report.platform.os, "win32");
+    assert!(!parsed.report.platform.xvfb);
+    let serialized = serde_json::to_string(&parsed.report).unwrap();
+    assert!(!serialized.contains("54321"));
+    assert!(!serialized.contains("volatile-prof"));
+
+    // Local probe validation rejects Windows backend tag
+    assert!(
+        parse_and_validate_probe_output_for_backend(
+            &valid_win.to_string(),
+            BrowserBackend::Local
+        )
+        .is_err()
+    );
+
+    // Windows probe fail-closed cases
+    let mut bad_cases: Vec<(&str, serde_json::Value)> = Vec::new();
+    let mut push_win_mut =
+        |label: &'static str, mutate: fn(&mut serde_json::Value)| {
+            let mut v = valid_win.clone();
+            mutate(&mut v);
+            bad_cases.push((label, v));
+        };
+    push_win_mut("missing_backend", |v| {
+        v.as_object_mut().unwrap().remove("backend");
+    });
+    push_win_mut("wrong_backend", |v| {
+        v["backend"] = serde_json::json!("local");
+    });
+    push_win_mut("missing_playwright", |v| {
+        v.as_object_mut().unwrap().remove("playwright");
+    });
+    push_win_mut("empty_playwright_version", |v| {
+        v["playwright"]["version"] = serde_json::json!("  ");
+    });
+    push_win_mut("bad_playwright_sha", |v| {
+        v["playwright"]["inputsSha256"] = serde_json::json!("not-64-hex");
+    });
+    push_win_mut("non_win32_os", |v| {
+        v["platform"]["os"] = serde_json::json!("linux");
+    });
+    push_win_mut("xvfb_true", |v| {
+        v["platform"]["xvfb"] = serde_json::json!(true);
+    });
+    push_win_mut("software_gpu", |v| {
+        v["gpu"]["isFallbackAdapter"] = serde_json::json!(true);
+    });
+
+    for (label, val) in bad_cases {
+        assert!(
+            parse_and_validate_probe_output_for_backend(
+                &val.to_string(),
+                BrowserBackend::Windows
+            )
+            .is_err(),
+            "Windows probe validation must fail closed for '{label}'"
+        );
+    }
+
+    // Windows capabilities require Linux node + wsl-win-runner.mjs, NOT Linux node_modules or xvfb
+    let tmp = TempDir::new("win_caps");
+    let needed: BTreeSet<Capability> = [
+        Capability::Node,
+        Capability::Playwright,
+        Capability::WebGpu,
+        Capability::Xvfb,
+    ]
+    .into_iter()
+    .collect();
+    let caps_missing = CapabilitySet::probe_for_backend(
+        &tmp.path,
+        &needed,
+        BrowserBackend::Windows,
+    );
+    assert!(!caps_missing.available.contains(&Capability::Playwright));
+    assert!(
+        caps_missing
+            .reasons
+            .get(&Capability::Playwright)
+            .unwrap()
+            .contains("WIN_TOOLING_REQUIRED")
+    );
+    assert!(caps_missing.available.contains(&Capability::Xvfb));
+
+    let runner = tmp.path.join("apps/level-editor/e2e/wsl-win-runner.mjs");
+    fs::create_dir_all(runner.parent().unwrap()).unwrap();
+    fs::write(&runner, "// wrapper\n").unwrap();
+    let caps_ok = CapabilitySet::probe_for_backend(
+        &tmp.path,
+        &needed,
+        BrowserBackend::Windows,
+    );
+    assert!(caps_ok.available.contains(&Capability::Playwright));
+    assert!(caps_ok.available.contains(&Capability::WebGpu));
+    assert!(caps_ok.available.contains(&Capability::Xvfb));
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_backend_routing_env_receipts_scenarios_and_fail_closed_exits() {
+    let env = MockXtaskEnv::new("windows_backend");
+    // Remove Linux node_modules completely so we prove Windows backend never depends on it!
+    fs::remove_dir_all(env.ws.join("apps/level-editor/e2e/node_modules"))
+        .unwrap();
+    fs::write(
+        env.ws.join("apps/level-editor/e2e/wsl-win-runner.mjs"),
+        "// wsl-win-runner v1\n",
+    )
+    .unwrap();
+
+    // Override `node` stub to behave as `wsl-win-runner.mjs` when routed through it,
+    // recording exact CLI args and forwarded env vars (`CTX_EXPECTED_BUILD_FINGERPRINT`, `CTX_LOCKSTEP_CACHE_FILE`).
+    write_executable_script(
+        &env.bin_dir.join("node"),
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "v22.10.0-mock"
+  exit 0
+fi
+if [ "$1" != "apps/level-editor/e2e/wsl-win-runner.mjs" ]; then
+  echo "UNEXPECTED_DIRECT_NODE_CALL: $*" >&2
+  exit 99
+fi
+if [ "$2" = "--mode" ] && [ "$3" = "probe" ]; then
+  echo "$*" >> "$MOCK_STATE_DIR/win_probe_calls.log"
+  MODE="ok"
+  if [ -f "$MOCK_STATE_DIR/probe_mode" ]; then
+    MODE="$(cat "$MOCK_STATE_DIR/probe_mode")"
+  fi
+  case "$MODE" in
+    ok)
+      echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","backend":"windows","playwright":{"version":"1.50.0","inputsSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"gpu":{"vendor":"nvidia","architecture":"ampere","device":"0x2484","description":"NVIDIA GeForce RTX 3070","isFallbackAdapter":false,"deviceVerified":true},"browser":{"name":"chromium","channel":"chromium","version":"134.0.6998.35"},"platform":{"os":"win32","arch":"x64","release":"10.0.22631","xvfb":false,"port":49152},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"channel":"chromium","args":["--enable-unsafe-webgpu"],"ignoreDefaultArgs":["--enable-unsafe-swiftshader"]}}'
+      exit 0
+      ;;
+    pw_v2)
+      echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","backend":"windows","playwright":{"version":"1.50.0","inputsSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"gpu":{"vendor":"nvidia","architecture":"ampere","device":"0x2484","description":"NVIDIA GeForce RTX 3070","isFallbackAdapter":false,"deviceVerified":true},"browser":{"name":"chromium","channel":"chromium","version":"134.0.6998.35"},"platform":{"os":"win32","arch":"x64","release":"10.0.22631","xvfb":false},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"channel":"chromium","args":["--enable-unsafe-webgpu"],"ignoreDefaultArgs":["--enable-unsafe-swiftshader"]}}'
+      exit 0
+      ;;
+    win_tooling)
+      echo 'WIN_TOOLING_REQUIRED: isolated Windows Playwright not installed' >&2
+      exit 3
+      ;;
+    loopback)
+      echo 'LOOPBACK_UNREACHABLE: Windows Chromium cannot reach WSL2 127.0.0.1' >&2
+      exit 3
+      ;;
+    gpu)
+      echo 'HARDWARE_GPU_REQUIRED: Windows adapter is WARP software fallback' >&2
+      exit 3
+      ;;
+    timeout)
+      sleep 5
+      exit 0
+      ;;
+  esac
+fi
+
+echo "$*" >> "$MOCK_STATE_DIR/win_test_calls.log"
+echo "ARGS=$*|FP=${CTX_EXPECTED_BUILD_FINGERPRINT:-NONE}|LS=${CTX_LOCKSTEP_CACHE_FILE:-NONE}" >> "$MOCK_STATE_DIR/win_env_calls.log"
+exit 0
+"#,
+    );
+
+    let out = env.run_xtask(
+        &[
+            "test",
+            "--browser-backend",
+            "windows",
+            "--filter",
+            "W2,W3,L1,L4",
+            "--no-rebuild",
+        ],
+        &[],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "Windows backend W2,W3,L1,L4 failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let probe_calls = env.read_log_lines("win_probe_calls.log");
+    assert_eq!(probe_calls.len(), 1);
+    assert_eq!(
+        probe_calls[0],
+        "apps/level-editor/e2e/wsl-win-runner.mjs --mode probe --script apps/level-editor/e2e/probe-hardware.mjs"
+    );
+
+    let test_calls = env.read_log_lines("win_test_calls.log");
+    assert!(test_calls.iter().any(|l| {
+        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app econ-rts --script apps/econ-rts/e2e/verify-boot.mjs --"
+    }));
+    assert!(test_calls.iter().any(|l| {
+        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app econ-rts --script apps/econ-rts/e2e/verify-behavioral.mjs --"
+    }));
+    assert!(test_calls.iter().any(|l| {
+        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app econ-rts --script apps/econ-rts/e2e/verify-behavioral.mjs -- --group picking"
+    }));
+    assert!(test_calls.iter().any(|l| {
+        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app level-editor --script apps/level-editor/e2e/verify-behavioral.mjs -- --only T1"
+    }));
+    assert!(test_calls.iter().any(|l| {
+        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app level-editor --script apps/level-editor/e2e/verify-visual-baseline.mjs --"
+    }));
+    assert!(!test_calls.iter().any(|l| l.contains("--build")));
+
+    // Verify strict W2 CTX_LOCKSTEP_CACHE_FILE (Linux path) and CTX_EXPECTED_BUILD_FINGERPRINT
+    let env_calls = env.read_log_lines("win_env_calls.log");
+    let w2_line = env_calls
+        .iter()
+        .find(|l| l.contains("verify-behavioral.mjs --|"))
+        .expect("W2 call recorded");
+    assert!(w2_line.contains("FP=") && !w2_line.contains("FP=NONE"));
+    assert!(w2_line.contains("target/xtask-cache/lockstep/"));
+    let w3_line = env_calls
+        .iter()
+        .find(|l| l.contains("--group picking"))
+        .expect("W3 call recorded");
+    assert!(
+        w3_line.contains("LS=NONE"),
+        "only W2 receives CTX_LOCKSTEP_CACHE_FILE"
+    );
+
+    // Verify results.json hardware_probe includes mandatory Windows fields & strips volatile port
+    let res = env.read_results_json();
+    assert_eq!(res["hardware_probe"]["backend"].as_str(), Some("windows"));
+    assert_eq!(
+        res["hardware_probe"]["playwright"]["version"].as_str(),
+        Some("1.50.0")
+    );
+    assert_eq!(
+        res["hardware_probe"]["playwright"]["inputsSha256"].as_str(),
+        Some(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        )
+    );
+    assert_eq!(
+        res["hardware_probe"]["platform"]["os"].as_str(),
+        Some("win32")
+    );
+    assert_eq!(
+        res["hardware_probe"]["platform"]["xvfb"].as_bool(),
+        Some(false)
+    );
+    assert!(res["hardware_probe"]["platform"].get("port").is_none());
+
+    // Warm repeat: W1, W2, W3, L1 reuse receipts; ONLY L4 runs live!
+    env.clear_logs();
+    let _ = fs::remove_file(env.state_dir.join("win_probe_calls.log"));
+    let _ = fs::remove_file(env.state_dir.join("win_test_calls.log"));
+    let out_warm = env.run_xtask(
+        &[
+            "test",
+            "--browser-backend",
+            "windows",
+            "--filter",
+            "W2,W3,L1,L4",
+            "--no-rebuild",
+        ],
+        &[
+            ("DISPLAY", ":999"),
+            ("QA_SCREENSHOT_DIR", "/tmp/qa-volatile"),
+        ],
+    );
+    assert_eq!(out_warm.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("win_probe_calls.log").len(), 1);
+    let warm_tests = env.read_log_lines("win_test_calls.log");
+    assert_eq!(warm_tests.len(), 1);
+    assert!(warm_tests[0].contains("verify-visual-baseline.mjs"));
+    assert_eq!(
+        env.read_results_json()["receipt_reused_nodes"].as_u64(),
+        Some(4)
+    );
+
+    // Changing Windows playwright inputsSha256 invalidates Windows receipts!
+    let _ = fs::remove_file(env.state_dir.join("win_test_calls.log"));
+    env.set_probe_mode("pw_v2");
+    let out_pw2 = env.run_xtask(
+        &[
+            "test",
+            "--browser-backend",
+            "windows",
+            "--filter",
+            "W3",
+            "--no-rebuild",
+        ],
+        &[],
+    );
+    assert_eq!(out_pw2.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("win_test_calls.log").len(), 2); // W1 + W3 live
+
+    // Changing wsl-win-runner.mjs invalidates W1/W3 receipts without forcing WASM rebuild
+    let _ = fs::remove_file(env.state_dir.join("win_test_calls.log"));
+    fs::write(
+        env.ws.join("apps/level-editor/e2e/wsl-win-runner.mjs"),
+        "// wsl-win-runner v2\n",
+    )
+    .unwrap();
+    let out_wrap_edit = env.run_xtask(
+        &[
+            "test",
+            "--browser-backend",
+            "windows",
+            "--filter",
+            "W3",
+            "--no-rebuild",
+        ],
+        &[],
+    );
+    assert_eq!(out_wrap_edit.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("trunk_calls.log").len(), 0);
+    assert_eq!(env.read_log_lines("win_test_calls.log").len(), 2); // W1 + W3 invalidated!
+
+    // --force-rerun runs Windows nodes live without running trunk build
+    let _ = fs::remove_file(env.state_dir.join("win_test_calls.log"));
+    let out_force = env.run_xtask(
+        &[
+            "test",
+            "--browser-backend",
+            "windows",
+            "--filter",
+            "W3",
+            "--force-rerun",
+        ],
+        &[],
+    );
+    assert_eq!(out_force.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("trunk_calls.log").len(), 0);
+    assert_eq!(env.read_log_lines("win_test_calls.log").len(), 2);
+
+    // L4 --update forwards -- --update
+    let _ = fs::remove_file(env.state_dir.join("win_test_calls.log"));
+    let out_l4_upd = env.run_xtask(
+        &[
+            "test",
+            "--browser-backend",
+            "windows",
+            "--filter",
+            "L4",
+            "--no-rebuild",
+            "--update",
+        ],
+        &[],
+    );
+    assert_eq!(out_l4_upd.status.code(), Some(0));
+    let l4_upd_calls = env.read_log_lines("win_test_calls.log");
+    assert!(l4_upd_calls.iter().any(|l| {
+        l == "apps/level-editor/e2e/wsl-win-runner.mjs --mode test --app level-editor --script apps/level-editor/e2e/verify-visual-baseline.mjs -- --update"
+    }));
+
+    // Fail-closed capability exit 3 markers (WIN_TOOLING_REQUIRED, LOOPBACK_UNREACHABLE, HARDWARE_GPU_REQUIRED)
+    for (mode, expected_marker) in [
+        ("win_tooling", "WIN_TOOLING_REQUIRED"),
+        ("loopback", "LOOPBACK_UNREACHABLE"),
+        ("gpu", "HARDWARE_GPU_REQUIRED"),
+    ] {
+        let _ = fs::remove_file(env.state_dir.join("win_test_calls.log"));
+        env.clear_logs();
+        env.set_probe_mode(mode);
+        let fail_out = env.run_xtask(
+            &["test", "--browser-backend", "windows", "--filter", "W3"],
+            &[],
+        );
+        assert_eq!(fail_out.status.code(), Some(3), "mode {mode} must exit 3");
+        assert_eq!(env.read_log_lines("trunk_calls.log").len(), 0);
+        assert_eq!(env.read_log_lines("win_test_calls.log").len(), 0);
+        assert!(
+            String::from_utf8_lossy(&fail_out.stderr).contains(expected_marker)
+        );
+    }
+
+    // Probe timeout -> exit 5
+    env.set_probe_mode("timeout");
+    let timeout_out = env.run_xtask(
+        &[
+            "test",
+            "--browser-backend",
+            "windows",
+            "--filter",
+            "W3",
+            "--timeout-secs",
+            "1",
+        ],
+        &[],
+    );
+    assert_eq!(timeout_out.status.code(), Some(5));
+
+    // Stale dist -> exit 4
+    env.set_probe_mode("ok");
+    fs::write(
+        env.ws.join("apps/econ-rts/src/main.rs"),
+        "fn main() { /* stale */ }\n",
+    )
+    .unwrap();
+    let stale_out = env.run_xtask(
+        &[
+            "test",
+            "--browser-backend",
+            "windows",
+            "--filter",
+            "W3",
+            "--no-rebuild",
+        ],
+        &[],
+    );
+    assert_eq!(stale_out.status.code(), Some(4));
+
+    // Direct browser ScenarioCommand routing through Windows wrapper via run_single_scenario_with_backend
+    let scenario_log = env.state_dir.join("scenario_wrapper.json");
+    fs::write(
+        env.ws.join("apps/level-editor/e2e/wsl-win-runner.mjs"),
+        format!(
+            "import fs from 'node:fs';\nfs.writeFileSync({}, JSON.stringify({{ argv: process.argv.slice(2), fp: process.env.CTX_EXPECTED_BUILD_FINGERPRINT }}));\n",
+            serde_json::to_string(&scenario_log.display().to_string()).unwrap()
+        ),
+    )
+    .unwrap();
+    let browser_sc = xtask::workspace_dag::ScenarioCommand {
+        canonical_id: "mock_browser_scenario",
+        aliases: &[],
+        description: "mock browser scenario",
+        program: "node",
+        args: &[
+            "apps/econ-rts/e2e/verify-behavioral.mjs",
+            "--group",
+            "picking",
+        ],
+        cwd_rel: ".",
+        required_capabilities: &[
+            Capability::Node,
+            Capability::Playwright,
+            Capability::WebGpu,
+        ],
+        app_target: Some("econ-rts"),
+    };
+    let sc_caps: BTreeSet<Capability> =
+        browser_sc.required_capabilities.iter().copied().collect();
+    let caps = xtask::workspace_dag::CapabilitySet::probe_for_backend(
+        &env.ws,
+        &sc_caps,
+        BrowserBackend::Windows,
+    );
+    let (sc_res, _) = xtask::isolation::run_single_scenario_with_backend(
+        &env.ws,
+        &caps,
+        &browser_sc,
+        Duration::from_secs(5),
+        Some("deadbeef".to_string()),
+        BrowserBackend::Windows,
+    );
+    assert_eq!(
+        sc_res.status,
+        NodeStatus::Pass,
+        "browser scenario failed: {:?}",
+        sc_res.failure_reason
+    );
+    let recorded: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&scenario_log).unwrap())
+            .unwrap();
+    assert_eq!(
+        recorded["argv"],
+        serde_json::json!([
+            "--mode",
+            "test",
+            "--app",
+            "econ-rts",
+            "--script",
+            "apps/econ-rts/e2e/verify-behavioral.mjs",
+            "--",
+            "--group",
+            "picking"
+        ])
+    );
+    assert_eq!(recorded["fp"].as_str(), Some("deadbeef"));
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_wrapper_sigterm_grace_and_xtask_signal_propagation() {
+    let env = MockXtaskEnv::new("win_sigterm_grace");
+    fs::remove_dir_all(env.ws.join("apps/level-editor/e2e/node_modules"))
+        .unwrap();
+    fs::write(
+        env.ws.join("apps/level-editor/e2e/wsl-win-runner.mjs"),
+        "// wsl-win-runner v1\n",
+    )
+    .unwrap();
+
+    // 1. Watchdog timeout gives Windows wrapper 3s SIGTERM grace (vs 80ms normal) so a 250ms cleanup finishes before SIGKILL.
+    write_executable_script(
+        &env.bin_dir.join("node"),
+        r#"#!/bin/sh
+if [ "$1" = "apps/level-editor/e2e/wsl-win-runner.mjs" ] && [ "$2" = "--mode" ] && [ "$3" = "probe" ]; then
+  echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","backend":"windows","playwright":{"version":"1.50.0","inputsSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"gpu":{"vendor":"nvidia","architecture":"ampere","device":"0x2484","description":"NVIDIA GeForce RTX 3070","isFallbackAdapter":false,"deviceVerified":true},"browser":{"name":"chromium","channel":"chromium","version":"134.0.6998.35"},"platform":{"os":"win32","arch":"x64","release":"10.0.22631","xvfb":false},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"channel":"chromium","args":["--enable-unsafe-webgpu"],"ignoreDefaultArgs":["--enable-unsafe-swiftshader"]}}'
+  exit 0
+fi
+trap 'sleep 0.25; echo "GRACEFUL_CLEANUP_OK" > "$MOCK_STATE_DIR/grace_cleanup.txt"; exit 0' TERM
+echo "$$" > "$MOCK_STATE_DIR/child.pid"
+while true; do sleep 0.05; done
+"#,
+    );
+
+    let out_grace = env.run_xtask(
+        &[
+            "test",
+            "--browser-backend",
+            "windows",
+            "--filter",
+            "W1",
+            "--no-rebuild",
+            "--timeout-secs",
+            "1",
+        ],
+        &[],
+    );
+    assert_eq!(out_grace.status.code(), Some(5));
+    assert_eq!(
+        fs::read_to_string(env.state_dir.join("grace_cleanup.txt"))
+            .unwrap()
+            .trim(),
+        "GRACEFUL_CLEANUP_OK",
+        "Windows wrapper must receive >80ms (3s) SIGTERM grace to complete cleanup before SIGKILL"
+    );
+
+    // 2. SIGTERM and SIGINT sent directly to xtask propagate to its isolated child process group cleanly.
+    for (sig, expected_code, tag) in [
+        (libc::SIGTERM, 143, "sigterm"),
+        (libc::SIGINT, 130, "sigint"),
+    ] {
+        let _ = fs::remove_file(env.state_dir.join("child.pid"));
+        let _ = fs::remove_file(env.state_dir.join("prop_cleanup.txt"));
+        write_executable_script(
+            &env.bin_dir.join("node"),
+            r#"#!/bin/sh
+if [ "$1" = "apps/level-editor/e2e/wsl-win-runner.mjs" ] && [ "$2" = "--mode" ] && [ "$3" = "probe" ]; then
+  echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","backend":"windows","playwright":{"version":"1.50.0","inputsSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"gpu":{"vendor":"nvidia","architecture":"ampere","device":"0x2484","description":"NVIDIA GeForce RTX 3070","isFallbackAdapter":false,"deviceVerified":true},"browser":{"name":"chromium","channel":"chromium","version":"134.0.6998.35"},"platform":{"os":"win32","arch":"x64","release":"10.0.22631","xvfb":false},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"channel":"chromium","args":["--enable-unsafe-webgpu"],"ignoreDefaultArgs":["--enable-unsafe-swiftshader"]}}'
+  exit 0
+fi
+trap 'sleep 0.15; echo "PROPAGATED_OK" > "$MOCK_STATE_DIR/prop_cleanup.txt"; exit 0' TERM
+echo "$$" > "$MOCK_STATE_DIR/child.pid"
+while true; do sleep 0.05; done
+"#,
+        );
+
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let path_env = format!("{}:{orig_path}", env.bin_dir.display());
+        let mut child = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .current_dir(&env.ws)
+            .args([
+                "test",
+                "--browser-backend",
+                "windows",
+                "--filter",
+                "W1",
+                "--no-rebuild",
+            ])
+            .env("PATH", path_env)
+            .env("MOCK_STATE_DIR", &env.state_dir)
+            .spawn()
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let wrapper_pid: i32 = loop {
+            if let Ok(raw) = fs::read_to_string(env.state_dir.join("child.pid"))
+            {
+                if let Ok(pid) = raw.trim().parse::<i32>() {
+                    break pid;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{tag}: timed out waiting for child wrapper pid"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, sig);
+        }
+
+        let status = child.wait().unwrap();
+        assert_eq!(
+            status.code(),
+            Some(expected_code),
+            "{tag}: expected xtask exit {expected_code}"
+        );
+        assert_eq!(
+            fs::read_to_string(env.state_dir.join("prop_cleanup.txt"))
+                .unwrap()
+                .trim(),
+            "PROPAGATED_OK",
+            "{tag}: xtask must propagate termination to its isolated child process group"
+        );
+        // Ensure child wrapper process is dead (reaped, no orphan).
+        let alive = unsafe { libc::kill(wrapper_pid as libc::pid_t, 0) } == 0;
+        assert!(
+            !alive,
+            "{tag}: wrapper process {wrapper_pid} must not remain orphaned"
+        );
+    }
 }

@@ -22,17 +22,37 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::{
-    dag::{NodeFailureKind, NodeStatus},
+    dag::{
+        BrowserBackend,
+        NodeFailureKind,
+        NodeStatus,
+    },
     fingerprint::normalize_rel_path,
-    process::{run_command_with_watchdog, CommandSpec},
-    sha256::{sha256_hex, Sha256},
-    workspace_dag::LockstepCachePayload,
+    process::{
+        CommandSpec,
+        DEFAULT_SIGTERM_GRACE,
+        WINDOWS_WRAPPER_SIGTERM_GRACE,
+        run_command_with_watchdog_grace,
+    },
+    sha256::{
+        Sha256,
+        sha256_hex,
+    },
+    workspace_dag::{
+        LockstepCachePayload,
+        windows_probe_args,
+    },
 };
 
-pub const HARDWARE_PROBE_SCRIPT_REL: &str = "apps/level-editor/e2e/probe-hardware.mjs";
+pub const HARDWARE_PROBE_SCRIPT_REL: &str =
+    "apps/level-editor/e2e/probe-hardware.mjs";
+pub const WSL_WIN_RUNNER_SCRIPT_REL: &str =
+    "apps/level-editor/e2e/wsl-win-runner.mjs";
 pub const HARDWARE_PROBE_MAX_TIMEOUT_SECS: u64 = 60;
 pub const HARDWARE_PROBE_SCHEMA_VERSION: u32 = 1;
 pub const HARDWARE_GPU_REQUIRED_MARKER: &str = "HARDWARE_GPU_REQUIRED";
+pub const WIN_TOOLING_REQUIRED_MARKER: &str = "WIN_TOOLING_REQUIRED";
+pub const LOOPBACK_UNREACHABLE_MARKER: &str = "LOOPBACK_UNREACHABLE";
 pub const RECEIPT_SCHEMA_VERSION: u32 = 1;
 pub const RECEIPT_KEY_VERSION: &str = "CTX_BROWSER_PASS_RECEIPT_V3";
 
@@ -118,10 +138,21 @@ pub struct ProbeLaunchOptions {
 /// so neither receipt keys nor `results.json` store or disclose display IDs or local paths.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProbePlaywrightInfo {
+    pub version: String,
+    pub inputs_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HardwareProbeReport {
     pub schema_version: u32,
     pub status: String,
     pub marker: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playwright: Option<ProbePlaywrightInfo>,
     pub gpu: ProbeGpuInfo,
     pub browser: ProbeBrowserInfo,
     pub platform: ProbePlatformInfo,
@@ -162,6 +193,7 @@ pub struct BrowserPassReceipt {
 pub struct ReceiptKeyInputs<'a> {
     pub node_id: &'a str,
     pub app: &'a str,
+    pub browser_backend: BrowserBackend,
     pub program: &'a str,
     pub args: &'a [String],
     pub inline_script: Option<&'a str>,
@@ -208,8 +240,23 @@ fn probe_err(msg: impl std::fmt::Display) -> String {
     format!("{HARDWARE_GPU_REQUIRED_MARKER}: {msg}")
 }
 
-/// Parse and strictly validate stdout from `node apps/level-editor/e2e/probe-hardware.mjs`.
-pub fn parse_and_validate_probe_output(stdout: &str) -> Result<HardwareProbeResult, String> {
+fn win_tooling_err(msg: impl std::fmt::Display) -> String {
+    format!("{WIN_TOOLING_REQUIRED_MARKER}: {msg}")
+}
+
+/// Parse and strictly validate stdout from local `node apps/level-editor/e2e/probe-hardware.mjs`.
+pub fn parse_and_validate_probe_output(
+    stdout: &str
+) -> Result<HardwareProbeResult, String> {
+    parse_and_validate_probe_output_for_backend(stdout, BrowserBackend::Local)
+}
+
+/// Parse and strictly validate stdout from either the local hardware probe or the
+/// Windows wrapper probe (`wsl-win-runner.mjs --mode probe ...`).
+pub fn parse_and_validate_probe_output_for_backend(
+    stdout: &str,
+    backend: BrowserBackend,
+) -> Result<HardwareProbeResult, String> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         return Err(probe_err(
@@ -222,7 +269,7 @@ pub fn parse_and_validate_probe_output(stdout: &str) -> Result<HardwareProbeResu
         ))
     })?;
 
-    validate_and_normalize_probe_report(&mut report)?;
+    validate_and_normalize_probe_report(&mut report, backend)?;
 
     let canonical_json = serde_json::to_string(&report)
         .map_err(|e| probe_err(format!("failed to serialize validated probe report: {e}")))?;
@@ -230,7 +277,10 @@ pub fn parse_and_validate_probe_output(stdout: &str) -> Result<HardwareProbeResu
     Ok(HardwareProbeResult { report, digest })
 }
 
-fn validate_and_normalize_probe_report(report: &mut HardwareProbeReport) -> Result<(), String> {
+fn validate_and_normalize_probe_report(
+    report: &mut HardwareProbeReport,
+    backend: BrowserBackend,
+) -> Result<(), String> {
     if report.schema_version != HARDWARE_PROBE_SCHEMA_VERSION {
         return Err(probe_err(format!(
             "unsupported probe schemaVersion {} (expected {HARDWARE_PROBE_SCHEMA_VERSION})",
@@ -250,6 +300,44 @@ fn validate_and_normalize_probe_report(report: &mut HardwareProbeReport) -> Resu
             "probe marker '{}' must equal '{HARDWARE_GPU_REQUIRED_MARKER}'",
             report.marker
         )));
+    }
+
+    report.backend = normalize_opt_nonempty(report.backend.take());
+    match backend {
+        BrowserBackend::Local =>
+            if let Some(ref b) = report.backend {
+                if b != "local" {
+                    return Err(probe_err(format!(
+                        "local probe reported unexpected backend '{b}'"
+                    )));
+                }
+            },
+        BrowserBackend::Windows => {
+            if report.backend.as_deref() != Some("windows") {
+                return Err(win_tooling_err(format!(
+                    "Windows probe JSON must report backend='windows' (got {:?})",
+                    report.backend
+                )));
+            }
+            let Some(ref mut pw) = report.playwright else {
+                return Err(win_tooling_err(
+                    "Windows probe JSON missing mandatory 'playwright' object",
+                ));
+            };
+            pw.version =
+                require_identifying_field("playwright.version", &pw.version)
+                    .map_err(win_tooling_err)?;
+            let digest = pw.inputs_sha256.trim().to_ascii_lowercase();
+            if digest.len() != 64
+                || !digest.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                return Err(win_tooling_err(format!(
+                    "Windows probe playwright.inputsSha256 must be a 64-character hex digest (got '{}')",
+                    pw.inputs_sha256
+                )));
+            }
+            pw.inputs_sha256 = digest;
+        },
     }
 
     report.gpu.vendor = report.gpu.vendor.trim().to_string();
@@ -291,6 +379,19 @@ fn validate_and_normalize_probe_report(report: &mut HardwareProbeReport) -> Resu
     report.platform.arch = require_identifying_field("platform.arch", &report.platform.arch)?;
     report.platform.release =
         require_identifying_field("platform.release", &report.platform.release)?;
+    if backend == BrowserBackend::Windows {
+        if report.platform.os != "win32" {
+            return Err(win_tooling_err(format!(
+                "Windows probe platform.os must be 'win32' (got '{}')",
+                report.platform.os
+            )));
+        }
+        if report.platform.xvfb {
+            return Err(win_tooling_err(
+                "Windows probe platform.xvfb must be false",
+            ));
+        }
+    }
     report.node.version = require_identifying_field("node.version", &report.node.version)?;
     report.launch_options.channel = normalize_opt_nonempty(report.launch_options.channel.take());
 
@@ -392,6 +493,15 @@ pub fn run_hardware_gpu_probe(
     workspace_root: &Path,
     timeout: Duration,
 ) -> Result<HardwareProbeResult, HardwareProbeFailure> {
+    run_hardware_gpu_probe_for_backend(workspace_root, timeout, BrowserBackend::Local)
+}
+
+/// Run the upfront browser preflight probe for the resolved backend (`local` or `windows`).
+pub fn run_hardware_gpu_probe_for_backend(
+    workspace_root: &Path,
+    timeout: Duration,
+    backend: BrowserBackend,
+) -> Result<HardwareProbeResult, HardwareProbeFailure> {
     let fail = |kind, reason, stdout, stderr| HardwareProbeFailure {
         kind,
         reason,
@@ -408,40 +518,94 @@ pub fn run_hardware_gpu_probe(
             String::new(),
         ));
     }
+    if backend == BrowserBackend::Windows
+        && !workspace_root.join(WSL_WIN_RUNNER_SCRIPT_REL).is_file()
+    {
+        return Err(fail(
+            NodeFailureKind::Unavailable,
+            win_tooling_err(format!(
+                "missing WSL Windows browser wrapper {WSL_WIN_RUNNER_SCRIPT_REL}"
+            )),
+            String::new(),
+            String::new(),
+        ));
+    }
 
-    let bounded = timeout.min(Duration::from_secs(HARDWARE_PROBE_MAX_TIMEOUT_SECS));
+    let bounded =
+        timeout.min(Duration::from_secs(HARDWARE_PROBE_MAX_TIMEOUT_SECS));
+    let (args, sigterm_grace, label) = match backend {
+        BrowserBackend::Local => (
+            vec![HARDWARE_PROBE_SCRIPT_REL.to_string()],
+            DEFAULT_SIGTERM_GRACE,
+            format!("node {HARDWARE_PROBE_SCRIPT_REL}"),
+        ),
+        BrowserBackend::Windows => (
+            windows_probe_args(HARDWARE_PROBE_SCRIPT_REL),
+            WINDOWS_WRAPPER_SIGTERM_GRACE,
+            format!(
+                "node {WSL_WIN_RUNNER_SCRIPT_REL} --mode probe --script {HARDWARE_PROBE_SCRIPT_REL}"
+            ),
+        ),
+    };
     let spec = CommandSpec {
         program: "node".to_string(),
-        args: vec![HARDWARE_PROBE_SCRIPT_REL.to_string()],
+        args,
         cwd: workspace_root.to_path_buf(),
         env: BTreeMap::new(),
         timeout: bounded,
     };
 
-    match run_command_with_watchdog(&spec) {
+    match run_command_with_watchdog_grace(&spec, sigterm_grace) {
+        Ok(out) if out.interrupted => Err(fail(
+            NodeFailureKind::Fail,
+            format!(
+                "hardware GPU probe (`{label}`) interrupted by termination signal"
+            ),
+            out.stdout,
+            out.stderr,
+        )),
         Ok(out) if out.timed_out => Err(fail(
             NodeFailureKind::WatchdogTimeout,
             format!(
-                "hardware GPU probe (`node {HARDWARE_PROBE_SCRIPT_REL}`) timed out after {}ms",
+                "hardware GPU probe (`{label}`) timed out after {}ms",
                 bounded.as_millis()
             ),
             out.stdout,
             out.stderr,
         )),
-        Ok(out) if out.success() => parse_and_validate_probe_output(&out.stdout)
-            .map_err(|reason| fail(NodeFailureKind::Unavailable, reason, out.stdout, out.stderr)),
+        Ok(out) if out.success() =>
+            parse_and_validate_probe_output_for_backend(&out.stdout, backend)
+                .map_err(|reason| {
+                    fail(
+                        NodeFailureKind::Unavailable,
+                        reason,
+                        out.stdout,
+                        out.stderr,
+                    )
+                }),
         Ok(out) => {
-            let detail = first_nonempty_line(&out.stderr)
+            let marker_line = find_capability_marker_line(&out.stderr)
+                .or_else(|| find_capability_marker_line(&out.stdout));
+            let detail = marker_line
+                .or_else(|| first_nonempty_line(&out.stderr))
                 .or_else(|| first_nonempty_line(&out.stdout))
                 .unwrap_or_else(|| "no diagnostic output".to_string());
-            let reason = if detail.contains(HARDWARE_GPU_REQUIRED_MARKER) {
+            let has_marker = detail.contains(HARDWARE_GPU_REQUIRED_MARKER)
+                || detail.contains(WIN_TOOLING_REQUIRED_MARKER)
+                || detail.contains(LOOPBACK_UNREACHABLE_MARKER);
+            let reason = if has_marker {
                 format!(
-                    "hardware GPU probe failed (exit {:?}): {detail}",
+                    "browser probe failed (exit {:?}): {detail}",
                     out.exit_code
                 )
+            } else if backend == BrowserBackend::Windows {
+                win_tooling_err(format!(
+                    "Windows browser probe (`{label}`) failed with exit {:?}: {detail}",
+                    out.exit_code
+                ))
             } else {
                 probe_err(format!(
-                    "hardware GPU probe (`node {HARDWARE_PROBE_SCRIPT_REL}`) failed with exit {:?}: {detail}",
+                    "hardware GPU probe (`{label}`) failed with exit {:?}: {detail}",
                     out.exit_code
                 ))
             };
@@ -459,6 +623,17 @@ pub fn run_hardware_gpu_probe(
             String::new(),
         )),
     }
+}
+
+fn find_capability_marker_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|l| {
+            l.contains(WIN_TOOLING_REQUIRED_MARKER)
+                || l.contains(LOOPBACK_UNREACHABLE_MARKER)
+                || l.contains(HARDWARE_GPU_REQUIRED_MARKER)
+        })
+        .map(str::to_string)
 }
 
 fn first_nonempty_line(text: &str) -> Option<String> {
@@ -529,12 +704,29 @@ pub fn compute_dist_content_sha256(app_dir: &Path) -> anyhow::Result<String> {
     )
 }
 
-/// Hash shared E2E harness, app E2E scripts, GPU policy/probe, and Playwright manifests.
+/// Hash shared E2E harness, app E2E scripts, GPU policy/probe, and local Playwright manifests.
 /// Safe to cache per `(app, allow_missing_app_e2e)` within a single `xtask` invocation.
 pub fn compute_runner_inputs_sha256(
     workspace_root: &Path,
     app: &str,
     allow_missing_app_e2e: bool,
+) -> anyhow::Result<String> {
+    compute_runner_inputs_sha256_for_backend(
+        workspace_root,
+        app,
+        allow_missing_app_e2e,
+        BrowserBackend::Local,
+    )
+}
+
+/// Hash shared E2E harness, app E2E scripts, GPU policy/probe, and backend-appropriate
+/// runner inputs (excluding Linux `node_modules` on the Windows backend, where actual
+/// Windows Playwright identity is bound via `probe.digest`).
+pub fn compute_runner_inputs_sha256_for_backend(
+    workspace_root: &Path,
+    app: &str,
+    allow_missing_app_e2e: bool,
+    backend: BrowserBackend,
 ) -> anyhow::Result<String> {
     if !workspace_root.join(HARDWARE_PROBE_SCRIPT_REL).is_file() {
         anyhow::bail!("missing {HARDWARE_PROBE_SCRIPT_REL}");
@@ -545,12 +737,26 @@ pub fn compute_runner_inputs_sha256(
         "crates/ui-shell/src/gpu-policy.mjs",
         "apps/level-editor/e2e/package.json",
         "apps/level-editor/e2e/package-lock.json",
-        "apps/level-editor/e2e/node_modules/@playwright/test/package.json",
-        "apps/level-editor/e2e/node_modules/playwright/package.json",
-        "apps/level-editor/e2e/node_modules/playwright-core/package.json",
-        "apps/level-editor/e2e/node_modules/playwright-core/browsers.json",
     ] {
         files.insert(rel.to_string());
+    }
+    match backend {
+        BrowserBackend::Local => {
+            for rel in [
+                "apps/level-editor/e2e/node_modules/@playwright/test/package.json",
+                "apps/level-editor/e2e/node_modules/playwright/package.json",
+                "apps/level-editor/e2e/node_modules/playwright-core/package.json",
+                "apps/level-editor/e2e/node_modules/playwright-core/browsers.json",
+            ] {
+                files.insert(rel.to_string());
+            }
+        },
+        BrowserBackend::Windows => {
+            if !workspace_root.join(WSL_WIN_RUNNER_SCRIPT_REL).is_file() {
+                anyhow::bail!("missing {WSL_WIN_RUNNER_SCRIPT_REL}");
+            }
+            files.insert(WSL_WIN_RUNNER_SCRIPT_REL.to_string());
+        },
     }
 
     let shared_lib = workspace_root.join("apps/level-editor/e2e/lib");
@@ -654,6 +860,11 @@ pub fn compute_browser_receipt_key(
 
     hash_kv(&mut hasher, "node_id", inputs.node_id);
     hash_kv(&mut hasher, "app", inputs.app);
+    hash_kv(
+        &mut hasher,
+        "browser_backend",
+        inputs.browser_backend.as_str(),
+    );
     hash_kv(&mut hasher, "program", inputs.program);
     for arg in inputs.args {
         hash_kv(&mut hasher, "arg", arg);

@@ -30,6 +30,7 @@ use serde::{
 
 use crate::{
     dag::{
+        BrowserBackend,
         CacheFlag,
         Capability,
         NodeExecutionResult,
@@ -45,13 +46,60 @@ use crate::{
         ComputedFingerprint,
         FingerprintConfig,
     },
-    process::{command_exists, run_command_with_watchdog, CommandSpec},
+    process::{
+        CommandSpec,
+        DEFAULT_SIGTERM_GRACE,
+        WINDOWS_WRAPPER_SIGTERM_GRACE,
+        command_exists,
+        run_command_with_watchdog_grace,
+    },
     receipt::{
-        compute_browser_receipt_key, compute_dist_content_sha256, compute_runner_inputs_sha256,
-        invalidate_receipt, is_receipt_eligible_node, lookup_valid_receipt,
-        persist_pass_receipt_atomic, HardwareProbeResult, ReceiptKeyInputs,
+        HARDWARE_GPU_REQUIRED_MARKER,
+        HardwareProbeResult,
+        LOOPBACK_UNREACHABLE_MARKER,
+        ReceiptKeyInputs,
+        WIN_TOOLING_REQUIRED_MARKER,
+        WSL_WIN_RUNNER_SCRIPT_REL,
+        compute_browser_receipt_key,
+        compute_dist_content_sha256,
+        compute_runner_inputs_sha256_for_backend,
+        invalidate_receipt,
+        is_receipt_eligible_node,
+        lookup_valid_receipt,
+        persist_pass_receipt_atomic,
     },
 };
+
+pub const ECON_RTS_BOOT_SCRIPT_REL: &str = "apps/econ-rts/e2e/verify-boot.mjs";
+
+pub fn windows_probe_args(script_rel: &str) -> Vec<String> {
+    vec![
+        WSL_WIN_RUNNER_SCRIPT_REL.to_string(),
+        "--mode".to_string(),
+        "probe".to_string(),
+        "--script".to_string(),
+        script_rel.to_string(),
+    ]
+}
+
+pub fn windows_test_args(
+    app: &str,
+    script_rel: &str,
+    leaf_args: &[String],
+) -> Vec<String> {
+    let mut args = vec![
+        WSL_WIN_RUNNER_SCRIPT_REL.to_string(),
+        "--mode".to_string(),
+        "test".to_string(),
+        "--app".to_string(),
+        app.to_string(),
+        "--script".to_string(),
+        script_rel.to_string(),
+        "--".to_string(),
+    ];
+    args.extend(leaf_args.iter().cloned());
+    args
+}
 
 pub const VISUAL_BASELINES: [&str; 7] = [
     "sandbox-default-scene",
@@ -94,7 +142,23 @@ impl CapabilitySet {
 
     /// Probe only the requested capabilities so headless runs (`B1`, `T1`..`T7`)
     /// never invoke Playwright, WebGPU, wasm32 target, or Trunk checks.
-    pub fn probe_for(workspace_root: &Path, required: &BTreeSet<Capability>) -> Self {
+    pub fn probe_for(
+        workspace_root: &Path,
+        required: &BTreeSet<Capability>,
+    ) -> Self {
+        Self::probe_for_backend(workspace_root, required, BrowserBackend::Local)
+    }
+
+    /// Probe only the requested capabilities for the selected browser backend.
+    /// On the Windows backend (`wsl-win-runner.mjs`), Linux `@playwright/test` and
+    /// `xvfb-run`/`$DISPLAY` are not required — only Linux `node` and the wrapper
+    /// script are checked locally, while actual Windows tooling/loopback/GPU checks
+    /// run in the upfront Windows wrapper probe.
+    pub fn probe_for_backend(
+        workspace_root: &Path,
+        required: &BTreeSet<Capability>,
+        backend: BrowserBackend,
+    ) -> Self {
         let mut available = BTreeSet::new();
         let mut reasons = BTreeMap::new();
 
@@ -143,41 +207,81 @@ impl CapabilitySet {
             }
         }
 
-        if required.contains(&Capability::Playwright) || required.contains(&Capability::WebGpu) {
-            let pw_pkg = workspace_root
-                .join("apps/level-editor/e2e/node_modules/@playwright/test/package.json");
-            if pw_pkg.is_file() {
-                if required.contains(&Capability::Playwright) {
-                    available.insert(Capability::Playwright);
-                }
-                if required.contains(&Capability::WebGpu) {
-                    available.insert(Capability::WebGpu);
-                }
-            } else {
-                if required.contains(&Capability::Playwright) {
-                    reasons.insert(
-                        Capability::Playwright,
-                        "missing apps/level-editor/e2e/node_modules/@playwright/test/package.json"
-                            .to_string(),
-                    );
-                }
-                if required.contains(&Capability::WebGpu) {
-                    reasons.insert(
-                        Capability::WebGpu,
-                        "Playwright/@playwright/test missing for WebGPU launch".to_string(),
-                    );
-                }
+        if required.contains(&Capability::Playwright)
+            || required.contains(&Capability::WebGpu)
+        {
+            match backend {
+                BrowserBackend::Local => {
+                    let pw_pkg = workspace_root
+                        .join("apps/level-editor/e2e/node_modules/@playwright/test/package.json");
+                    if pw_pkg.is_file() {
+                        if required.contains(&Capability::Playwright) {
+                            available.insert(Capability::Playwright);
+                        }
+                        if required.contains(&Capability::WebGpu) {
+                            available.insert(Capability::WebGpu);
+                        }
+                    } else {
+                        if required.contains(&Capability::Playwright) {
+                            reasons.insert(
+                                Capability::Playwright,
+                                "missing apps/level-editor/e2e/node_modules/@playwright/test/package.json"
+                                    .to_string(),
+                            );
+                        }
+                        if required.contains(&Capability::WebGpu) {
+                            reasons.insert(
+                                Capability::WebGpu,
+                                "Playwright/@playwright/test missing for WebGPU launch".to_string(),
+                            );
+                        }
+                    }
+                },
+                BrowserBackend::Windows => {
+                    let wrapper =
+                        workspace_root.join(WSL_WIN_RUNNER_SCRIPT_REL);
+                    if wrapper.is_file() {
+                        if required.contains(&Capability::Playwright) {
+                            available.insert(Capability::Playwright);
+                        }
+                        if required.contains(&Capability::WebGpu) {
+                            available.insert(Capability::WebGpu);
+                        }
+                    } else {
+                        if required.contains(&Capability::Playwright) {
+                            reasons.insert(
+                                Capability::Playwright,
+                                format!(
+                                    "{WIN_TOOLING_REQUIRED_MARKER}: missing {WSL_WIN_RUNNER_SCRIPT_REL}"
+                                ),
+                            );
+                        }
+                        if required.contains(&Capability::WebGpu) {
+                            reasons.insert(
+                                Capability::WebGpu,
+                                format!(
+                                    "{WIN_TOOLING_REQUIRED_MARKER}: {WSL_WIN_RUNNER_SCRIPT_REL} missing for Windows WebGPU launch"
+                                ),
+                            );
+                        }
+                    }
+                },
             }
         }
 
         if required.contains(&Capability::Xvfb) {
-            if cfg!(target_os = "linux") {
-                if command_exists("xvfb-run") || std::env::var_os("DISPLAY").is_some() {
+            if backend == BrowserBackend::Windows {
+                available.insert(Capability::Xvfb);
+            } else if cfg!(target_os = "linux") {
+                if command_exists("xvfb-run")
+                    || std::env::var_os("DISPLAY").is_some()
+                {
                     available.insert(Capability::Xvfb);
                 } else {
                     reasons.insert(
                         Capability::Xvfb,
-                        "neither xvfb-run nor DISPLAY available on Linux".to_string(),
+                        "neither xvfb-run nor DISPLAY available on Linux"
+                            .to_string(),
                     );
                 }
             } else {
@@ -681,40 +785,6 @@ pub const W2_DEFAULT_TIMEOUT_SECS: u64 = 600;
 /// can approach or exceed 300s, so `W7` defaults to 600s unless `--timeout-secs` is explicitly passed.
 pub const W7_DEFAULT_TIMEOUT_SECS: u64 = 600;
 
-/// Inline ESM script executed by `W1` (`econ_rts_boot_check`).
-/// Exported as a constant so both execution and `W1` pass receipt keys hash the exact source.
-pub const W1_BOOT_CHECK_SCRIPT: &str = r#"
-import { ensureXvfb, startServer, launchBrowser, verifyBuildFingerprint, withWarmContext } from './apps/level-editor/e2e/lib/harness.mjs';
-import path from 'node:path';
-ensureXvfb();
-const appDir = path.resolve('apps/econ-rts');
-const expected = process.env.CTX_EXPECTED_BUILD_FINGERPRINT;
-const server = await startServer({ appDir, expectedFingerprint: expected });
-let browser;
-try {
-  browser = await launchBrowser();
-  await withWarmContext(browser, { width: 1280, height: 720 }, async (page) => {
-    const errors = [];
-    page.on('pageerror', (e) => errors.push(e.message));
-    page.on('console', (m) => {
-      if (m.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(m.text())) {
-        errors.push(m.text());
-      }
-    });
-    await page.goto(`${server.url}/?e2e=1`, { waitUntil: 'load', timeout: 30000 });
-    await page.locator('#bevy-canvas').waitFor({ state: 'visible', timeout: 30000 });
-    await page.waitForFunction(() => Boolean(window.__econRtsE2E?.readSnapshot?.()?.build_fingerprint), null, { timeout: 15000 });
-    const snap = await page.evaluate(() => window.__econRtsE2E.readSnapshot());
-    verifyBuildFingerprint(path.join(appDir, 'dist'), expected, snap.build_fingerprint);
-    if (errors.length > 0) throw new Error('Console/page errors: ' + errors.join('; '));
-    console.log('BOOT_OK fingerprint=' + snap.build_fingerprint);
-  });
-} finally {
-  if (browser) await browser.close().catch(() => {});
-  await server.close().catch(() => {});
-}
-"#;
-
 #[derive(Clone, Debug)]
 pub struct RunnerOptions {
     pub workspace_root: PathBuf,
@@ -726,6 +796,7 @@ pub struct RunnerOptions {
     pub update_baselines: bool,
     pub timeout: Duration,
     pub timeout_explicit: bool,
+    pub browser_backend: BrowserBackend,
     pub hardware_probe: Option<HardwareProbeResult>,
 }
 
@@ -736,7 +807,7 @@ pub struct WorkspaceExecutor {
     pub lockstep_cache: Mutex<BTreeMap<String, LockstepCachePayload>>,
     pub built_apps: Mutex<BTreeSet<(String, String)>>,
     pub dist_hashes: Mutex<BTreeMap<(String, String), String>>,
-    pub runner_hashes: Mutex<BTreeMap<(String, bool), String>>,
+    pub runner_hashes: Mutex<BTreeMap<(String, bool, BrowserBackend), String>>,
     pub p0_lockstep_invocations: AtomicUsize,
     pub trunk_build_invocations: AtomicUsize,
 }
@@ -868,6 +939,7 @@ impl WorkspaceExecutor {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn exec_command_with_timeout(
         &self,
         program: &str,
@@ -878,6 +950,30 @@ impl WorkspaceExecutor {
         cache_hit: CacheFlag,
         timeout: Duration,
     ) -> NodeExecutionResult {
+        self.exec_command_with_timeout_grace(
+            program,
+            args,
+            cwd,
+            env,
+            fp,
+            cache_hit,
+            timeout,
+            DEFAULT_SIGTERM_GRACE,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec_command_with_timeout_grace(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        env: BTreeMap<String, String>,
+        fp: Option<String>,
+        cache_hit: CacheFlag,
+        timeout: Duration,
+        sigterm_grace: Duration,
+    ) -> NodeExecutionResult {
         let spec = CommandSpec {
             program: program.to_string(),
             args: args.to_vec(),
@@ -885,7 +981,16 @@ impl WorkspaceExecutor {
             env,
             timeout,
         };
-        match run_command_with_watchdog(&spec) {
+        match run_command_with_watchdog_grace(&spec, sigterm_grace) {
+            Ok(out) if out.interrupted => NodeExecutionResult::fail(
+                NodeFailureKind::Fail,
+                format!(
+                    "interrupted by termination signal running `{program}`"
+                ),
+                fp,
+                out.stdout,
+                out.stderr,
+            ),
             Ok(out) if out.timed_out => NodeExecutionResult::fail(
                 NodeFailureKind::WatchdogTimeout,
                 format!(
@@ -912,8 +1017,11 @@ impl WorkspaceExecutor {
                 let combined = format!("{}\n{}", out.stdout, out.stderr);
                 let kind = if combined.contains("STALE_FINGERPRINT:") {
                     NodeFailureKind::StaleFingerprint
-                } else if combined.contains("HARDWARE_GPU_REQUIRED")
-                    || (combined.contains("WebGPU") && combined.contains("unavailable"))
+                } else if combined.contains(WIN_TOOLING_REQUIRED_MARKER)
+                    || combined.contains(LOOPBACK_UNREACHABLE_MARKER)
+                    || combined.contains(HARDWARE_GPU_REQUIRED_MARKER)
+                    || (combined.contains("WebGPU")
+                        && combined.contains("unavailable"))
                 {
                     NodeFailureKind::Unavailable
                 } else {
@@ -1214,13 +1322,22 @@ impl WorkspaceExecutor {
         Ok(guard.entry(key).or_insert(computed).clone())
     }
 
-    fn runner_hash_for(&self, app: &str, allow_missing_app_e2e: bool) -> anyhow::Result<String> {
-        let key = (app.to_string(), allow_missing_app_e2e);
+    fn runner_hash_for(
+        &self,
+        app: &str,
+        allow_missing_app_e2e: bool,
+        backend: BrowserBackend,
+    ) -> anyhow::Result<String> {
+        let key = (app.to_string(), allow_missing_app_e2e, backend);
         if let Some(existing) = self.runner_hashes.lock().unwrap().get(&key) {
             return Ok(existing.clone());
         }
-        let computed =
-            compute_runner_inputs_sha256(&self.opts.workspace_root, app, allow_missing_app_e2e)?;
+        let computed = compute_runner_inputs_sha256_for_backend(
+            &self.opts.workspace_root,
+            app,
+            allow_missing_app_e2e,
+            backend,
+        )?;
         let mut guard = self.runner_hashes.lock().unwrap();
         Ok(guard.entry(key).or_insert(computed).clone())
     }
@@ -1264,8 +1381,8 @@ impl WorkspaceExecutor {
         &self,
         node_id: &str,
         app: &str,
-        args: Vec<String>,
-        inline_script: Option<&str>,
+        leaf_script: &str,
+        leaf_args: Vec<String>,
     ) -> NodeExecutionResult {
         // 1. Fail closed if the fresh hardware GPU probe did not succeed in this run.
         let Some(ref probe) = self.opts.hardware_probe else {
@@ -1305,11 +1422,25 @@ impl WorkspaceExecutor {
             );
         }
 
+        let (args, sigterm_grace) = match self.opts.browser_backend {
+            BrowserBackend::Local => {
+                let mut local_args = Vec::with_capacity(1 + leaf_args.len());
+                local_args.push(leaf_script.to_string());
+                local_args.extend(leaf_args);
+                (local_args, DEFAULT_SIGTERM_GRACE)
+            },
+            BrowserBackend::Windows => (
+                windows_test_args(app, leaf_script, &leaf_args),
+                WINDOWS_WRAPPER_SIGTERM_GRACE,
+            ),
+        };
+
         let (env, _, node_timeout) = self.browser_node_env(node_id);
-        let receipts_allowed = is_receipt_eligible_node(node_id) && !self.opts.update_baselines;
+        let receipts_allowed =
+            is_receipt_eligible_node(node_id) && !self.opts.update_baselines;
 
         if !receipts_allowed {
-            return self.exec_command_with_timeout(
+            return self.exec_command_with_timeout_grace(
                 "node",
                 &args,
                 &self.opts.workspace_root,
@@ -1317,6 +1448,7 @@ impl WorkspaceExecutor {
                 Some(fp.hex),
                 CacheFlag::None,
                 node_timeout,
+                sigterm_grace,
             );
         }
 
@@ -1326,34 +1458,42 @@ impl WorkspaceExecutor {
         } else {
             None
         };
-        let computed_key = self.dist_hash_for(app, &fp.hex).and_then(|dist_sha| {
-            let runner_sha = self.runner_hash_for(app, node_id == "W1")?;
-            let w2_ref = w2_evidence
-                .as_ref()
-                .map(|(fp_hex, payload)| (fp_hex.as_str(), payload));
-            compute_browser_receipt_key(&ReceiptKeyInputs {
-                node_id,
-                app,
-                program: "node",
-                args: &args,
-                inline_script,
-                profile: &self.opts.profile,
-                features: &self.opts.features,
-                host_target_triple: &self.opts.target_triple,
-                node_timeout_ms: node_timeout.as_millis() as u64,
-                build_fingerprint: &fp.hex,
-                dist_content_sha256: &dist_sha,
-                runner_inputs_sha256: &runner_sha,
-                node_env: &env,
-                probe,
-                w2_lockstep_evidence: w2_ref,
-            })
-        });
+        let computed_key =
+            self.dist_hash_for(app, &fp.hex).and_then(|dist_sha| {
+                let runner_sha = self.runner_hash_for(
+                    app,
+                    false,
+                    self.opts.browser_backend,
+                )?;
+                let w2_ref = w2_evidence
+                    .as_ref()
+                    .map(|(fp_hex, payload)| (fp_hex.as_str(), payload));
+                compute_browser_receipt_key(&ReceiptKeyInputs {
+                    node_id,
+                    app,
+                    browser_backend: self.opts.browser_backend,
+                    program: "node",
+                    args: &args,
+                    inline_script: None,
+                    profile: &self.opts.profile,
+                    features: &self.opts.features,
+                    host_target_triple: &self.opts.target_triple,
+                    node_timeout_ms: node_timeout.as_millis() as u64,
+                    build_fingerprint: &fp.hex,
+                    dist_content_sha256: &dist_sha,
+                    runner_inputs_sha256: &runner_sha,
+                    node_env: &env,
+                    probe,
+                    w2_lockstep_evidence: w2_ref,
+                })
+            });
 
         // 4. Check for a verified receipt hit unless `--force-rerun` is set.
         if !self.opts.force_rerun {
             if let Ok(ref key) = computed_key {
-                if let Some(hit) = lookup_valid_receipt(&self.opts.workspace_root, key) {
+                if let Some(hit) =
+                    lookup_valid_receipt(&self.opts.workspace_root, key)
+                {
                     return NodeExecutionResult::pass_receipt_reused(
                         Some(fp.hex),
                         hit.receipt_key.clone(),
@@ -1373,7 +1513,7 @@ impl WorkspaceExecutor {
         invalidate_receipt(&self.opts.workspace_root, node_id);
 
         let live_start = Instant::now();
-        let res = self.exec_command_with_timeout(
+        let res = self.exec_command_with_timeout_grace(
             "node",
             &args,
             &self.opts.workspace_root,
@@ -1381,25 +1521,30 @@ impl WorkspaceExecutor {
             Some(fp.hex),
             CacheFlag::Cold,
             node_timeout,
+            sigterm_grace,
         );
         let live_dur_ms = live_start.elapsed().as_millis() as u64;
 
         // 6. Persist atomically IMMEDIATELY on PASS only (never on fail/timeout/unavailable).
         if res.status == crate::dag::NodeStatus::Pass {
             if let Ok(ref key) = computed_key {
-                let _ = persist_pass_receipt_atomic(&self.opts.workspace_root, key, live_dur_ms);
+                let _ = persist_pass_receipt_atomic(
+                    &self.opts.workspace_root,
+                    key,
+                    live_dur_ms,
+                );
             }
         }
         res
     }
 
     fn run_econ_rts_boot_check(&self) -> NodeExecutionResult {
-        let args = vec![
-            "--input-type=module".to_string(),
-            "-e".to_string(),
-            W1_BOOT_CHECK_SCRIPT.to_string(),
-        ];
-        self.run_browser_node("W1", "econ-rts", args, Some(W1_BOOT_CHECK_SCRIPT))
+        self.run_browser_node(
+            "W1",
+            "econ-rts",
+            ECON_RTS_BOOT_SCRIPT_REL,
+            vec![],
+        )
     }
 }
 
@@ -1499,7 +1644,7 @@ impl NodeExecutor for WorkspaceExecutor {
             "B2" => self.run_wasm_build("econ-rts"),
             "W1" => self.run_econ_rts_boot_check(),
             "W2" | "W3" | "W4" | "W5" | "W6" | "W7" => {
-                let mut args = vec!["apps/econ-rts/e2e/verify-behavioral.mjs".to_string()];
+                let mut leaf_args = Vec::new();
                 let group = match node.id.as_str() {
                     "W3" => Some("picking"),
                     "W4" => Some("orders"),
@@ -1509,11 +1654,16 @@ impl NodeExecutor for WorkspaceExecutor {
                     _ => None,
                 };
                 if let Some(g) = group {
-                    args.push("--group".to_string());
-                    args.push(g.to_string());
+                    leaf_args.push("--group".to_string());
+                    leaf_args.push(g.to_string());
                 }
-                self.run_browser_node(&node.id, "econ-rts", args, None)
-            }
+                self.run_browser_node(
+                    &node.id,
+                    "econ-rts",
+                    "apps/econ-rts/e2e/verify-behavioral.mjs",
+                    leaf_args,
+                )
+            },
             "B3" => self.run_wasm_build("level-editor"),
             "L1" | "L2" | "L3" => {
                 let only = match node.id.as_str() {
@@ -1522,20 +1672,26 @@ impl NodeExecutor for WorkspaceExecutor {
                     "L3" => "T3,T4,T5,T6",
                     _ => "T1",
                 };
-                let args = vec![
-                    "apps/level-editor/e2e/verify-behavioral.mjs".to_string(),
-                    "--only".to_string(),
-                    only.to_string(),
-                ];
-                self.run_browser_node(&node.id, "level-editor", args, None)
-            }
+                let leaf_args = vec!["--only".to_string(), only.to_string()];
+                self.run_browser_node(
+                    &node.id,
+                    "level-editor",
+                    "apps/level-editor/e2e/verify-behavioral.mjs",
+                    leaf_args,
+                )
+            },
             "L4" => {
-                let mut args = vec!["apps/level-editor/e2e/verify-visual-baseline.mjs".to_string()];
+                let mut leaf_args = Vec::new();
                 if self.opts.update_baselines {
-                    args.push("--update".to_string());
+                    leaf_args.push("--update".to_string());
                 }
-                self.run_browser_node("L4", "level-editor", args, None)
-            }
+                self.run_browser_node(
+                    "L4",
+                    "level-editor",
+                    "apps/level-editor/e2e/verify-visual-baseline.mjs",
+                    leaf_args,
+                )
+            },
             other => NodeExecutionResult::fail(
                 NodeFailureKind::Fail,
                 format!("no executor handler registered for node '{other}'"),

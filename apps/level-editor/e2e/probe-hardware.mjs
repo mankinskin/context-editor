@@ -12,15 +12,23 @@
 import os from 'node:os';
 import {
   HARDWARE_GPU_REQUIRED_MARKER,
+  LOOPBACK_UNREACHABLE_MARKER,
+  WIN_TOOLING_REQUIRED_MARKER,
   ensureXvfb,
   formatHardwareGpuError,
   getBrowserLaunchOptions,
+  isAllowedLoopbackOrLocalUrl,
   launchBrowser,
   probeBrowserHardwareGpu,
 } from './lib/harness.mjs';
+import {
+  DEFAULT_WORKSPACE_ROOT,
+  getWindowsPlaywrightMetadata,
+  verifyLoopbackReachable,
+} from './lib/win-tooling.mjs';
 
 function printUsage() {
-  console.log(`Usage: node probe-hardware.mjs [--help]
+  console.log(`Usage: node probe-hardware.mjs [--help] [--probe-url <loopback-url>]
 
 Probes Playwright Chromium WebGPU hardware availability in a secure loopback
 context using the shared gpu-policy.mjs classifier and adapter.requestDevice().
@@ -30,22 +38,33 @@ to stderr on failure (exit 3).`);
 
 function parseArgs(argv) {
   let help = false;
+  let probeUrl = null;
   for (let i = 2; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       help = true;
+    } else if (arg === '--probe-url' && argv[i + 1]) {
+      probeUrl = argv[++i];
+    } else if (arg.startsWith('--probe-url=')) {
+      probeUrl = arg.slice('--probe-url='.length);
     } else {
       throw new Error(`INVALID_CLI: Unknown argument: ${arg} (use --help for usage)`);
     }
   }
-  return { help };
+  if (probeUrl !== null && !isAllowedLoopbackOrLocalUrl(probeUrl)) {
+    throw new Error(`INVALID_CLI: --probe-url must be a loopback HTTP(S) URL, got: ${probeUrl}`);
+  }
+  return { help, probeUrl };
 }
 
-function failHardware(message) {
+function failUnavailable(message) {
   const raw = String(message || 'Hardware WebGPU probe failed.');
-  const formatted = raw.includes(HARDWARE_GPU_REQUIRED_MARKER)
-    ? raw
-    : formatHardwareGpuError(raw);
+  const formatted =
+    raw.includes(WIN_TOOLING_REQUIRED_MARKER) ||
+    raw.includes(LOOPBACK_UNREACHABLE_MARKER) ||
+    raw.includes(HARDWARE_GPU_REQUIRED_MARKER)
+      ? raw
+      : formatHardwareGpuError(raw);
   process.stderr.write(`${formatted}\n`);
   process.exitCode = 3;
 }
@@ -84,14 +103,43 @@ async function main() {
   });
 
   try {
+    let winPlaywrightMeta = null;
+    if (process.platform === 'win32') {
+      try {
+        winPlaywrightMeta = getWindowsPlaywrightMetadata({
+          workspaceRoot: DEFAULT_WORKSPACE_ROOT,
+        });
+      } catch (err) {
+        failUnavailable(err?.message ?? String(err));
+        return;
+      }
+    }
+
+    if (parsed.probeUrl) {
+      try {
+        await verifyLoopbackReachable(parsed.probeUrl);
+      } catch (err) {
+        failUnavailable(err?.message ?? String(err));
+        return;
+      }
+    }
+
     try {
       browser = await launchBrowser();
     } catch (err) {
-      failHardware(`Chromium launch failed: ${err?.message ?? String(err)}`);
+      const raw = err?.message ?? String(err);
+      if (raw.includes(WIN_TOOLING_REQUIRED_MARKER)) {
+        failUnavailable(raw);
+      } else {
+        failUnavailable(`Chromium launch failed: ${raw}`);
+      }
       return;
     }
 
-    const probeResult = await probeBrowserHardwareGpu(browser, { force: true });
+    const probeResult = await probeBrowserHardwareGpu(browser, {
+      force: true,
+      probeUrl: parsed.probeUrl || undefined,
+    });
     const report = {
       schemaVersion: 1,
       status: 'ok',
@@ -106,7 +154,7 @@ async function main() {
         os: process.platform,
         arch: process.arch,
         release: os.release(),
-        xvfb: Boolean(process.env.E2E_UNDER_XVFB),
+        xvfb: process.platform === 'win32' ? false : Boolean(process.env.E2E_UNDER_XVFB),
       },
       node: {
         version: process.version,
@@ -118,14 +166,18 @@ async function main() {
         ignoreDefaultArgs: launchOpts.ignoreDefaultArgs,
       },
     };
+    if (process.platform === 'win32') {
+      report.backend = 'windows';
+      report.playwright = winPlaywrightMeta;
+    }
     process.stdout.write(`${JSON.stringify(report)}\n`);
   } catch (err) {
-    failHardware(err?.message ?? String(err));
+    failUnavailable(err?.message ?? String(err));
   } finally {
     await cleanup();
   }
 }
 
 main().catch((err) => {
-  failHardware(err?.message ?? String(err));
+  failUnavailable(err?.message ?? String(err));
 });

@@ -16,13 +16,38 @@ use clap::{
 
 use crate::{
     dag::{
-        compute_exit_code, execute_dag, CacheFlag, Capability, DagGraph, DagRunSummary, ExitCode,
-        NodeFailureKind, NodeReport, NodeStatus, ResourceBudget, SelectionMode,
+        BrowserBackend,
+        BrowserBackendArg,
+        CacheFlag,
+        Capability,
+        DagGraph,
+        DagRunSummary,
+        ExitCode,
+        NodeFailureKind,
+        NodeReport,
+        NodeStatus,
+        ResourceBudget,
+        SelectionMode,
+        compute_exit_code,
+        execute_dag,
+        resolve_browser_backend,
     },
-    fingerprint::{compute_build_fingerprint, verify_dist_fingerprint, FingerprintConfig},
-    isolation::{run_isolation_suite, run_single_scenario},
+    fingerprint::{
+        FingerprintConfig,
+        compute_build_fingerprint,
+        verify_dist_fingerprint,
+    },
+    isolation::{
+        run_isolation_suite,
+        run_single_scenario_with_backend,
+    },
     receipt::{
-        invalidate_receipt, is_receipt_eligible_node, run_hardware_gpu_probe, HardwareProbeReport,
+        HARDWARE_GPU_REQUIRED_MARKER,
+        HardwareProbeReport,
+        WIN_TOOLING_REQUIRED_MARKER,
+        invalidate_receipt,
+        is_receipt_eligible_node,
+        run_hardware_gpu_probe_for_backend,
     },
     report::{
         load_comparison_baseline, print_terminal_summary_with_deltas, write_reports_full,
@@ -181,6 +206,13 @@ fn test_subcommand() -> Command {
                 .help("Per-node watchdog timeout in seconds (default 300; W2 and W7 default to 600 unless explicitly set)"),
         )
         .arg(
+            Arg::new("browser-backend")
+                .long("browser-backend")
+                .default_value("auto")
+                .value_parser(["auto", "local", "windows"])
+                .help("Browser execution backend (auto selects windows on WSL2, otherwise local)"),
+        )
+        .arg(
             Arg::new("list")
                 .long("list")
                 .action(ArgAction::SetTrue)
@@ -276,7 +308,22 @@ where
     run_test_subcommand(&workspace_root, sub)
 }
 
-fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCode {
+fn run_test_subcommand(
+    workspace_root: &Path,
+    sub: &clap::ArgMatches,
+) -> ExitCode {
+    let browser_backend_arg =
+        match sub.get_one::<String>("browser-backend").map(String::as_str) {
+            Some("auto") | None => BrowserBackendArg::Auto,
+            Some("local") => BrowserBackendArg::Local,
+            Some("windows") => BrowserBackendArg::Windows,
+            Some(other) => {
+                eprintln!("Invalid --browser-backend '{other}'");
+                return ExitCode::InvalidCliOrDag;
+            },
+        };
+    let browser_backend = resolve_browser_backend(browser_backend_arg);
+
     let nodes = build_workspace_dag_nodes(workspace_root);
     let graph = match DagGraph::validate_and_build(nodes) {
         Ok(g) => g,
@@ -317,6 +364,13 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             .collect();
 
         println!("Selection modes: (bare)/--headless-only = headless Rust; --browser = +WASM/browser; --all/--include-opt-in = +W7/L4; --filter = exact closure; --force-rerun = bypass receipts");
+        println!(
+            "Browser backend: {} (requested={})",
+            browser_backend.as_str(),
+            sub.get_one::<String>("browser-backend")
+                .map(String::as_str)
+                .unwrap_or("auto")
+        );
         println!(
             "Selected for current flags ({}): {}",
             ordered_selected.len(),
@@ -456,13 +510,20 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             return ExitCode::InvalidCliOrDag;
         };
 
-        let sc_caps: BTreeSet<Capability> = sc.required_capabilities.iter().copied().collect();
-        let capabilities = CapabilitySet::probe_for(workspace_root, &sc_caps);
+        let sc_caps: BTreeSet<Capability> =
+            sc.required_capabilities.iter().copied().collect();
+        let capabilities = CapabilitySet::probe_for_backend(
+            workspace_root,
+            &sc_caps,
+            browser_backend,
+        );
 
         let is_browser_scenario = sc.required_capabilities.iter().any(|c| {
             matches!(
                 c,
-                Capability::Wasm32Target | Capability::Playwright | Capability::WebGpu
+                Capability::Wasm32Target
+                    | Capability::Playwright
+                    | Capability::WebGpu
             )
         });
         let sc_triple = if is_browser_scenario {
@@ -473,8 +534,64 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
 
         let mut hardware_probe_report = None;
         if is_browser_scenario {
+            let probe_prereqs: &[Capability] = match browser_backend {
+                BrowserBackend::Local => &[
+                    Capability::Node,
+                    Capability::Playwright,
+                    Capability::Xvfb,
+                ],
+                BrowserBackend::Windows =>
+                    &[Capability::Node, Capability::Playwright],
+            };
+            let missing = capabilities.missing_for(probe_prereqs);
+            if !missing.is_empty() {
+                let marker = match browser_backend {
+                    BrowserBackend::Local => HARDWARE_GPU_REQUIRED_MARKER,
+                    BrowserBackend::Windows => WIN_TOOLING_REQUIRED_MARKER,
+                };
+                let reason = format!(
+                    "{marker}: missing required browser runtime capability before hardware GPU probe: {}",
+                    missing
+                        .iter()
+                        .map(|(c, r)| format!("{}: {r}", c.label()))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
+                eprintln!("{reason}");
+                let report = scenario_report(
+                    sc,
+                    NodeStatus::Unavailable,
+                    Some(Duration::ZERO),
+                    None,
+                    Some(reason),
+                    "",
+                    "",
+                    Some(NodeFailureKind::Unavailable),
+                );
+                let summary = DagRunSummary {
+                    exit_code: ExitCode::CapabilityUnavailable,
+                    total_duration: Duration::ZERO,
+                    reports: vec![report],
+                };
+                emit_reports(
+                    &report_dir,
+                    &summary,
+                    BTreeMap::new(),
+                    0,
+                    0,
+                    None,
+                    prior_ref,
+                    None,
+                );
+                return ExitCode::CapabilityUnavailable;
+            }
+
             let probe_start = Instant::now();
-            match run_hardware_gpu_probe(workspace_root, timeout) {
+            match run_hardware_gpu_probe_for_backend(
+                workspace_root,
+                timeout,
+                browser_backend,
+            ) {
                 Ok(p) => hardware_probe_report = Some(p.report),
                 Err(fail) => {
                     let dur = probe_start.elapsed();
@@ -568,12 +685,13 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             }
         }
 
-        let (res, dur) = run_single_scenario(
+        let (res, dur) = run_single_scenario_with_backend(
             workspace_root,
             &capabilities,
             sc,
             timeout,
             fp.as_ref().map(|f| f.hex.clone()),
+            browser_backend,
         );
         let exit_code = match res.failure_kind {
             Some(NodeFailureKind::StaleFingerprint) => ExitCode::StaleFingerprint,
@@ -631,16 +749,29 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
 
     // Probe ONLY capabilities required by the selected nodes (headless runs never touch Playwright/GPU/Trunk).
     let needed_caps = graph.required_capabilities_for(&selected);
-    let capabilities = CapabilitySet::probe_for(workspace_root, &needed_caps);
+    let capabilities = CapabilitySet::probe_for_backend(
+        workspace_root,
+        &needed_caps,
+        browser_backend,
+    );
     let diag_dir = report_dir.join("diagnostics");
 
     // 4. Hardware GPU probe ONCE before any expensive builds or receipt lookups when browser execution is selected.
     let hardware_probe = if graph.selected_requires_browser(&selected) {
-        let probe_prereqs = [Capability::Node, Capability::Playwright, Capability::Xvfb];
-        let missing = capabilities.missing_for(&probe_prereqs);
+        let probe_prereqs: &[Capability] = match browser_backend {
+            BrowserBackend::Local =>
+                &[Capability::Node, Capability::Playwright, Capability::Xvfb],
+            BrowserBackend::Windows =>
+                &[Capability::Node, Capability::Playwright],
+        };
+        let missing = capabilities.missing_for(probe_prereqs);
         if !missing.is_empty() {
+            let marker = match browser_backend {
+                BrowserBackend::Local => HARDWARE_GPU_REQUIRED_MARKER,
+                BrowserBackend::Windows => WIN_TOOLING_REQUIRED_MARKER,
+            };
             let reason = format!(
-                "HARDWARE_GPU_REQUIRED: missing required browser runtime capability before hardware GPU probe: {}",
+                "{marker}: missing required browser runtime capability before hardware GPU probe: {}",
                 missing
                     .iter()
                     .map(|(c, r)| format!("{}: {r}", c.label()))
@@ -663,7 +794,11 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         }
 
         let probe_start = Instant::now();
-        match run_hardware_gpu_probe(workspace_root, timeout) {
+        match run_hardware_gpu_probe_for_backend(
+            workspace_root,
+            timeout,
+            browser_backend,
+        ) {
             Ok(probe) => Some(probe),
             Err(fail) => {
                 return fail_fast_browser_probe(
@@ -707,6 +842,7 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         update_baselines: update,
         timeout,
         timeout_explicit,
+        browser_backend,
         hardware_probe,
     };
     let executor = Arc::new(WorkspaceExecutor::new(opts, capabilities));

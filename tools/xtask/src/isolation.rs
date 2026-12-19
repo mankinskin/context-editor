@@ -15,7 +15,9 @@ use std::{
 
 use crate::{
     dag::{
+        BrowserBackend,
         CacheFlag,
+        Capability,
         ExitCode,
         NodeExecutionResult,
         NodeFailureKind,
@@ -23,9 +25,18 @@ use crate::{
         NodeStatus,
     },
     process::{
-        run_command_with_watchdog,
-        tail_lines,
         CommandSpec,
+        DEFAULT_SIGTERM_GRACE,
+        WINDOWS_WRAPPER_SIGTERM_GRACE,
+        interrupted_signal,
+        run_command_with_watchdog,
+        run_command_with_watchdog_grace,
+        tail_lines,
+    },
+    receipt::{
+        HARDWARE_GPU_REQUIRED_MARKER,
+        LOOPBACK_UNREACHABLE_MARKER,
+        WIN_TOOLING_REQUIRED_MARKER,
     },
     report::{
         IsolationOrderingEntry,
@@ -33,9 +44,10 @@ use crate::{
         IsolationSummary,
     },
     workspace_dag::{
-        resolve_isolated_scenario,
         CapabilitySet,
         ScenarioCommand,
+        resolve_isolated_scenario,
+        windows_test_args,
     },
 };
 
@@ -87,6 +99,24 @@ pub fn run_single_scenario(
     timeout: Duration,
     fingerprint: Option<String>,
 ) -> (NodeExecutionResult, Duration) {
+    run_single_scenario_with_backend(
+        workspace_root,
+        capabilities,
+        scenario,
+        timeout,
+        fingerprint,
+        BrowserBackend::Local,
+    )
+}
+
+pub fn run_single_scenario_with_backend(
+    workspace_root: &Path,
+    capabilities: &CapabilitySet,
+    scenario: &ScenarioCommand,
+    timeout: Duration,
+    fingerprint: Option<String>,
+    backend: BrowserBackend,
+) -> (NodeExecutionResult, Duration) {
     let missing = capabilities.missing_for(scenario.required_capabilities);
     if !missing.is_empty() {
         let msg = missing
@@ -106,19 +136,79 @@ pub fn run_single_scenario(
         );
     }
 
+    let is_browser_scenario = scenario.required_capabilities.iter().any(|c| {
+        matches!(
+            c,
+            Capability::Wasm32Target
+                | Capability::Playwright
+                | Capability::WebGpu
+        )
+    });
+
+    let mut env = BTreeMap::new();
+    if is_browser_scenario {
+        if let Some(ref hex) = fingerprint {
+            env.insert(
+                "CTX_EXPECTED_BUILD_FINGERPRINT".to_string(),
+                hex.clone(),
+            );
+        }
+    }
+
+    let (program, args, cwd, sigterm_grace) = if is_browser_scenario
+        && backend == BrowserBackend::Windows
+        && scenario.program == "node"
+        && !scenario.args.is_empty()
+    {
+        let app = scenario.app_target.unwrap_or("level-editor");
+        let leaf_script = scenario.args[0];
+        let leaf_args: Vec<String> =
+            scenario.args[1..].iter().map(|s| s.to_string()).collect();
+        (
+            "node".to_string(),
+            windows_test_args(app, leaf_script, &leaf_args),
+            workspace_root.to_path_buf(),
+            WINDOWS_WRAPPER_SIGTERM_GRACE,
+        )
+    } else {
+        (
+            scenario.program.to_string(),
+            scenario.args.iter().map(|s| s.to_string()).collect(),
+            workspace_root.join(scenario.cwd_rel),
+            DEFAULT_SIGTERM_GRACE,
+        )
+    };
+
     let spec = CommandSpec {
-        program: scenario.program.to_string(),
-        args: scenario.args.iter().map(|s| s.to_string()).collect(),
-        cwd: workspace_root.join(scenario.cwd_rel),
-        env: BTreeMap::new(),
+        program,
+        args,
+        cwd,
+        env,
         timeout,
     };
     let t0 = Instant::now();
-    match run_command_with_watchdog(&spec) {
+    match run_command_with_watchdog_grace(&spec, sigterm_grace) {
+        Ok(out) if out.interrupted => (
+            NodeExecutionResult::fail(
+                NodeFailureKind::Fail,
+                format!(
+                    "scenario '{}' interrupted by termination signal",
+                    scenario.canonical_id
+                ),
+                fingerprint,
+                out.stdout,
+                out.stderr,
+            ),
+            t0.elapsed(),
+        ),
         Ok(out) if out.timed_out => (
             NodeExecutionResult::fail(
                 NodeFailureKind::WatchdogTimeout,
-                format!("scenario '{}' timed out after {}ms", scenario.canonical_id, timeout.as_millis()),
+                format!(
+                    "scenario '{}' timed out after {}ms",
+                    scenario.canonical_id,
+                    timeout.as_millis()
+                ),
                 fingerprint,
                 out.stdout,
                 out.stderr,
@@ -139,19 +229,34 @@ pub fn run_single_scenario(
             },
             out.duration,
         ),
-        Ok(out) => (
-            NodeExecutionResult::fail(
-                NodeFailureKind::Fail,
-                format!(
-                    "scenario '{}' exited with code {:?}",
-                    scenario.canonical_id, out.exit_code
+        Ok(out) => {
+            let combined = format!("{}\n{}", out.stdout, out.stderr);
+            let kind = if combined.contains("STALE_FINGERPRINT:") {
+                NodeFailureKind::StaleFingerprint
+            } else if combined.contains(WIN_TOOLING_REQUIRED_MARKER)
+                || combined.contains(LOOPBACK_UNREACHABLE_MARKER)
+                || combined.contains(HARDWARE_GPU_REQUIRED_MARKER)
+                || (combined.contains("WebGPU")
+                    && combined.contains("unavailable"))
+            {
+                NodeFailureKind::Unavailable
+            } else {
+                NodeFailureKind::Fail
+            };
+            (
+                NodeExecutionResult::fail(
+                    kind,
+                    format!(
+                        "scenario '{}' exited with code {:?}",
+                        scenario.canonical_id, out.exit_code
+                    ),
+                    fingerprint,
+                    out.stdout,
+                    out.stderr,
                 ),
-                fingerprint,
-                out.stdout,
-                out.stderr,
-            ),
-            out.duration,
-        ),
+                out.duration,
+            )
+        }
         Err(e) => (
             NodeExecutionResult::fail(
                 NodeFailureKind::Fail,
@@ -214,6 +319,9 @@ pub fn run_isolation_suite(
     ];
     let mut aba_pass_lines: Vec<String> = Vec::new();
     for (label, sc) in aba_plan {
+        if interrupted_signal().is_some() {
+            break;
+        }
         total_runs += 1;
         let (res, dur) = run_single_scenario(workspace_root, capabilities, sc, timeout, None);
         record_failure(&res, &mut failures, &mut worst_exit);
@@ -241,6 +349,9 @@ pub fn run_isolation_suite(
     // 2. 5 Orderings: [forward, reverse, 0xA11CE, 0xB0B0, 0xCAFE]
     let orderings = build_five_orderings(&scenario_ids);
     for (name, seed_str, ordered_ids) in orderings {
+        if interrupted_signal().is_some() {
+            break;
+        }
         let ord_start = Instant::now();
         let mut ord_status = NodeStatus::Pass;
         let mut ord_detail: Option<String> = None;
@@ -298,6 +409,9 @@ pub fn run_isolation_suite(
 
     // 3. Focused single-scenario runs (1 isolated run per scenario, retries = 0)
     for sc in scenarios {
+        if interrupted_signal().is_some() {
+            break;
+        }
         total_runs += 1;
         let label = format!("focused_{}", sc.canonical_id);
         let (res, dur) = run_single_scenario(workspace_root, capabilities, sc, timeout, None);

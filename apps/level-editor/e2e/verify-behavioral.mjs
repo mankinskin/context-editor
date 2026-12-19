@@ -24,6 +24,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   HARDWARE_GPU_REQUIRED_MARKER,
+  LOOPBACK_UNREACHABLE_MARKER,
+  WIN_TOOLING_REQUIRED_MARKER,
   assertHardwareWebGpu,
   ensureXvfb,
   launchBrowser,
@@ -82,7 +84,7 @@ function parseArgs(argv) {
     } else if (arg.startsWith('--grep=')) {
       grep = arg.slice('--grep='.length);
     } else {
-      throw new Error(`Unknown argument: ${arg} (use --help for usage)`);
+      throw new Error(`INVALID_CLI: Unknown argument: ${arg} (use --help for usage)`);
     }
   }
   return { url, build, list, help, only, grep };
@@ -179,7 +181,9 @@ async function bootstrapApp(page, expectedFingerprint, hasLocalDist) {
     45_000,
   );
   if (hasLocalDist || expectedFingerprint) {
-    verifyBuildFingerprint(path.join(APP_DIR, 'dist'), expectedFingerprint, snap.build_fingerprint);
+    verifyBuildFingerprint(path.join(APP_DIR, 'dist'), expectedFingerprint, snap.build_fingerprint, {
+      checkSidecar: hasLocalDist,
+    });
   }
   await waitForEditorFrames(page, snap.frame, 2, 'initial app boot');
   return readSnapshot(page);
@@ -678,7 +682,12 @@ async function runTests(browser, targetUrl, selectedTests, expectedFingerprint, 
       results.push({ name: label, ok: true });
       console.log(`  PASS  ${label} (${elapsed}ms)`);
     } catch (err) {
-      if (String(err?.message ?? '').includes(HARDWARE_GPU_REQUIRED_MARKER)) {
+      const msg = String(err?.message ?? '');
+      if (
+        msg.includes(HARDWARE_GPU_REQUIRED_MARKER) ||
+        msg.includes(WIN_TOOLING_REQUIRED_MARKER) ||
+        msg.includes(LOOPBACK_UNREACHABLE_MARKER)
+      ) {
         throw err;
       }
       const elapsed = Date.now() - t0;
@@ -763,7 +772,16 @@ async function main() {
     );
     if (failed.some((r) => String(r.err?.message ?? '').includes('STALE_FINGERPRINT:'))) {
       process.exitCode = 4;
-    } else if (failed.some((r) => String(r.err?.message ?? '').includes(HARDWARE_GPU_REQUIRED_MARKER))) {
+    } else if (
+      failed.some((r) => {
+        const m = String(r.err?.message ?? '');
+        return (
+          m.includes(HARDWARE_GPU_REQUIRED_MARKER) ||
+          m.includes(WIN_TOOLING_REQUIRED_MARKER) ||
+          m.includes(LOOPBACK_UNREACHABLE_MARKER)
+        );
+      })
+    ) {
       process.exitCode = 3;
     } else if (failed.length > 0) {
       process.exitCode = 1;
@@ -776,9 +794,13 @@ async function main() {
 main().catch((err) => {
   const msg = String(err?.message ?? err);
   console.error(`FATAL: ${msg}`);
-  process.exitCode = msg.includes('STALE_FINGERPRINT:')
-    ? 4
-    : msg.includes(HARDWARE_GPU_REQUIRED_MARKER)
-      ? 3
-      : 1;
+  process.exitCode = msg.includes('INVALID_CLI:')
+    ? 2
+    : msg.includes('STALE_FINGERPRINT:')
+      ? 4
+      : msg.includes(HARDWARE_GPU_REQUIRED_MARKER) ||
+          msg.includes(WIN_TOOLING_REQUIRED_MARKER) ||
+          msg.includes(LOOPBACK_UNREACHABLE_MARKER)
+        ? 3
+        : 1;
 });

@@ -59,6 +59,94 @@ pub enum CacheFlag {
     None,
 }
 
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowserBackendArg {
+    #[default]
+    Auto,
+    Local,
+    Windows,
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowserBackend {
+    Local,
+    Windows,
+}
+
+impl BrowserBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Windows => "windows",
+        }
+    }
+}
+
+pub fn detect_wsl2() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    if std::env::var_os("WSL_DISTRO_NAME").is_some()
+        || std::env::var_os("WSL_INTEROP").is_some()
+    {
+        return true;
+    }
+    for proc_path in ["/proc/sys/kernel/osrelease", "/proc/version"] {
+        if let Ok(text) = std::fs::read_to_string(proc_path) {
+            let lower = text.to_ascii_lowercase();
+            if lower.contains("microsoft") || lower.contains("wsl") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn resolve_browser_backend_with(
+    arg: BrowserBackendArg,
+    is_wsl2: bool,
+) -> BrowserBackend {
+    match arg {
+        BrowserBackendArg::Auto =>
+            if is_wsl2 {
+                BrowserBackend::Windows
+            } else {
+                BrowserBackend::Local
+            },
+        BrowserBackendArg::Local => BrowserBackend::Local,
+        BrowserBackendArg::Windows => BrowserBackend::Windows,
+    }
+}
+
+pub fn resolve_browser_backend(arg: BrowserBackendArg) -> BrowserBackend {
+    resolve_browser_backend_with(arg, detect_wsl2())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
@@ -782,42 +870,65 @@ pub fn execute_dag(
                 }
             }
 
-            // 3. Dispatch all ready pending nodes within resource token limits.
-            let ready_ids: Vec<String> = pending
-                .iter()
-                .filter(|id| {
-                    let node = graph.get(id).expect("valid node");
-                    node.deps.iter().all(|dep| {
-                        reports_by_id
-                            .get(dep)
-                            .is_some_and(|r| r.status == NodeStatus::Pass)
+            // 3. Dispatch all ready pending nodes within resource token limits (unless interrupted).
+            if crate::process::interrupted_signal().is_some() {
+                if running.is_empty() && !pending.is_empty() {
+                    let remaining: Vec<String> =
+                        pending.iter().cloned().collect();
+                    for id in remaining {
+                        pending.remove(&id);
+                        let node = graph.get(&id).expect("valid node");
+                        let mut rep =
+                            NodeReport::for_node(node, NodeStatus::Blocked);
+                        rep.root_cause_node_id =
+                            Some("signal_interrupt".to_string());
+                        rep.failure_reason = Some(
+                            "aborted due to termination signal".to_string(),
+                        );
+                        reports_by_id.insert(id, rep);
+                    }
+                }
+            } else {
+                let ready_ids: Vec<String> = pending
+                    .iter()
+                    .filter(|id| {
+                        let node = graph.get(id).expect("valid node");
+                        node.deps.iter().all(|dep| {
+                            reports_by_id
+                                .get(dep)
+                                .is_some_and(|r| r.status == NodeStatus::Pass)
+                        })
                     })
-                })
-                .cloned()
-                .collect();
+                    .cloned()
+                    .collect();
 
-            for id in ready_ids {
-                let node = graph.get(&id).expect("valid node").clone();
-                if pool.can_acquire(&node.resources) {
-                    pool.acquire(&node.resources);
-                    pending.remove(&id);
-                    running.insert(id.clone());
-                    let exec = Arc::clone(&executor);
-                    let q = Arc::clone(&completed_queue);
-                    scope.spawn(move || {
-                        let t0 = Instant::now();
-                        let started_ms = t0.saturating_duration_since(run_start).as_millis() as u64;
-                        let res = exec.execute(&node);
-                        let elapsed = t0.elapsed();
-                        let finished_ms = started_ms.saturating_add(elapsed.as_millis() as u64);
-                        q.lock().unwrap().push(CompletedMsg {
-                            id: node.id.clone(),
-                            duration: elapsed,
-                            started_ms,
-                            finished_ms,
-                            result: res,
+                for id in ready_ids {
+                    let node = graph.get(&id).expect("valid node").clone();
+                    if pool.can_acquire(&node.resources) {
+                        pool.acquire(&node.resources);
+                        pending.remove(&id);
+                        running.insert(id.clone());
+                        let exec = Arc::clone(&executor);
+                        let q = Arc::clone(&completed_queue);
+                        scope.spawn(move || {
+                            let t0 = Instant::now();
+                            let started_ms = t0
+                                .saturating_duration_since(run_start)
+                                .as_millis()
+                                as u64;
+                            let res = exec.execute(&node);
+                            let elapsed = t0.elapsed();
+                            let finished_ms = started_ms
+                                .saturating_add(elapsed.as_millis() as u64);
+                            q.lock().unwrap().push(CompletedMsg {
+                                id: node.id.clone(),
+                                duration: elapsed,
+                                started_ms,
+                                finished_ms,
+                                result: res,
+                            });
                         });
-                    });
+                    }
                 }
             }
 
