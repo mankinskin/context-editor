@@ -681,6 +681,13 @@ fn worker_harvest_end_to_end_trace_and_deterministic_replay() {
     let round_tripped =
         TraceRecord::from_json_str(&json).expect("deserialize TraceRecord");
     assert_eq!(round_tripped, trace_1);
+    if let Some(path) = std::env::var_os("CTX_WORKER_TRACE") {
+        use std::io::Write;
+        std::fs::File::create_new(path)
+            .expect("create fresh worker trace")
+            .write_all(json.as_bytes())
+            .expect("export worker trace");
+    }
 
     // Second independent fresh App run with identical seed & steps must produce bit-identical state_hash.
     let trace_2 = run_worker_harvest_once();

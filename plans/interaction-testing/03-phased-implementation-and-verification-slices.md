@@ -1,15 +1,15 @@
 # 03 — Phased Implementation & Verification Slices
 
-> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4`, `IT-4b` & `IT-4c` `QA_VERIFIED`; `IT-0` `IN_PROGRESS`, `IT-5`–`IT-7` `PENDING`**
+> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4`, `IT-4b` & `IT-4c` `QA_VERIFIED`; `IT-5` and `IT-6a` verified, `IT-0` and `IT-6` in progress, `IT-7` deferred**
 > Part of the [Interaction Testing Track](./README.md). Prioritizes a thin first proof on `econ-rts`, a second-app proof on `level-editor`, regression-free migration of existing suites, Windows-native WSL2 browser execution (`IT-4b`), minimal onboarding of the 3 uncovered apps, and explicit deferral of optional extensions.
 >
-> Next up is IT-5. IT-0 runs alongside it. Gate B-BRP, Gate B, G-A5 budgets and Plan 03 P1.7 remain open.
+> Next up is live IT-0 verification. Gate B-BRP, Gate B, G-A5 budgets and Plan 03 P1.7 remain open.
 
 ---
 
 ## Slice Overview & Dependency Chain
 
-IT-1a through IT-4c are verified. IT-5 extends app coverage. IT-0 gates live native attachment only. IT-6a can proceed with the existing Rust driver. IT-6c needs the IT-5 providers and IT-6b transport. IT-6d closes the regression loop. IT-7 stays optional. Coordinate competing file writes and Cargo/Trunk builds. Track P1.7 separately.
+IT-1a through IT-4c are verified. IT-5 extends app coverage. IT-0 gates live native attachment only. IT-6a uses the existing Rust driver. IT-6c needs the IT-5 providers and IT-6b transport. IT-6d closes the regression loop. IT-7 stays optional. Coordinate competing file writes and Cargo/Trunk builds. Track P1.7 separately.
 
 ## Slice `IT-0` — Native transport evaluation (IN_PROGRESS)
 
@@ -268,7 +268,15 @@ Keep reusable input, frame synchronization, targeting and independent geometry i
 
 ## Slice `IT-5` — Minimal Onboarding of 3 Uncovered Apps & Full Canonical Bounds Audit
 
-**IT-5a verified.** All 39 stage volumes checked against ground anchors, lateral offsets and picking extents. The existing required T1 node ran all 30 sim-core tests. The eight-node headless suite and econ-rts WASM check passed. IT-5b remains in progress.
+**IT-5a verified.** All 39 stage volumes checked against ground anchors, lateral offsets and picking extents. The existing required T1 node ran all 30 sim-core tests. The eight-node headless suite and econ-rts WASM check passed.
+
+**IT-5b verified.** On 2026-12-19 the 11-node headless suite passed. The combined Windows hardware WebGPU run passed 26 nodes, including three level-editor receipts from the preceding live run. All 24 xtask integration tests passed. The RPG has real-time movement, so the active-unit cycle is its observable control transition. The graph profile binds MMB to pan and RMB to orbit. Keep the new browser leaves live. Each checks a runtime fingerprint and actual UI feedback.
+
+| Rust scenario | Headless | WASM | Browser |
+|---|---|---|---|
+| `graph-editor/sample-graph` | T8 | B4 | G1 |
+| `turnbased-rpg/battlefield` | T9 | B5 | R1 |
+| `svo-demo/showcase` | T10 | B6 | S1 |
 
 - **Owner:** Editor & UI Engineer (`graph-editor`, `svo-demo`) + Simulation & Gameplay Engineer (`turnbased-rpg`, `sim-core`)
 - **Dependencies:** `IT-2`, `IT-3`, and `IT-4c` for browser onboarding (using `IT-4b` on WSL2) *(independent `sim-core` bounds audit and headless Rust tests in `IT-5` do not wait on `IT-4b` or `IT-4c`)*
@@ -291,7 +299,7 @@ Keep reusable input, frame synchronization, targeting and independent geometry i
 
 Tooling owns `tools/context-test-mcp` and integration tests. App owners supply opt-in providers. Keep reusable contracts in `kernel-test-support`. Follow [05](./05-kernel-inspection-and-transport.md) for the required coverage and [01 §6](./01-driver-architecture-and-boundaries.md) for tool groups.
 
-1. **6a, offline contract.** Implement versioned schemas, registered scenario discovery, execution, diagnostics and trace export through a Rust CLI and stdio MCP. Exercise initialization, tool listing, valid and invalid calls, unsupported capabilities and cancellation with a scripted client. Compare results with cargo test. Require zero listeners.
+1. **6a, offline contract (verified 2026-12-19).** See [commands and evidence](../../tools/context-test-mcp/README.md). Implement versioned schemas, registered scenario discovery, execution, diagnostics and trace export through a Rust CLI and stdio MCP. Exercise initialization, tool listing, valid and invalid calls, unsupported capabilities and cancellation with a scripted client. Compare results with cargo test. Require zero listeners.
 2. **6b, live native integration after Gate B-BRP.** Package the proven registry and session lifecycle behind `e2e-brp`. Run the gate checks against the integrated app. Test stale handles, duplicate submissions, disconnect during drag, timeout and independent session reset. Verify reads leave simulation state unchanged.
 3. **6c, kernel coverage.** Publish a capability manifest per app and exercise every applicable inspection and control in 05. Test limits and failure diagnostics alongside each success. Run all five app fixtures and report uncovered operations explicitly. Require a reviewed reason for each inapplicable surface.
 4. **6d, agent reproduction.** Use a real MCP client to inspect, project and order a worker. Introduce a controlled failing expectation, identify the first divergent step, export JSON and replay in a fresh Rust process. Compare ordered commands and per-step hashes at controlled ticks. Minimize to one focused Rust regression and demonstrate failure and recovery. Verify a named browser run returns its independent xtask report and preserves unavailable status.

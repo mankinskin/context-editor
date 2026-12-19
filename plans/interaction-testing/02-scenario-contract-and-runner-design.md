@@ -61,8 +61,8 @@ Rust scenarios and native MCP operations share typed actions and probes where su
 
 | App and fixture | Rust behavior | Playwright smoke after ready, zero console or GPU errors |
 |---|---|---|
-| Graph editor, sample graph | Check palette gating, node selection in `SelectedEntities` and `GraphSnapshot`, MMB/RMB camera behavior | Focus and dismiss palette, click a node through the canvas |
-| Turn-based RPG, tactical battlefield | Verify friendly selection, A* path, tile delta and turn update | Click a unit and a valid tile, observe the UI response |
+| Graph editor, sample graph | Check palette gating, node selection in `SelectedEntities` and `GraphSnapshot`, MMB pan and RMB orbit | Focus and dismiss palette, click a node through the canvas |
+| Turn-based RPG, tactical battlefield | Verify friendly selection, A* path, tile delta and active-unit cycle | Click a unit and a valid tile, observe the UI response |
 | SVO demo, Block-DAG showcase | Assert Lit → Normals → Lit, LOD and orbit deltas in `DemoSnapshot` | Toggle one visible control and confirm WebGPU remains healthy |
 
 ---
