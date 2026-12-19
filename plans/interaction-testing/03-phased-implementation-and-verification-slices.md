@@ -1,9 +1,9 @@
 # 03 — Phased Implementation & Verification Slices
 
-> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3` & `IT-4` `QA_VERIFIED`; `IT-0`, `IT-5`–`IT-7` `PENDING`**
-> Part of the [Interaction Testing Track](./README.md). Prioritizes a thin first proof on `econ-rts`, a second-app proof on `level-editor`, regression-free migration of existing suites, minimal onboarding of the 3 uncovered apps, and explicit deferral of optional extensions.
+> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3` & `IT-4` `QA_VERIFIED`; `IT-4b` (Next WSL2 Browser Slice), `IT-0`, `IT-5`–`IT-7` `PENDING`**
+> Part of the [Interaction Testing Track](./README.md). Prioritizes a thin first proof on `econ-rts`, a second-app proof on `level-editor`, regression-free migration of existing suites, Windows-native WSL2 browser execution (`IT-4b`), minimal onboarding of the 3 uncovered apps, and explicit deferral of optional extensions.
 >
-> **Gate A (`G-A1`–`G-A5`) is approved for implementation scope (`2026-12-18`).** `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, and `IT-4` are implemented, contract-reviewed, and `QA_VERIFIED` (see [Slice `IT-4`](#slice-it-4--regression-free-browser-suite-migration-econ-rts--level-editor-qa_verified)); optional parallel `IT-0` and follow-on slices `IT-5`–`IT-7` remain **`PENDING`** (see locked dispositions in [README.md](./README.md#gate-a-scope-decisions-approved-2026-12-18)). `G-A5` thresholds remain unhardened; `Gate B-BRP` (`IT-0` Go/No-Go), `Gate B` (`IT-7`), and `Plan 03 P1.7` remain open.
+> **Gate A (`G-A1`–`G-A5`) is approved for implementation scope (`2026-12-18`).** `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, and `IT-4` are implemented, contract-reviewed, and `QA_VERIFIED` (see [Slice `IT-4`](#slice-it-4--regression-free-browser-suite-migration-econ-rts--level-editor-qa_verified); `IT-4` is not reopened); **`IT-4b`** (approved WSL2 Windows-native browser testing backend immediately before `IT-5`), optional parallel `IT-0`, and follow-on slices `IT-5`–`IT-7` remain **`PENDING`** (see locked dispositions in [README.md](./README.md#gate-a-scope-decisions-approved-2026-12-18)). `G-A5` thresholds remain unhardened; `Gate B-BRP` (`IT-0` Go/No-Go), `Gate B` (`IT-7`), and `Plan 03 P1.7` remain open.
 
 ---
 
@@ -15,23 +15,29 @@
         ├──► IT-0 (Optional, Parallel 3-Candidate MCP/Transport Spike — Go/No-Go) ─┐
         │          A: stock bevy_brp_mcp | B [Pref]: context-test-mcp + BRP        │
         │          C [Fallback]: context-test-mcp + narrow loopback/stdio          │
-        │          (Zero dependency to start IT-1a / IT-1b / IT-2 / IT-3)          │
+        │          (Zero dependency to start IT-1a / IT-1b / IT-2 / IT-3 / IT-4b)  │
         │                                                                          ▼
         └──► IT-1a (Thin First Proof: Shared Rust Test API + econ-rts Loop) ──┬──► IT-6 (Unified tools/context-test-mcp
                    │  [Starts immediately after Gate A — no P1.7/L4/BRP]      │          Agent Driver & Repro→Rust)
                    │                                                          │
-                   ├──► IT-1b (Broader Flow A Regressions + CPU Oracle) ──────┼──► IT-4 (Browser Suite Migration)
-                   │                                                          │       ▲          ▲
-                   ├──► IT-2  (tools/xtask Fingerprint Cache + DAG Runner) ───┼───────┘          │
-                   │                                    │                     │                  │
-                   └──► IT-3  (Second App Proof: level-editor Reuse) ─────────┴──► IT-5 (3 Uncovered Apps
-                                                                                         + Full Bounds Audit)
+                   ├──► IT-1b (Broader Flow A Regressions + CPU Oracle) ──────┼──► IT-4 (Browser Suite Migration, QA_VERIFIED)
+                   │                                                          │       ▲    │
+                   ├──► IT-2  (tools/xtask Fingerprint Cache + DAG Runner) ───┼───────┴────┼──► IT-4b (PENDING, Next:
+                   │                                    │                     │            │          WSL2 Windows-Native
+                   │                                    │                     │            │          Browser Backend)
+                   │                                    │                     │            │                 │
+                   │                                    │                     │            │   (gates WSL2   │
+                   │                                    │                     │            │    browser E2E) ▼
+                   └──► IT-3  (Second App Proof: level-editor Reuse) ─────────┴────────────┴──► IT-5 (3 Uncovered Apps
+                                                                                                      + Full Bounds Audit)
+                                                                                 [IT-5 headless/bounds work & IT-0 unaffected]
 
  Deferred / Out of Initial Commitment: IT-7 (GPU ROI smoke, trace delta-minimizer CLI, full native-ui app harness)
 ```
 
 *Sequencing & Parallelism Policy (`G-A4` & `G-A2`):*
 - **Immediate First Proof (`IT-1a`):** Starts immediately after Gate A implementation scope approval **without waiting for `Plan 03 P1.7` browser revalidation, L4 human playtest repeat, slow browser suites, or `IT-0`/BRP**, building the Shared Rust Test API (scenarios, 3-level interaction, probes, traces) that `tools/context-test-mcp` wraps.
+- **Next Browser Slice (`IT-4b` Before `IT-5`):** `IT-4b` depends on `IT-2` and `IT-4` (without reopening `IT-4`) and **precedes `IT-5`**, gating WSL2 browser validation. Independent headless/bounds work (`IT-5` `sim-core` bounds audit and headless Rust tests, bare Rust-only `cargo xtask test`) and parallel `IT-0` remain unaffected.
 - **Parallelism & Narrow Serialization:** Test-only `econ-rts` work (`apps/econ-rts/tests/**`, non-overlapping helpers) and non-overlapping crates/apps (`kernel-test-support`, optional `kernel-test-driver`, `level-editor`, `tools/xtask`) run in parallel with `P1.7`. Coordinate/serialize **only actual competing file writes** (e.g., overlapping edits in `apps/econ-rts/src/**` or `apps/econ-rts/e2e/**`) and **concurrent competing workspace/Trunk builds**.
 - **Unchanged `P1.7` Obligations & No Automatic Full Reruns:** All `Plan 03 P1.7` gates remain active and unchanged; adding test-only instrumentation or harnesses runs targeted verification and does **not** trigger an automatic full browser/slow suite rerun.
 - **`IT-0` Optional & Parallel:** `G-A2`/`IT-0` has zero dependency to start `IT-1a` or `IT-1b`; its Go/No-Go outcome selects the native backend (Candidate B allowlisted BRP vs. Candidate C narrow loopback/stdio fallback) inside `tools/context-test-mcp` in `IT-6`.
@@ -217,7 +223,7 @@
   - **Per-edit loop (headless default, no GPU required):** Run bare `cargo xtask test` (`B1, T1..T7`; equivalent to `--headless-only`, running zero Playwright/WebGPU/Trunk probes).
   - **Browser / UI / shader changes (hardware WebGPU required):** Run `cargo xtask test --browser` (routine `W1..W6`, `L1..L3`) or targeted subsets via `cargo xtask test --filter <nodes>`. A fresh `probe-hardware.mjs` preflight runs before any WASM build or V3 pass-receipt lookup and fails closed with `HARDWARE_GPU_REQUIRED` (exit `3`) when no hardware WebGPU adapter+device is available. Routine browser nodes (`W1..W6`, `L1..L3`) reuse V3 per-PASS receipts (`CTX_BROWSER_PASS_RECEIPT_V3`) on unchanged inputs; pass `--force-rerun` (independent of `--no-rebuild`) to force fresh live runs (and for live `--compare-results` timing deltas, which exclude receipt-reused nodes).
   - **Milestone gates:** Run `cargo xtask test --all` or `cargo xtask test --include-opt-in` to run explicit opt-in always-live `W7` (`picking-stress`) and `L4` (full-quality visual baselines; no new baseline updates without `--update`), plus `cargo xtask test --check-isolation` (headless Rust only, zero GPU probe).
-  - **Known Host Constraint & Verification Status:** Linux Chromium SwiftShader is now unsupported (`HARDWARE_GPU_REQUIRED`, exit `3`), zero CPU/software fallback exists across rendering hosts (`ui-shell` native + browser adapter/device guard; `voxel-render` CPU stepdown removed), and hardware browser verification on Linux remains **pending**. Windows-browser hardware WebGPU acceptance and native WSL2 D3D12 Dozen (`dzn`) acceptance are distinct host paths, with no old CPU baseline equivalence claims and no new visual baseline updates. Remaining optional speedup not yet implemented: evaluating in-page reset vs. 10× cold WebGPU boots for `level-editor` `T1–T10`.
+  - **Known Host Constraint & Verification Status:** Linux Chromium SwiftShader is now unsupported (`HARDWARE_GPU_REQUIRED`, exit `3`), zero CPU/software fallback exists across rendering hosts (`ui-shell` native + browser adapter/device guard; `voxel-render` CPU stepdown removed), and hardware browser verification on Linux remains **pending**. Windows-browser hardware WebGPU acceptance and native WSL2 D3D12 Dozen (`dzn`) acceptance are distinct host paths, with no old CPU baseline equivalence claims and no new visual baseline updates. On WSL2, the approved follow-on path is full Windows-native Playwright tooling scheduled in pending [Slice `IT-4b`](#slice-it-4b--wsl2-windows-native-browser-testing-backend-pending) (without reopening `IT-4`). Remaining optional speedup not yet implemented: evaluating in-page reset vs. 10× cold WebGPU boots for `level-editor` `T1–T10`.
 - **Implemented Code & E2E Migration Surface (`QA_VERIFIED`):**
   - `tools/xtask/src/workspace_dag.rs`: keyed `WorkspaceExecutor::fingerprints` by `(target, target_triple)` (`fingerprint_for_triple`, `fingerprint_map` emitting `<target>@<triple>`), exported `CTX_LOCKSTEP_CACHE_FILE` (`target/xtask-cache/lockstep/<sim_core_fp>.json`) to `W2`, and invoked `ensureXvfb()` inside `W1` (`run_econ_rts_boot_check`) for headless Linux WebGPU parity.
   - Offline hermeticity & visual fidelity split: local compiled Tailwind CSS (`30.0 KB` compiled via Trunk in `B2` & `B3`), fail-closed loopback-only network guard (`EXTERNAL_NETWORK_REQUEST_BLOCKED` in `harness.mjs`), `?e2e=1` `econ-rts` behavioral render downscaling (`render_scale=0.25, shadow_rays=false, reflection_rays=false`), and `7` refreshed full-quality `L4` baselines (`render_scale=1, shadows=1, reflections=1`) verified fail-closed without `--update`.
@@ -243,16 +249,41 @@
 
 ---
 
+## Slice `IT-4b` — WSL2 Windows-Native Browser Testing Backend *(`PENDING`)*
+
+- **Status:** **`PENDING`** — Approved direction; **not yet implemented** (no tooling installs, runner edits, or Windows browser runs completed yet). Does **not** reopen `IT-4`.
+- **Owner:** Tooling Engineer + QA, Determinism & Perf Director + Engine & Systems Architect (cross-OS contract, receipt identity & cleanup review)
+- **Dependencies:** `IT-2`, `IT-4`. **Precedes `IT-5`** and gates WSL2 browser validation (next planned browser slice). Independent headless/bounds work (`IT-5` `sim-core` bounds audit and headless Rust tests, bare Rust-only `cargo xtask test`) and optional parallel `IT-0` remain unaffected.
+- **Candidate `WRITE_SCOPE`:** `tools/xtask/src/{cli.rs,workspace_dag.rs,receipt.rs,process.rs,report.rs}` (plus a focused Windows backend helper module under `tools/xtask/src/`), explicit repeatable Windows-local setup script/docs, `apps/level-editor/e2e/{probe-hardware.mjs,lib/harness.mjs,verify-behavioral.mjs,verify-visual-baseline.mjs}`, `apps/econ-rts/e2e/verify-behavioral.mjs`, and focused unit/integration tests under `tools/xtask/tests/**` *(zero kernel crate changes, zero visual baseline updates, zero shared Linux `node_modules` reuse)*.
+- **Deliverables (Contract Details in [02-scenario-contract-and-runner-design.md §5.3](./02-scenario-contract-and-runner-design.md#53-wsl2-windows-native-browser-backend-pending-it-4b)):**
+  1. **Repeatable isolated Windows-local tooling setup (no silent mid-test installs):** Explicit setup flow installing version-matched Windows-local Node/npm + full Playwright (`@playwright/test` matching repo version + Windows Chromium) into an isolated Windows-local dependency directory (never sharing Linux `node_modules`).
+  2. **WSL2→Windows execution split & backend selection:** Linux `tools/xtask` owns builds, loopback-only serving (`127.0.0.1` / `localhost`), DAG/fingerprints/receipts/reporting; Windows processes execute `probe-hardware.mjs` and all browser tests via native Playwright `chromium.launch(...)` (never `connectOverCDP` / remote debugging). Prefer automatic Windows backend selection on WSL2 with explicit override/diagnostics and no silent fallback; retain ordinary direct host execution elsewhere; leave bare Rust-only `cargo xtask test` untouched.
+  3. **Close all 6 cross-OS handoff gaps ([02 §5.3](./02-scenario-contract-and-runner-design.md#53-wsl2-windows-native-browser-backend-pending-it-4b)):** `W1` inline script handoff, `--url` + verified `dist/` + runtime `build_fingerprint` parity, `W2` translated native lockstep with no Windows `cargo` fallback, cross-OS env/path/artifact translation, explicit Windows→WSL2 `localhost`/loopback reachability verification, and Windows-specific capability checks with no Linux `xvfb-run` dependency.
+  4. **Preserved hardware policy, receipt identity & bounded cross-OS cleanup:** Keep fresh `probe-hardware.mjs` preflight using the same Windows launch config before builds/receipts (real hardware device required; exit `3` on `HARDWARE_GPU_REQUIRED`; keep headed vs. headless mode flexible per actual hardware proof), key receipts on actual host/deps/GPU digest excluding ephemeral ports, and use dedicated runner-owned temporary browser profiles with bounded cross-OS PID-tree/profile cleanup including interruption.
+- **Tight Verification Plan & Measurable Exit Criteria (No Full Suite, Stress, or Visual Rerun; Zero Baseline Changes):**
+  - **Focused unit/integration fixtures (handoff + negative paths):**
+    - Handoff paths: backend auto-selection vs. explicit selection, Windows capability detection without `xvfb-run`, cross-OS path/env translation, `W1` script/URL handoff, `W2` translated lockstep with zero Windows `cargo` fallback, and receipt key stability across ephemeral loopback ports plus invalidation on host/GPU/Windows dependency changes.
+    - Negative paths: missing or version-mismatched Windows tooling exits `3` with actionable diagnostics (no silent fallback or mid-test install); unavailable/software GPU exits `3` (`HARDWARE_GPU_REQUIRED`) before any build or receipt lookup; unreachable loopback or stale fingerprint fails closed; external network requests abort with `EXTERNAL_NETWORK_REQUEST_BLOCKED`.
+  - **Live Windows hardware verification (tight, bounded):**
+    - Hardware probe (`probe-hardware.mjs`) passes on Windows (standalone and via `xtask`), verifying a real hardware WebGPU adapter + `GPUDevice`.
+    - Live `W1` (`--filter W1`) passes, immediate repeat `W1` records `PASS (REUSE)` across fresh ephemeral ports, and `W1 --force-rerun` executes live and passes.
+    - Focused `W3` (`--filter W3`, `econ-rts --group picking`) executes live on Windows hardware with timings recorded in `results.json`.
+    - Cleanup/interruption evidence: bounded teardown (including timeout or `SIGINT` interruption) leaves the Linux loopback server closed, zero orphaned runner-owned Windows Chromium/Node processes, and runner-owned temporary browser profiles removed.
+    - **Explicit exclusions:** No full browser suite rerun (`--browser` / `--all`), no `W7` picking-stress rerun, no `L4` visual baseline rerun, and zero visual baseline changes.
+- **Finished Definition:** `xtask` runs Windows-native Playwright hardware browser probes and tests cleanly from WSL2 with repeatable isolated Windows tooling, closed cross-OS handoff gaps, preserved hardware/receipt/cleanup invariants, verified tight live evidence, and non-WSL2 + bare Rust-only paths unaffected.
+
+---
+
 ## Slice `IT-5` — Minimal Onboarding of 3 Uncovered Apps & Full Canonical Bounds Audit
 
 - **Owner:** Editor & UI Engineer (`graph-editor`, `svo-demo`) + Simulation & Gameplay Engineer (`turnbased-rpg`, `sim-core`)
-- **Dependencies:** `IT-2`, `IT-3`
+- **Dependencies:** `IT-2`, `IT-3`, and `IT-4b` for WSL2 browser validation *(independent `sim-core` bounds audit and headless Rust tests in `IT-5` do not wait on `IT-4b`)*
 - **Candidate `WRITE_SCOPE`:** `crates/sim-core/src/picking.rs`, `apps/{graph-editor,turnbased-rpg,svo-demo}/{tests,e2e}/**`
 - **Deliverables:**
   1. Expand `crates/sim-core/src/picking.rs::canonical_archetype_pick_bounds_match_procedural_volumes` to assert bounds & origin alignment for **all** `(ArchetypeId, stage)` entries in `build_all_stage_volumes()` and wire `cargo test -p sim-core --features bevy` as a mandatory DAG L1 node.
   2. Add thin onboarding scenarios ([02-scenario-contract-and-runner-design.md §2.3](./02-scenario-contract-and-runner-design.md#23-minimal-per-app-onboarding-scenarios-uncovered-apps)) for `apps/graph-editor`, `apps/turnbased-rpg`, and `apps/svo-demo` (in-process smoke + minimal Playwright WebGPU boot/interaction smoke reusing `harness.mjs`).
 - **Required Capable Environment (Browser Exits):**
-  - Browser smoke verification **must** run in a capable environment providing: `trunk` + `wasm32-unknown-unknown` target (for fresh fingerprinted `dist/`), Node + Playwright + Chromium with an operational **hardware** WebGPU adapter+device (software/SwiftShader adapters fail closed with `HARDWARE_GPU_REQUIRED` exit `3`; Linux Chromium SwiftShader is unsupported and hardware browser verification on Linux remains pending), and `xvfb-run` on headless Linux.
+  - Browser smoke verification **must** run in a capable environment providing: `trunk` + `wasm32-unknown-unknown` target (for fresh fingerprinted `dist/`), and Node + Playwright + Chromium with an operational **hardware** WebGPU adapter+device (software/SwiftShader adapters fail closed with `HARDWARE_GPU_REQUIRED` exit `3`): on WSL2 via the `IT-4b` Windows-native browser backend (no Linux `xvfb-run` dependency), or on native Linux/desktop hosts with hardware WebGPU (plus `xvfb-run` on headless native Linux).
   - **`UNAVAILABLE` (exit code `3`) is NOT a successful exit:** If any required browser smoke node ends in `UNAVAILABLE`, `IT-5` remains incomplete until executed to `PASS` in a capable environment.
 - **Verification Checks & Measurable Exit Criteria:**
   - `cargo test -p sim-core --features bevy` passes covering 100% of procedural volume stages in `build_all_stage_volumes()`.
