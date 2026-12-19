@@ -373,6 +373,22 @@ fn native_apps() {
             json!({"action":"inspect","query":{"kind":"ray","logical_px":[640,360]}}),
         );
         assert_eq!(ray["direction"].as_array().unwrap().len(), 3);
+        let point: Vec<_> = (0..3)
+            .map(|i| {
+                ray["origin"][i].as_f64().unwrap()
+                    + ray["direction"][i].as_f64().unwrap() * 10.0
+            })
+            .collect();
+        let projection = call(
+            json!({"action":"inspect","query":{"kind":"project","world":point}}),
+        );
+        for (i, pixel) in [640., 360.].iter().enumerate() {
+            assert!(
+                (projection["logical_px"][i].as_f64().unwrap() - pixel).abs()
+                    < 0.1,
+                "{projection}"
+            );
+        }
         assert_eq!(before, call(json!({"action":"inspect"})));
         let checkpoint = call(json!({"action":"inspect","query":"checkpoint"}));
         assert_eq!(checkpoint["snapshot"], before);
@@ -459,6 +475,14 @@ fn native_apps() {
         }
         if fixture.starts_with("graph-") {
             for (args, message) in [
+                (
+                    json!({"action":"inspect","query":{"kind":"entities","limit":65}}),
+                    "invalid query",
+                ),
+                (
+                    json!({"action":"inspect","query":{"kind":"ray","logical_px":[-1,4]}}),
+                    "invalid query",
+                ),
                 (
                     json!({"action":"inspect","query":{"kind":"entity","entity":id}}),
                     "stale handle",

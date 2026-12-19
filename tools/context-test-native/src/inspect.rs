@@ -82,6 +82,11 @@ fn read(
 ) -> BrpResult {
     let missing = || error(-32004, "capability unavailable in this fixture");
     let invalid = || error(-32602, "invalid query or stale handle");
+    for key in ["offset", "limit"] {
+        if req.get(key).is_some_and(|v| !v.is_u64()) {
+            return Err(invalid());
+        }
+    }
     let skip = req["offset"].as_u64().unwrap_or(0) as usize;
     let limit = req["limit"].as_u64().unwrap_or(32) as usize;
     if !(1..=64).contains(&limit) {
@@ -92,91 +97,167 @@ fn read(
         items.truncate(limit);
         json!({"items":items,"next":more.then_some(skip+limit)})
     };
-    let result=match name {
-        "schedules"=>{
-            let schedules=w.get_resource::<bevy::ecs::schedule::Schedules>().ok_or_else(missing)?;
-            let mut rows=schedules.iter().map(|(label,s)|(format!("{label:?}"),s)).collect::<Vec<_>>();
-            rows.sort_by(|a,b|a.0.cmp(&b.0));
-            if let Some(phase)=req["phase"].as_str(){
-                let (_,schedule)=rows.into_iter().find(|(key,_)|key==phase).ok_or_else(invalid)?;
-                let systems=schedule.systems().map_err(|_|missing())?;
-                page(systems.skip(skip).take(limit+1).map(|(_,system)|json!(system.name().to_string())).collect())
-            }else{
-                page(rows.into_iter().skip(skip).take(limit+1).map(|(label,s)|json!({"phase":label,"systems":s.systems_len()})).collect())
+    let result = match name {
+        "schedules" => {
+            let schedules = w.get_resource::<bevy::ecs::schedule::Schedules>().ok_or_else(missing)?;
+            let mut rows = schedules
+                .iter()
+                .map(|(label, s)| (format!("{label:?}"), s))
+                .collect::<Vec<_>>();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            if let Some(phase) = req["phase"].as_str() {
+                let (_, schedule) = rows.into_iter().find(|(key, _)| key == phase).ok_or_else(invalid)?;
+                let systems = schedule.systems().map_err(|_| missing())?;
+                page(
+                    systems
+                        .skip(skip)
+                        .take(limit + 1)
+                        .map(|(_, system)| json!(system.name().to_string()))
+                        .collect(),
+                )
+            } else {
+                page(
+                    rows.into_iter()
+                        .skip(skip)
+                        .take(limit + 1)
+                        .map(|(label, s)| json!({"phase":label,"systems":s.systems_len()}))
+                        .collect(),
+                )
             }
-        }
-        "events"=>{
-            use bevy::input::{mouse::{MouseButtonInput,MouseMotion,MouseWheel},keyboard::KeyboardInput};
+        },
+        "events" => {
+            use bevy::input::{
+                keyboard::KeyboardInput,
+                mouse::{
+                    MouseButtonInput,
+                    MouseMotion,
+                    MouseWheel,
+                },
+            };
             json!({"frame":w.get_resource::<bevy::diagnostic::FrameCount>().map(|c|c.0),
                 "retained":{"button":w.get_resource::<Messages<MouseButtonInput>>().map(Messages::len),
                 "motion":w.get_resource::<Messages<MouseMotion>>().map(Messages::len),
                 "wheel":w.get_resource::<Messages<MouseWheel>>().map(Messages::len),
                 "key":w.get_resource::<Messages<KeyboardInput>>().map(Messages::len)}})
-        }
-        "entities"=>{
-            let filter=req["name"].as_str().unwrap_or("");
-            page(ids(w).filter(|id|filter.is_empty() || w.get::<Name>(*id).is_some_and(|s|s.as_str().contains(filter)))
-                .skip(skip).take(limit+1).map(|id|row(w,id)).collect())
-        }
-        "entity"=>{
-            let key=req["entity"].as_str().ok_or_else(invalid)?;
-            let id=key.rsplit(':').next().and_then(|v|v.parse().ok()).and_then(Entity::try_from_bits).ok_or_else(invalid)?;
-            if key!=handle(w,id){return Err(invalid())}
-            let e=w.get_entity(id).map_err(|_|invalid())?;
-            let mut item=row(w,id);
-            item["components"]=json!(e.archetype().iter_components().filter_map(|c|w.components().get_info(c))
-                .map(|c|c.name().to_string()).collect::<Vec<_>>());
-            item["children"]=json!(e.get::<Children>().map(|c|c.iter().skip(skip).take(limit).map(|id|handle(w,id)).collect::<Vec<_>>()));
-            if let Some(t)=e.get::<GlobalTransform>(){item["world_from_local"]=json!(t.to_matrix().to_cols_array())}
+        },
+        "entities" => {
+            let filter = req["name"].as_str().unwrap_or("");
+            page(
+                ids(w)
+                    .filter(|id| filter.is_empty() || w.get::<Name>(*id).is_some_and(|s| s.as_str().contains(filter)))
+                    .skip(skip)
+                    .take(limit + 1)
+                    .map(|id| row(w, id))
+                    .collect(),
+            )
+        },
+        "entity" => {
+            let key = req["entity"].as_str().ok_or_else(invalid)?;
+            let id = key
+                .rsplit(':')
+                .next()
+                .and_then(|v| v.parse().ok())
+                .and_then(Entity::try_from_bits)
+                .ok_or_else(invalid)?;
+            if key != handle(w, id) {
+                return Err(invalid());
+            }
+            let e = w.get_entity(id).map_err(|_| invalid())?;
+            let mut item = row(w, id);
+            item["components"] = json!(e
+                .archetype()
+                .iter_components()
+                .filter_map(|c| w.components().get_info(c))
+                .map(|c| c.name().to_string())
+                .collect::<Vec<_>>());
+            item["children"] = json!(e.get::<Children>().map(|c| c
+                .iter()
+                .skip(skip)
+                .take(limit)
+                .map(|id| handle(w, id))
+                .collect::<Vec<_>>()));
+            if let Some(t) = e.get::<GlobalTransform>() {
+                item["world_from_local"] = json!(t.to_matrix().to_cols_array())
+            }
             item
-        }
-        "resources"=>page(w.iter_resources().skip(skip).take(limit+1).map(|(c,_)|json!(c.name().to_string())).collect()),
-        "inspector"=>{
-            let registry=w.get_resource::<InspectableRegistry>().ok_or_else(missing)?;
-            let sections=registry.snapshot(w);
-            let fields=sections.iter().filter(|s|req["section"].as_str().is_none_or(|key|key==s.id))
-                .flat_map(|s|s.fields.iter().map(move|f|(&s.id,f)));
+        },
+        "resources" => page(
+            w.iter_resources()
+                .skip(skip)
+                .take(limit + 1)
+                .map(|(c, _)| json!(c.name().to_string()))
+                .collect(),
+        ),
+        "inspector" => {
+            let registry = w.get_resource::<InspectableRegistry>().ok_or_else(missing)?;
+            let sections = registry.snapshot(w);
+            let fields = sections
+                .iter()
+                .filter(|s| req["section"].as_str().is_none_or(|key| key == s.id))
+                .flat_map(|s| s.fields.iter().map(move |f| (&s.id, f)));
             page(fields.skip(skip).take(limit+1).map(|(section,f)|json!({
                 "section":section,"field":f.id,"label":f.label,"kind":format!("{:?}",f.kind),"value":value(&f.value)
             })).collect())
-        }
-        "input"=>{
-            let gate=w.get_resource::<UiInputGate>().ok_or_else(missing)?;
-            let window=ids(w).find_map(|e|w.get::<Window>(e)).ok_or_else(missing)?;
-            let selected=w.get_resource::<SelectedEntities>().map(|s|s.entities.iter().map(|id|handle(w,*id)).collect::<Vec<_>>());
-            let owner=w.get_resource::<PointerCaptureState>().and_then(|s|s.owner.map(|id|id.0));
+        },
+        "input" => {
+            let gate = w.get_resource::<UiInputGate>().ok_or_else(missing)?;
+            let window = ids(w).find_map(|e| w.get::<Window>(e)).ok_or_else(missing)?;
+            let selected = w
+                .get_resource::<SelectedEntities>()
+                .map(|s| s.entities.iter().map(|id| handle(w, *id)).collect::<Vec<_>>());
+            let owner = w.get_resource::<PointerCaptureState>().and_then(|s| s.owner.map(|id| id.0));
             json!({"over_ui":gate.pointer_over_ui,"dragging_ui":gate.pointer_dragging_ui,
                 "keyboard_captured":gate.keyboard_captured,"capture":owner,"selected":selected,
                 "focused":window.focused,"cursor_px":window.cursor_position().map(|v|v.to_array()),
                 "physical_px":window.physical_cursor_position().map(|v|v.to_array()),"dpr":window.scale_factor(),
                 "buttons":w.get_resource::<ButtonInput<MouseButton>>().map(|b|b.get_pressed().map(|v|format!("{v:?}")).collect::<Vec<_>>()),
                 "keys":w.get_resource::<ButtonInput<KeyCode>>().map(|b|b.get_pressed().map(|v|format!("{v:?}")).collect::<Vec<_>>())})
-        }
-        "camera"|"project"|"ray"=>{
-            let id=ids(w).find(|e|w.get::<Camera3d>(*e).is_some()).ok_or_else(missing)?;
-            let cam=w.get::<Camera>(id).ok_or_else(missing)?;
-            let tf=w.get::<GlobalTransform>(id).ok_or_else(missing)?;
-            match name{
-                "project"=>{
-                    let pos:[f32;3]=serde_json::from_value(req["world"].clone()).map_err(|_|invalid())?;
-                    json!({"logical_px":cam.world_to_viewport(tf,pos.into()).map_err(|_|invalid())?.to_array()})
-                }
-                "ray"=>{
-                    let px:[f32;2]=serde_json::from_value(req["logical_px"].clone()).map_err(|_|invalid())?;
-                    let ray=cam.viewport_to_world(tf,px.into()).map_err(|_|invalid())?;
+        },
+        "camera" | "project" | "ray" => {
+            let id = ids(w).find(|e| w.get::<Camera3d>(*e).is_some()).ok_or_else(missing)?;
+            let cam = w.get::<Camera>(id).ok_or_else(missing)?;
+            let tf = w.get::<GlobalTransform>(id).ok_or_else(missing)?;
+            match name {
+                "project" => {
+                    let pos: [f32; 3] = serde_json::from_value(req["world"].clone()).map_err(|_| invalid())?;
+                    if !pos.iter().all(|v| v.is_finite()) {
+                        return Err(invalid());
+                    }
+                    let projected = cam.world_to_viewport(tf, pos.into()).map_err(|_| invalid())?;
+                    if !projected.is_finite() {
+                        return Err(invalid());
+                    }
+                    json!({"logical_px":projected.to_array()})
+                },
+                "ray" => {
+                    let px: [f32; 2] = serde_json::from_value(req["logical_px"].clone()).map_err(|_| invalid())?;
+                    let size = cam.logical_viewport_size().ok_or_else(missing)?;
+                    if !(0.0..size.x).contains(&px[0]) || !(0.0..size.y).contains(&px[1]) {
+                        return Err(invalid());
+                    }
+                    let ray = cam.viewport_to_world(tf, px.into()).map_err(|_| invalid())?;
                     json!({"origin":ray.origin.to_array(),"direction":ray.direction.to_array()})
-                }
-                _=>json!({"entity":handle(w,id),"logical_px":cam.logical_viewport_size().map(|v|v.to_array()),
-                    "world_from_view":tf.to_matrix().to_cols_array(),"clip_from_view":cam.clip_from_view().to_cols_array()})
+                },
+                _ => json!({"entity":handle(w,id),"logical_px":cam.logical_viewport_size().map(|v|v.to_array()),
+                    "world_from_view":tf.to_matrix().to_cols_array(),"clip_from_view":cam.clip_from_view().to_cols_array()}),
             }
-        }
-        "logs"=>page(w.get_resource::<LogRingBuffer>().ok_or_else(missing)?.snapshot().iter().rev().skip(skip).take(limit+1)
-            .map(|e|json!({"level":format!("{:?}",e.level),"target":e.target,"message":e.message})).collect()),
-        "metrics"=>{
-            let m=w.get_resource::<FrameMetrics>().ok_or_else(missing)?;
+        },
+        "logs" => page(
+            w.get_resource::<LogRingBuffer>()
+                .ok_or_else(missing)?
+                .snapshot()
+                .iter()
+                .rev()
+                .skip(skip)
+                .take(limit + 1)
+                .map(|e| json!({"level":format!("{:?}",e.level),"target":e.target,"message":e.message}))
+                .collect(),
+        ),
+        "metrics" => {
+            let m = w.get_resource::<FrameMetrics>().ok_or_else(missing)?;
             json!({"fps":m.fps,"frame_ms":m.frame_ms,"entities":m.entity_count,"svo_nodes":m.svo_node_count})
-        }
-        _=>return Err(invalid())
+        },
+        _ => return Err(invalid()),
     };
     Ok(result)
 }
@@ -239,7 +320,10 @@ pub fn manifest(
         "svo-demo" => extra.extend(["nodes", "voxel"]),
         _ => {},
     }
-    capabilities["viewport"]=ids(w).find_map(|e|w.get::<Window>(e)).map(|win|json!({"logical_px":[win.width(),win.height()],"dpr":win.scale_factor()})).unwrap_or(Value::Null);
+    capabilities["viewport"] = ids(w)
+        .find_map(|e| w.get::<Window>(e))
+        .map(|win| json!({"logical_px":[win.width(),win.height()],"dpr":win.scale_factor()}))
+        .unwrap_or(Value::Null);
     capabilities["schedule"] = json!({"inspection":"RemoteLast","input":"before PreUpdate","sample":"after App::update"});
     capabilities["schema_version"] = json!(1);
     capabilities["controls"] = json!(controls);
