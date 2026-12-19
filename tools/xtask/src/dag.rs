@@ -213,6 +213,27 @@ pub struct NodeSpec {
     pub required_baseline_files: Vec<PathBuf>,
 }
 
+impl NodeSpec {
+    /// True when this node launches a real browser/WebGPU runtime (`W1`..`W7`, `L1`..`L4`).
+    /// WASM build nodes (`B2`, `B3`) and headless Rust nodes (`B1`, `T1`..`T7`) return `false`.
+    pub fn is_browser_execution(&self) -> bool {
+        self.required_capabilities
+            .iter()
+            .any(|c| matches!(c, Capability::Playwright | Capability::WebGpu))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelectionMode {
+    pub browser: bool,
+    pub include_opt_in: bool,
+    pub headless_only: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeReport {
     pub id: String,
@@ -222,6 +243,10 @@ pub struct NodeReport {
     pub status: NodeStatus,
     pub duration_ms: u64,
     pub cache_hit: CacheFlag,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub receipt_reused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_key: Option<String>,
     pub build_fingerprint: Option<String>,
     pub root_cause_node_id: Option<String>,
     pub failure_reason: Option<String>,
@@ -236,6 +261,31 @@ pub struct NodeReport {
     pub failure_kind: Option<NodeFailureKind>,
 }
 
+impl NodeReport {
+    pub fn for_node(node: &NodeSpec, status: NodeStatus) -> Self {
+        Self {
+            id: node.id.clone(),
+            aliases: node.aliases.clone(),
+            description: node.description.clone(),
+            deps: node.deps.clone(),
+            status,
+            duration_ms: 0,
+            cache_hit: CacheFlag::None,
+            receipt_reused: false,
+            receipt_key: None,
+            build_fingerprint: None,
+            root_cause_node_id: None,
+            failure_reason: None,
+            stdout_tail: String::new(),
+            stderr_tail: String::new(),
+            diagnostic_bundle_path: None,
+            started_ms: None,
+            finished_ms: None,
+            failure_kind: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeFailureKind {
     Fail,
@@ -248,6 +298,8 @@ pub enum NodeFailureKind {
 pub struct NodeExecutionResult {
     pub status: NodeStatus,
     pub cache_hit: CacheFlag,
+    pub receipt_reused: bool,
+    pub receipt_key: Option<String>,
     pub build_fingerprint: Option<String>,
     pub failure_reason: Option<String>,
     pub stdout: String,
@@ -260,6 +312,22 @@ impl NodeExecutionResult {
         Self {
             status: NodeStatus::Pass,
             cache_hit,
+            receipt_reused: false,
+            receipt_key: None,
+            build_fingerprint: fp,
+            failure_reason: None,
+            stdout,
+            stderr: String::new(),
+            failure_kind: None,
+        }
+    }
+
+    pub fn pass_receipt_reused(fp: Option<String>, receipt_key: String, stdout: String) -> Self {
+        Self {
+            status: NodeStatus::Pass,
+            cache_hit: CacheFlag::Warm,
+            receipt_reused: true,
+            receipt_key: Some(receipt_key),
             build_fingerprint: fp,
             failure_reason: None,
             stdout,
@@ -282,6 +350,8 @@ impl NodeExecutionResult {
         Self {
             status,
             cache_hit: CacheFlag::None,
+            receipt_reused: false,
+            receipt_key: None,
             build_fingerprint: fp,
             failure_reason: Some(reason.into()),
             stdout,
@@ -419,22 +489,37 @@ impl DagGraph {
         self.id_to_index.get(id).map(|&i| &self.nodes[i])
     }
 
-    /// Compute transitive prerequisite closure for `--filter` tokens.
-    /// If `filters` is empty, selects all non-opt-in nodes (or all nodes if `include_opt_in` is true).
-    pub fn select_closure(
+    /// Compute transitive prerequisite closure for `--filter` tokens or mode flags.
+    /// - Bare mode (`browser: false, include_opt_in: false, headless_only: false`) selects
+    ///   only headless Rust non-opt-in nodes (`B1`, `T1`..`T7`), matching `--headless-only`.
+    /// - `--include-opt-in` alone remains backward compatible (selects all non-opt-in + opt-in
+    ///   nodes, matching `--all` / `--browser --include-opt-in`), unless `--headless-only` is set.
+    /// - Explicit `--filter` tokens NEVER broaden beyond their exact transitive prerequisite closure.
+    pub fn select_nodes(
         &self,
         filters: &[String],
-        include_opt_in: bool,
-        headless_only: bool,
+        mode: SelectionMode,
     ) -> Result<BTreeSet<String>, DagValidationError> {
+        if mode.headless_only && mode.browser {
+            return Err(DagValidationError(
+                "cannot combine --headless-only with --browser/--all".to_string(),
+            ));
+        }
+
         let mut selected = BTreeSet::new();
 
         if filters.is_empty() {
+            let include_browser = (mode.browser || mode.include_opt_in) && !mode.headless_only;
             let mut roots = Vec::new();
             for node in &self.nodes {
-                if (!node.opt_in || include_opt_in)
-                    && (!headless_only || node.headless_rust)
-                {
+                let include = if node.opt_in {
+                    mode.include_opt_in && (!mode.headless_only || node.headless_rust)
+                } else if node.headless_rust {
+                    true
+                } else {
+                    include_browser
+                };
+                if include {
                     roots.push(node.id.clone());
                 }
             }
@@ -460,7 +545,61 @@ impl DagGraph {
                 "--filter produced an empty node selection".to_string(),
             ));
         }
+
+        if mode.headless_only {
+            let non_headless: Vec<&str> = selected
+                .iter()
+                .filter_map(|id| self.get(id))
+                .filter(|n| !n.headless_rust)
+                .map(|n| n.id.as_str())
+                .collect();
+            if !non_headless.is_empty() {
+                return Err(DagValidationError(format!(
+                    "--headless-only cannot be combined with non-headless --filter node(s): {}",
+                    non_headless.join(", ")
+                )));
+            }
+        }
+
         Ok(selected)
+    }
+
+    /// Backwards-compatible wrapper around `select_nodes` (bare default is headless-only).
+    pub fn select_closure(
+        &self,
+        filters: &[String],
+        include_opt_in: bool,
+        headless_only: bool,
+    ) -> Result<BTreeSet<String>, DagValidationError> {
+        self.select_nodes(
+            filters,
+            SelectionMode {
+                browser: false,
+                include_opt_in,
+                headless_only,
+            },
+        )
+    }
+
+    /// True if any selected node launches a real browser/WebGPU runtime.
+    pub fn selected_requires_browser(&self, selected: &BTreeSet<String>) -> bool {
+        selected
+            .iter()
+            .filter_map(|id| self.get(id))
+            .any(NodeSpec::is_browser_execution)
+    }
+
+    /// Union of capabilities required by all selected nodes.
+    pub fn required_capabilities_for(&self, selected: &BTreeSet<String>) -> BTreeSet<Capability> {
+        let mut caps = BTreeSet::new();
+        for id in selected {
+            if let Some(node) = self.get(id) {
+                for &cap in &node.required_capabilities {
+                    caps.insert(cap);
+                }
+            }
+        }
+        caps
     }
 
     fn add_transitive_deps(&self, id: &str, out: &mut BTreeSet<String>) {
@@ -522,27 +661,7 @@ pub fn execute_dag(
 
     for node in &graph.nodes {
         if !selected.contains(&node.id) {
-            reports_by_id.insert(
-                node.id.clone(),
-                NodeReport {
-                    id: node.id.clone(),
-                    aliases: node.aliases.clone(),
-                    description: node.description.clone(),
-                    deps: node.deps.clone(),
-                    status: NodeStatus::Skipped,
-                    duration_ms: 0,
-                    cache_hit: CacheFlag::None,
-                    build_fingerprint: None,
-                    root_cause_node_id: None,
-                    failure_reason: None,
-                    stdout_tail: String::new(),
-                    stderr_tail: String::new(),
-                    diagnostic_bundle_path: None,
-                    started_ms: None,
-                    finished_ms: None,
-                    failure_kind: None,
-                },
-            );
+            reports_by_id.insert(node.id.clone(), NodeReport::for_node(node, NodeStatus::Skipped));
         }
     }
 
@@ -608,6 +727,8 @@ pub fn execute_dag(
                         status: msg.result.status,
                         duration_ms: msg.duration.as_millis() as u64,
                         cache_hit: msg.result.cache_hit,
+                        receipt_reused: msg.result.receipt_reused,
+                        receipt_key: msg.result.receipt_key,
                         build_fingerprint: msg.result.build_fingerprint,
                         root_cause_node_id: None,
                         failure_reason: msg.result.failure_reason,
@@ -652,29 +773,12 @@ pub fn execute_dag(
                 for (id, root_cause) in newly_blocked {
                     pending.remove(&id);
                     let node = graph.get(&id).expect("valid node");
-                    reports_by_id.insert(
-                        id,
-                        NodeReport {
-                            id: node.id.clone(),
-                            aliases: node.aliases.clone(),
-                            description: node.description.clone(),
-                            deps: node.deps.clone(),
-                            status: NodeStatus::Blocked,
-                            duration_ms: 0,
-                            cache_hit: CacheFlag::None,
-                            build_fingerprint: None,
-                            root_cause_node_id: Some(root_cause.clone()),
-                            failure_reason: Some(format!(
-                                "blocked by upstream failure in '{root_cause}'"
-                            )),
-                            stdout_tail: String::new(),
-                            stderr_tail: String::new(),
-                            diagnostic_bundle_path: None,
-                            started_ms: None,
-                            finished_ms: None,
-                            failure_kind: None,
-                        },
-                    );
+                    let mut rep = NodeReport::for_node(node, NodeStatus::Blocked);
+                    rep.root_cause_node_id = Some(root_cause.clone());
+                    rep.failure_reason = Some(format!(
+                        "blocked by upstream failure in '{root_cause}'"
+                    ));
+                    reports_by_id.insert(id, rep);
                 }
             }
 

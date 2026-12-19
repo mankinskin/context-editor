@@ -173,6 +173,11 @@ pub fn is_excluded_output_path(rel_slash: &str, extra_excludes: &[String]) -> bo
     false
 }
 
+fn is_app_e2e_runner_path(rel_slash: &str) -> bool {
+    let parts: Vec<&str> = rel_slash.split('/').collect();
+    parts.len() >= 3 && parts[0] == "apps" && parts[2] == "e2e"
+}
+
 fn is_relevant_input_path(rel_slash: &str, target: &str) -> bool {
     if matches!(
         rel_slash,
@@ -182,6 +187,12 @@ fn is_relevant_input_path(rel_slash: &str, target: &str) -> bool {
     }
     if rel_slash.starts_with("crates/") || rel_slash.starts_with("assets/") {
         return true;
+    }
+    // Browser E2E runner scripts/harnesses/baselines under apps/*/e2e/** are hashed
+    // into browser pass receipts rather than WASM build fingerprints so unrelated
+    // runner edits do not invalidate WASM builds.
+    if is_app_e2e_runner_path(rel_slash) {
+        return false;
     }
     if target == "workspace" || target == "all" {
         return rel_slash.starts_with("apps/");

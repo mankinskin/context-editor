@@ -2146,8 +2146,7 @@ fn e2e_query_enabled() -> bool {
 
 /// Apply lightweight startup overrides parsed from a URL query string (e.g.
 /// `?e2e=1`, `?render_scale=0.25&shadows=0&reflections=0`) so automated
-/// behavioral tests avoid full-resolution software-WebGPU ray-marching from
-/// frame 1.
+/// behavioral tests can reduce ray-marching pixel load from frame 1.
 pub fn apply_query_render_overrides(
     query: &str,
     settings: &mut voxel_render::VoxelRenderSettings,

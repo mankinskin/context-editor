@@ -23,6 +23,8 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  HARDWARE_GPU_REQUIRED_MARKER,
+  assertHardwareWebGpu,
   ensureXvfb,
   launchBrowser,
   startServer,
@@ -676,6 +678,9 @@ async function runTests(browser, targetUrl, selectedTests, expectedFingerprint, 
       results.push({ name: label, ok: true });
       console.log(`  PASS  ${label} (${elapsed}ms)`);
     } catch (err) {
+      if (String(err?.message ?? '').includes(HARDWARE_GPU_REQUIRED_MARKER)) {
+        throw err;
+      }
       const elapsed = Date.now() - t0;
       results.push({ name: label, ok: false, err });
       console.error(`  FAIL  ${label} (${elapsed}ms): ${err.message}`);
@@ -705,22 +710,19 @@ async function main() {
   ensureXvfb();
 
   const expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null;
-  const server = await startServer({
-    appDir: APP_DIR,
-    url: args.url,
-    build: args.build,
-    expectedFingerprint,
-  });
-  const targetUrl = withQueryParams(server.url, { e2e: '1' });
-
-  let browser;
+  let server = null;
+  let browser = null;
   const cleanup = async () => {
     if (browser) {
       const b = browser;
       browser = null;
       await b.close().catch(() => {});
     }
-    await server.close().catch(() => {});
+    if (server) {
+      const s = server;
+      server = null;
+      await s.close().catch(() => {});
+    }
   };
   process.once('SIGINT', () => {
     cleanup().finally(() => process.exit(130));
@@ -730,7 +732,24 @@ async function main() {
   });
 
   try {
-    browser = await launchBrowser();
+    if (args.build) {
+      browser = await launchBrowser();
+      await assertHardwareWebGpu(browser);
+    }
+
+    server = await startServer({
+      appDir: APP_DIR,
+      url: args.url,
+      build: args.build,
+      expectedFingerprint,
+    });
+    const targetUrl = withQueryParams(server.url, { e2e: '1' });
+
+    if (!browser) {
+      browser = await launchBrowser();
+      await assertHardwareWebGpu(browser);
+    }
+
     const suiteStart = Date.now();
     console.log(
       `Running ${selectedTests.length}/${TESTS.length} isolated behavioral E2E test(s) against ${targetUrl} ...`,
@@ -744,6 +763,8 @@ async function main() {
     );
     if (failed.some((r) => String(r.err?.message ?? '').includes('STALE_FINGERPRINT:'))) {
       process.exitCode = 4;
+    } else if (failed.some((r) => String(r.err?.message ?? '').includes(HARDWARE_GPU_REQUIRED_MARKER))) {
+      process.exitCode = 3;
     } else if (failed.length > 0) {
       process.exitCode = 1;
     }
@@ -753,6 +774,11 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`FATAL: ${err.message}`);
-  process.exitCode = String(err?.message ?? '').includes('STALE_FINGERPRINT:') ? 4 : 1;
+  const msg = String(err?.message ?? err);
+  console.error(`FATAL: ${msg}`);
+  process.exitCode = msg.includes('STALE_FINGERPRINT:')
+    ? 4
+    : msg.includes(HARDWARE_GPU_REQUIRED_MARKER)
+      ? 3
+      : 1;
 });

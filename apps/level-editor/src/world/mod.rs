@@ -648,8 +648,7 @@ fn seed_starter_blueprints(
 
 /// Apply lightweight startup overrides parsed from a URL query string (e.g.
 /// `?e2e=1`, `?render_scale=0.25&shadows=0&reflections=0`) so automated
-/// behavioral tests avoid full-resolution software-WebGPU ray-marching from
-/// frame 1.
+/// behavioral tests can reduce ray-marching pixel load from frame 1.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn apply_query_render_overrides(
     query: &str,

@@ -11,6 +11,7 @@ pub mod bridge;
 pub mod canvas;
 pub mod components;
 pub mod file_io;
+pub mod gpu_policy;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
 pub mod native_ui;
@@ -93,6 +94,11 @@ pub use kernel_introspect::{
     InspectorSection,
     InspectorValue,
 };
+pub use gpu_policy::{
+    HardwareGpuPolicyPlugin,
+    HardwareGpuVerified,
+    HARDWARE_GPU_REQUIRED_MARKER,
+};
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
 pub use native_ui::NativeUiPlugin;
 
@@ -155,9 +161,11 @@ pub fn launch_app(
 ) {
     #[cfg(target_arch = "wasm32")]
     {
+        gpu_policy::install_webgpu_guard_or_panic();
         dioxus::launch(root_ui);
         let mut app = App::new();
         app.add_plugins(DefaultPlugins.set(window_plugin_from_config(&config)));
+        app.add_plugins(HardwareGpuPolicyPlugin);
         app.init_resource::<UiInputState>();
         app.add_systems(
             PreUpdate,
@@ -169,6 +177,10 @@ pub fn launch_app(
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "native-ui"))]
     {
+        if let Err(err) = gpu_policy::enforce_native_preflight_env() {
+            bevy::log::error!("{err}");
+            panic!("{err}");
+        }
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -179,12 +191,14 @@ pub fn launch_app(
                             bevy::render::settings::WgpuSettings {
                                 power_preference:
                                     bevy::render::settings::PowerPreference::HighPerformance,
+                                force_fallback_adapter: false,
                                 ..default()
                             },
                         ),
                     ..default()
                 }),
         );
+        app.add_plugins(HardwareGpuPolicyPlugin);
         app.init_resource::<UiInputState>();
         app.add_plugins(
             NativeUiPlugin::new(root_ui)

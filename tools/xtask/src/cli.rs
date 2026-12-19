@@ -1,16 +1,10 @@
 //! Clap CLI definition and top-level dispatch for `cargo xtask`.
 
 use std::{
-    collections::BTreeMap,
-    path::{
-        Path,
-        PathBuf,
-    },
-    sync::{
-        atomic::Ordering,
-        Arc,
-    },
-    time::Duration,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::{atomic::Ordering, Arc},
+    time::{Duration, Instant},
 };
 
 use clap::{
@@ -22,35 +16,24 @@ use clap::{
 
 use crate::{
     dag::{
-        execute_dag,
-        CacheFlag,
-        Capability,
-        DagGraph,
-        DagRunSummary,
-        ExitCode,
-        NodeReport,
-        NodeStatus,
-        ResourceBudget,
+        compute_exit_code, execute_dag, CacheFlag, Capability, DagGraph, DagRunSummary, ExitCode,
+        NodeFailureKind, NodeReport, NodeStatus, ResourceBudget, SelectionMode,
     },
-    fingerprint::{
-        compute_build_fingerprint,
-        verify_dist_fingerprint,
-        FingerprintConfig,
-    },
-    isolation::{
-        run_isolation_suite,
-        run_single_scenario,
+    fingerprint::{compute_build_fingerprint, verify_dist_fingerprint, FingerprintConfig},
+    isolation::{run_isolation_suite, run_single_scenario},
+    receipt::{
+        invalidate_receipt, is_receipt_eligible_node, run_hardware_gpu_probe, HardwareProbeReport,
     },
     report::{
-        load_comparison_baseline,
-        print_terminal_summary_with_deltas,
-        write_reports_with_comparison,
+        load_comparison_baseline, print_terminal_summary_with_deltas, write_reports_full,
+        ComparisonBaseline, IsolationSummary,
     },
     workspace_dag::{
         build_workspace_dag_nodes,
         resolve_isolated_scenario,
         CapabilitySet,
         RunnerOptions,
+        ScenarioCommand,
         WorkspaceExecutor,
         ISOLATED_SCENARIOS,
     },
@@ -92,12 +75,12 @@ pub fn build_cli() -> Command {
 
 fn test_subcommand() -> Command {
     Command::new("test")
-        .about("Run the interaction testing DAG, single isolated scenario, or isolation verifier")
+        .about("Run the interaction testing DAG (default: headless Rust B1,T1..T7; pass --browser for non-opt-in browser nodes, --all for everything)")
         .arg(
             Arg::new("filter")
                 .long("filter")
                 .action(ArgAction::Append)
-                .help("Comma-separated or repeated node IDs/aliases (expands transitive prerequisite closure)"),
+                .help("Comma-separated or repeated node IDs/aliases (exact transitive prerequisite closure; never broadened)"),
         )
         .arg(
             Arg::new("scenario")
@@ -114,7 +97,7 @@ fn test_subcommand() -> Command {
             Arg::new("update")
                 .long("update")
                 .action(ArgAction::SetTrue)
-                .help("Forward --update to verify-visual-baseline.mjs and allow missing baseline creation"),
+                .help("Forward --update to verify-visual-baseline.mjs, allow missing baseline creation, and disable receipts"),
         )
         .arg(
             Arg::new("report-dir")
@@ -126,14 +109,20 @@ fn test_subcommand() -> Command {
             Arg::new("compare-results")
                 .long("compare-results")
                 .value_name("PATH")
-                .help("Compare measured wall-clock timing against an explicit prior results.json or historical scope baseline JSON"),
+                .help("Compare measured live wall-clock timing against an explicit prior results.json or historical scope baseline JSON"),
         )
         .arg(
             Arg::new("no-rebuild")
                 .long("no-rebuild")
                 .visible_alias("require-fresh-fingerprint")
                 .action(ArgAction::SetTrue)
-                .help("Do not run trunk build; verify dist/.build-fingerprint.json matches source sha256 (exits 4 on mismatch)"),
+                .help("Do not run trunk build; verify dist/.build-fingerprint.json matches source sha256 (exits 4 on mismatch; independent of --force-rerun)"),
+        )
+        .arg(
+            Arg::new("force-rerun")
+                .long("force-rerun")
+                .action(ArgAction::SetTrue)
+                .help("Invalidate and bypass browser pass receipts so selected browser nodes execute live (independent of --no-rebuild)"),
         )
         .arg(
             Arg::new("profile")
@@ -157,17 +146,32 @@ fn test_subcommand() -> Command {
                 .value_parser(clap::value_parser!(usize)),
         )
         .arg(
+            Arg::new("browser")
+                .long("browser")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("headless-only")
+                .help("Include non-opt-in browser DAG nodes (B1,T1..T7,B2,W1..W6,B3,L1..L3); requires hardware WebGPU"),
+        )
+        .arg(
+            Arg::new("all")
+                .long("all")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["headless-only", "filter", "scenario", "check-isolation"])
+                .help("Run all DAG nodes including browser and opt-in W7/L4 (equivalent to --browser --include-opt-in)"),
+        )
+        .arg(
             Arg::new("include-opt-in")
                 .long("include-opt-in")
                 .action(ArgAction::SetTrue)
-                .help("Include opt-in DAG nodes (W7, L4)"),
+                .help("Include opt-in DAG nodes (W7, L4); alone selects all non-opt-in + opt-in nodes (explicit --filter still narrows)"),
         )
         .arg(
             Arg::new("headless-only")
                 .long("headless-only")
                 .visible_alias("rust-only")
                 .action(ArgAction::SetTrue)
-                .help("Select only headless Rust L1/in-process DAG nodes"),
+                .conflicts_with_all(["browser", "all"])
+                .help("Select only headless Rust L1/in-process DAG nodes (B1,T1..T7; same as bare `cargo xtask test`)"),
         )
         .arg(
             Arg::new("timeout-secs")
@@ -180,7 +184,7 @@ fn test_subcommand() -> Command {
             Arg::new("list")
                 .long("list")
                 .action(ArgAction::SetTrue)
-                .help("List DAG nodes and isolated scenarios"),
+                .help("List DAG nodes, selection modes, and isolated scenarios (no probes or builds)"),
         )
 }
 
@@ -283,15 +287,61 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
     };
 
     if sub.get_flag("list") {
-        println!("DAG Nodes:");
+        let all = sub.get_flag("all");
+        let browser = sub.get_flag("browser") || all;
+        let include_opt_in = sub.get_flag("include-opt-in") || all;
+        let headless_only = sub.get_flag("headless-only");
+        let filters: Vec<String> = sub
+            .get_many::<String>("filter")
+            .map(|vals| vals.cloned().collect())
+            .unwrap_or_default();
+        let selected = match graph.select_nodes(
+            &filters,
+            SelectionMode {
+                browser,
+                include_opt_in,
+                headless_only,
+            },
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Invalid CLI/DAG selection: {e}");
+                return ExitCode::InvalidCliOrDag;
+            }
+        };
+        let ordered_selected: Vec<&str> = graph
+            .nodes
+            .iter()
+            .filter(|n| selected.contains(&n.id))
+            .map(|n| n.id.as_str())
+            .collect();
+
+        println!("Selection modes: (bare)/--headless-only = headless Rust; --browser = +WASM/browser; --all/--include-opt-in = +W7/L4; --filter = exact closure; --force-rerun = bypass receipts");
+        println!(
+            "Selected for current flags ({}): {}",
+            ordered_selected.len(),
+            ordered_selected.join(", ")
+        );
+        println!("\nDAG Nodes:");
         for n in &graph.nodes {
-            let opt = if n.opt_in { " [opt-in]" } else { "" };
+            let tag = if n.headless_rust {
+                "default/headless"
+            } else if n.is_browser_execution() {
+                match (n.opt_in, is_receipt_eligible_node(&n.id)) {
+                    (false, true) => "browser, receipt",
+                    (false, false) => "browser, always-live",
+                    (true, true) => "browser, opt-in, receipt",
+                    (true, false) => "browser, opt-in, always-live",
+                }
+            } else {
+                "wasm-build"
+            };
             println!(
-                "  {:<4} {:<30} deps={:?}{}  — {}",
+                "  {:<4} {:<30} deps={:<16} [{}]  — {}",
                 n.id,
                 n.aliases.first().map(String::as_str).unwrap_or(""),
-                n.deps,
-                opt,
+                format!("{:?}", n.deps),
+                tag,
                 n.description
             );
         }
@@ -322,8 +372,11 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         })
         .unwrap_or_default();
     let no_rebuild = sub.get_flag("no-rebuild");
+    let force_rerun = sub.get_flag("force-rerun");
     let update = sub.get_flag("update");
-    let include_opt_in = sub.get_flag("include-opt-in");
+    let all = sub.get_flag("all");
+    let browser = sub.get_flag("browser") || all;
+    let include_opt_in = sub.get_flag("include-opt-in") || all;
     let headless_only = sub.get_flag("headless-only");
     let check_isolation = sub.get_flag("check-isolation");
     let scenario_opt = sub.get_one::<String>("scenario");
@@ -341,8 +394,9 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             } else {
                 workspace_root.join(p)
             };
+            let display_path = relative_display_path(workspace_root, &resolved);
             match load_comparison_baseline(&resolved) {
-                Ok(parsed) => Some((resolved, parsed)),
+                Ok(parsed) => Some((display_path, parsed)),
                 Err(e) => {
                     eprintln!("compare-results error: {e}");
                     return ExitCode::InvalidCliOrDag;
@@ -353,10 +407,10 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
     };
     let prior_ref = prior_results.as_ref().map(|(p, r)| (p.as_path(), r));
 
-    let capabilities = CapabilitySet::probe(workspace_root);
-
-    // 1. `--check-isolation` mode
+    // 1. `--check-isolation` mode (headless Rust only; zero Playwright/GPU probe, zero receipts)
     if check_isolation {
+        let iso_caps: BTreeSet<Capability> = [Capability::Cargo].into_iter().collect();
+        let capabilities = CapabilitySet::probe_for(workspace_root, &iso_caps);
         let (exit_code, total_duration, reports, iso_summary) =
             run_isolation_suite(workspace_root, &capabilities, timeout);
         let summary = DagRunSummary {
@@ -375,7 +429,7 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             "\nIsolation Proof: failures={}/{}, seeds={:?}",
             iso_summary.failures, iso_summary.total_runs, iso_summary.seeds
         );
-        let deltas = match write_reports_with_comparison(
+        emit_reports(
             &report_dir,
             &summary,
             fps,
@@ -383,18 +437,12 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             0,
             Some(iso_summary),
             prior_ref,
-        ) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("failed to write reports: {e}");
-                Vec::new()
-            }
-        };
-        print_terminal_summary_with_deltas(&summary, &report_dir, 0, 0, &deltas);
+            None,
+        );
         return exit_code;
     }
 
-    // 2. `--scenario <id>` isolated single-scenario mode
+    // 2. `--scenario <id>` isolated single-scenario mode (never uses browser pass receipts)
     if let Some(sc_id) = scenario_opt {
         let Some(sc) = resolve_isolated_scenario(sc_id) else {
             eprintln!(
@@ -408,6 +456,9 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             return ExitCode::InvalidCliOrDag;
         };
 
+        let sc_caps: BTreeSet<Capability> = sc.required_capabilities.iter().copied().collect();
+        let capabilities = CapabilitySet::probe_for(workspace_root, &sc_caps);
+
         let is_browser_scenario = sc.required_capabilities.iter().any(|c| {
             matches!(
                 c,
@@ -419,6 +470,49 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         } else {
             target_triple.as_str()
         };
+
+        let mut hardware_probe_report = None;
+        if is_browser_scenario {
+            let probe_start = Instant::now();
+            match run_hardware_gpu_probe(workspace_root, timeout) {
+                Ok(p) => hardware_probe_report = Some(p.report),
+                Err(fail) => {
+                    let dur = probe_start.elapsed();
+                    eprintln!("{}", fail.reason);
+                    let status = match fail.kind {
+                        NodeFailureKind::Unavailable => NodeStatus::Unavailable,
+                        _ => NodeStatus::Fail,
+                    };
+                    let report = scenario_report(
+                        sc,
+                        status,
+                        Some(dur),
+                        None,
+                        Some(fail.reason),
+                        &fail.stdout,
+                        &fail.stderr,
+                        Some(fail.kind),
+                    );
+                    let exit_code = compute_exit_code(&[report.clone()]);
+                    let summary = DagRunSummary {
+                        exit_code,
+                        total_duration: dur,
+                        reports: vec![report],
+                    };
+                    emit_reports(
+                        &report_dir,
+                        &summary,
+                        BTreeMap::new(),
+                        0,
+                        0,
+                        None,
+                        prior_ref,
+                        None,
+                    );
+                    return exit_code;
+                }
+            }
+        }
 
         let mut fps = BTreeMap::new();
         let fp = match sc.app_target {
@@ -439,36 +533,27 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         };
 
         // Only browser/WASM scenarios consume apps/<target>/dist/.build-fingerprint.json.
-        // Headless host scenarios must not depend on browser dist artifacts under --no-rebuild.
         if no_rebuild && is_browser_scenario {
             if let (Some(target), Some(ref wasm_fp)) = (sc.app_target, &fp) {
                 let app_dir = workspace_root.join("apps").join(target);
                 if let Err(e) = verify_dist_fingerprint(&app_dir, wasm_fp) {
                     eprintln!("STALE_FINGERPRINT: {e}");
-                    let report = NodeReport {
-                        id: sc.canonical_id.to_string(),
-                        aliases: sc.aliases.iter().map(|s| s.to_string()).collect(),
-                        description: sc.description.to_string(),
-                        deps: vec![],
-                        status: NodeStatus::Fail,
-                        duration_ms: 0,
-                        cache_hit: CacheFlag::None,
-                        build_fingerprint: Some(wasm_fp.hex.clone()),
-                        root_cause_node_id: None,
-                        failure_reason: Some(e.to_string()),
-                        stdout_tail: String::new(),
-                        stderr_tail: String::new(),
-                        diagnostic_bundle_path: None,
-                        started_ms: None,
-                        finished_ms: None,
-                        failure_kind: Some(crate::dag::NodeFailureKind::StaleFingerprint),
-                    };
+                    let report = scenario_report(
+                        sc,
+                        NodeStatus::Fail,
+                        None,
+                        Some(wasm_fp.hex.clone()),
+                        Some(e.to_string()),
+                        "",
+                        "",
+                        Some(NodeFailureKind::StaleFingerprint),
+                    );
                     let summary = DagRunSummary {
                         exit_code: ExitCode::StaleFingerprint,
                         total_duration: Duration::ZERO,
                         reports: vec![report],
                     };
-                    let deltas = write_reports_with_comparison(
+                    emit_reports(
                         &report_dir,
                         &summary,
                         fps,
@@ -476,9 +561,8 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
                         0,
                         None,
                         prior_ref,
-                    )
-                    .unwrap_or_default();
-                    print_terminal_summary_with_deltas(&summary, &report_dir, 0, 0, &deltas);
+                        hardware_probe_report,
+                    );
                     return ExitCode::StaleFingerprint;
                 }
             }
@@ -492,37 +576,28 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             fp.as_ref().map(|f| f.hex.clone()),
         );
         let exit_code = match res.failure_kind {
-            Some(crate::dag::NodeFailureKind::StaleFingerprint) => ExitCode::StaleFingerprint,
-            Some(crate::dag::NodeFailureKind::WatchdogTimeout) => ExitCode::WatchdogTimeout,
-            Some(crate::dag::NodeFailureKind::Unavailable) => ExitCode::CapabilityUnavailable,
-            Some(crate::dag::NodeFailureKind::Fail) => ExitCode::TestFailed,
+            Some(NodeFailureKind::StaleFingerprint) => ExitCode::StaleFingerprint,
+            Some(NodeFailureKind::WatchdogTimeout) => ExitCode::WatchdogTimeout,
+            Some(NodeFailureKind::Unavailable) => ExitCode::CapabilityUnavailable,
+            Some(NodeFailureKind::Fail) => ExitCode::TestFailed,
             None => ExitCode::AllPassed,
         };
-        let dur_ms = dur.as_millis() as u64;
-        let report = NodeReport {
-            id: sc.canonical_id.to_string(),
-            aliases: sc.aliases.iter().map(|s| s.to_string()).collect(),
-            description: sc.description.to_string(),
-            deps: vec![],
-            status: res.status,
-            duration_ms: dur_ms,
-            cache_hit: CacheFlag::None,
-            build_fingerprint: res.build_fingerprint,
-            root_cause_node_id: None,
-            failure_reason: res.failure_reason,
-            stdout_tail: crate::process::tail_lines(&res.stdout, 40),
-            stderr_tail: crate::process::tail_lines(&res.stderr, 40),
-            diagnostic_bundle_path: None,
-            started_ms: Some(0),
-            finished_ms: Some(dur_ms),
-            failure_kind: res.failure_kind,
-        };
+        let report = scenario_report(
+            sc,
+            res.status,
+            Some(dur),
+            res.build_fingerprint,
+            res.failure_reason,
+            &res.stdout,
+            &res.stderr,
+            res.failure_kind,
+        );
         let summary = DagRunSummary {
             exit_code,
             total_duration: dur,
             reports: vec![report],
         };
-        let deltas = match write_reports_with_comparison(
+        emit_reports(
             &report_dir,
             &summary,
             fps,
@@ -530,19 +605,18 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             0,
             None,
             prior_ref,
-        ) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("failed to write reports: {e}");
-                Vec::new()
-            }
-        };
-        print_terminal_summary_with_deltas(&summary, &report_dir, 0, 0, &deltas);
+            hardware_probe_report,
+        );
         return exit_code;
     }
 
-    // 3. Full or `--filter` DAG mode with static pre-flight checks BEFORE launching any browser/build
-    let selected = match graph.select_closure(&filters, include_opt_in, headless_only) {
+    // 3. DAG mode with static pre-flight checks BEFORE probing/building/launching browsers
+    let selection_mode = SelectionMode {
+        browser,
+        include_opt_in,
+        headless_only,
+    };
+    let selected = match graph.select_nodes(&filters, selection_mode) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("DAG selection error: {e}");
@@ -555,22 +629,91 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         return ExitCode::InvalidCliOrDag;
     }
 
+    // Probe ONLY capabilities required by the selected nodes (headless runs never touch Playwright/GPU/Trunk).
+    let needed_caps = graph.required_capabilities_for(&selected);
+    let capabilities = CapabilitySet::probe_for(workspace_root, &needed_caps);
+    let diag_dir = report_dir.join("diagnostics");
+
+    // 4. Hardware GPU probe ONCE before any expensive builds or receipt lookups when browser execution is selected.
+    let hardware_probe = if graph.selected_requires_browser(&selected) {
+        let probe_prereqs = [Capability::Node, Capability::Playwright, Capability::Xvfb];
+        let missing = capabilities.missing_for(&probe_prereqs);
+        if !missing.is_empty() {
+            let reason = format!(
+                "HARDWARE_GPU_REQUIRED: missing required browser runtime capability before hardware GPU probe: {}",
+                missing
+                    .iter()
+                    .map(|(c, r)| format!("{}: {r}", c.label()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+            return fail_fast_browser_probe(
+                workspace_root,
+                &graph,
+                &selected,
+                &report_dir,
+                &diag_dir,
+                prior_ref,
+                NodeFailureKind::Unavailable,
+                reason,
+                String::new(),
+                String::new(),
+                Duration::ZERO,
+            );
+        }
+
+        let probe_start = Instant::now();
+        match run_hardware_gpu_probe(workspace_root, timeout) {
+            Ok(probe) => Some(probe),
+            Err(fail) => {
+                return fail_fast_browser_probe(
+                    workspace_root,
+                    &graph,
+                    &selected,
+                    &report_dir,
+                    &diag_dir,
+                    prior_ref,
+                    fail.kind,
+                    fail.reason,
+                    fail.stdout,
+                    fail.stderr,
+                    probe_start.elapsed(),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    // Under `--force-rerun` (after hardware probe succeeds), invalidate prior receipts for all selected
+    // receipt-eligible nodes up front so an interruption or upstream failure cannot leave stale hits.
+    if force_rerun && !update {
+        for id in &selected {
+            if is_receipt_eligible_node(id) {
+                invalidate_receipt(workspace_root, id);
+            }
+        }
+    }
+
+    let hardware_probe_report = hardware_probe.as_ref().map(|p| p.report.clone());
+
     let opts = RunnerOptions {
         workspace_root: workspace_root.to_path_buf(),
         profile,
         features,
         target_triple,
         no_rebuild,
+        force_rerun,
         update_baselines: update,
         timeout,
         timeout_explicit,
+        hardware_probe,
     };
     let executor = Arc::new(WorkspaceExecutor::new(opts, capabilities));
     let budget = match sub.get_one::<usize>("jobs") {
         Some(&n) => ResourceBudget::with_cpus(n),
         None => ResourceBudget::default(),
     };
-    let diag_dir = report_dir.join("diagnostics");
     let summary = execute_dag(
         &graph,
         &selected,
@@ -583,7 +726,7 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
     let trunk_count = executor.trunk_build_invocations.load(Ordering::SeqCst);
     let fps = executor.fingerprint_map();
 
-    let deltas = match write_reports_with_comparison(
+    emit_reports(
         &report_dir,
         &summary,
         fps,
@@ -591,6 +734,75 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         trunk_count,
         None,
         prior_ref,
+        hardware_probe_report,
+    );
+    summary.exit_code
+}
+
+fn relative_display_path(workspace_root: &Path, path: &Path) -> PathBuf {
+    path.strip_prefix(workspace_root)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|_| {
+            path.file_name()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("unknown"))
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scenario_report(
+    sc: &ScenarioCommand,
+    status: NodeStatus,
+    dur: Option<Duration>,
+    build_fingerprint: Option<String>,
+    failure_reason: Option<String>,
+    stdout: &str,
+    stderr: &str,
+    failure_kind: Option<NodeFailureKind>,
+) -> NodeReport {
+    let dur_ms = dur.map(|d| d.as_millis() as u64);
+    NodeReport {
+        id: sc.canonical_id.to_string(),
+        aliases: sc.aliases.iter().map(|s| s.to_string()).collect(),
+        description: sc.description.to_string(),
+        deps: vec![],
+        status,
+        duration_ms: dur_ms.unwrap_or(0),
+        cache_hit: CacheFlag::None,
+        receipt_reused: false,
+        receipt_key: None,
+        build_fingerprint,
+        root_cause_node_id: None,
+        failure_reason,
+        stdout_tail: crate::process::tail_lines(stdout, 40),
+        stderr_tail: crate::process::tail_lines(stderr, 40),
+        diagnostic_bundle_path: None,
+        started_ms: dur_ms.map(|_| 0),
+        finished_ms: dur_ms,
+        failure_kind,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_reports(
+    report_dir: &Path,
+    summary: &DagRunSummary,
+    build_fingerprints: BTreeMap<String, String>,
+    p0_lockstep_invocations: usize,
+    trunk_build_invocations: usize,
+    isolation: Option<IsolationSummary>,
+    prior_ref: Option<(&Path, &ComparisonBaseline)>,
+    hardware_probe: Option<HardwareProbeReport>,
+) {
+    let deltas = match write_reports_full(
+        report_dir,
+        summary,
+        build_fingerprints,
+        p0_lockstep_invocations,
+        trunk_build_invocations,
+        isolation,
+        prior_ref,
+        hardware_probe,
     ) {
         Ok(d) => d,
         Err(e) => {
@@ -598,9 +810,88 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             Vec::new()
         }
     };
-    print_terminal_summary_with_deltas(&summary, &report_dir, p0_count, trunk_count, &deltas);
-    if summary.exit_code == ExitCode::AllPassed && summary.reports.iter().any(|r| r.status == NodeStatus::Fail) {
-        return ExitCode::TestFailed;
-    }
-    summary.exit_code
+    print_terminal_summary_with_deltas(
+        summary,
+        report_dir,
+        p0_lockstep_invocations,
+        trunk_build_invocations,
+        &deltas,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fail_fast_browser_probe(
+    workspace_root: &Path,
+    graph: &DagGraph,
+    selected: &BTreeSet<String>,
+    report_dir: &Path,
+    diag_dir: &Path,
+    prior_ref: Option<(&Path, &ComparisonBaseline)>,
+    kind: NodeFailureKind,
+    reason: String,
+    stdout: String,
+    stderr: String,
+    elapsed: Duration,
+) -> ExitCode {
+    eprintln!("{reason}");
+    let _ = std::fs::create_dir_all(diag_dir);
+    let diag_file = diag_dir.join("hardware_gpu_probe.log");
+    let diag_body = format!(
+        "PROBE: hardware_gpu_probe\nKIND: {:?}\nREASON: {}\n\n--- STDOUT ---\n{}\n\n--- STDERR ---\n{}\n",
+        kind, reason, stdout, stderr
+    );
+    let diag_path = std::fs::write(&diag_file, diag_body).ok().map(|()| {
+        relative_display_path(workspace_root, &diag_file)
+            .display()
+            .to_string()
+    });
+
+    let browser_status = match kind {
+        NodeFailureKind::Unavailable => NodeStatus::Unavailable,
+        _ => NodeStatus::Fail,
+    };
+    let stdout_tail = crate::process::tail_lines(&stdout, 40);
+    let stderr_tail = crate::process::tail_lines(&stderr, 40);
+
+    let reports: Vec<NodeReport> = graph
+        .nodes
+        .iter()
+        .map(|node| {
+            if !selected.contains(&node.id) {
+                NodeReport::for_node(node, NodeStatus::Skipped)
+            } else if node.is_browser_execution() {
+                let mut rep = NodeReport::for_node(node, browser_status);
+                rep.failure_reason = Some(reason.clone());
+                rep.stdout_tail = stdout_tail.clone();
+                rep.stderr_tail = stderr_tail.clone();
+                rep.diagnostic_bundle_path = diag_path.clone();
+                rep.failure_kind = Some(kind);
+                rep
+            } else {
+                let mut rep = NodeReport::for_node(node, NodeStatus::Blocked);
+                rep.root_cause_node_id = Some("hardware_gpu_probe".to_string());
+                rep.failure_reason = Some(format!("aborted before builds/receipts: {reason}"));
+                rep.diagnostic_bundle_path = diag_path.clone();
+                rep
+            }
+        })
+        .collect();
+
+    let exit_code = compute_exit_code(&reports);
+    let summary = DagRunSummary {
+        exit_code,
+        total_duration: elapsed,
+        reports,
+    };
+    emit_reports(
+        report_dir,
+        &summary,
+        BTreeMap::new(),
+        0,
+        0,
+        None,
+        prior_ref,
+        None,
+    );
+    exit_code
 }

@@ -70,7 +70,7 @@ Shared Testing Contracts (transport-free)
 | Area | Exists Today | Remaining Approved Scope | Current Blockers / Risks |
 |---|---|---|---|
 | **L1 Rust & Sim Gates** | `557` baseline `#[test]` across 12 crates (`535`) & 5 apps (`22`) **plus** `IT-1a` (`kernel-test-support`: `6` original unit tests; `worker_harvest_proof.rs`: `1` production-schedule proof, `QA_VERIFIED`), `IT-1b` (`kernel-test-support`: `7` tests; `valley_pointer_suite`: `4` tests, full Flow A + CPU oracle + DPR/isolation checks, `QA_VERIFIED`), `IT-2` (`tools/xtask`: `10` tests covering SHA-256 build fingerprinting, DAG closure/propagation, exit codes `0`–`5`, PID/PGID watchdog, isolation orderings, and fail-closed visual baseline verification; `QA_VERIFIED`), and `IT-3` (`level-editor` reuse and gizmo/undo proof, `QA_VERIFIED`); `sim-core` Criterion bench + `p0_lockstep_hash` example; `4` `InteractionTestHarness` tests | Expand canonical bounds audit across all stages (`IT-5`) & ensure CI runs `sim-core --features bevy` | `IT-1a`/`IT-1b`/`IT-2`/`IT-3` finite-sample and cold/warm baselines recorded but G-A5 thresholds remain unhardened; remaining apps still have per-app `OnceLock` bridges & `ui-shell` atomics/`PAINT_TEST_LOCK` constraining parallel tests |
-| **L2 Browser E2E & Visuals** | `tools/xtask` (`cargo xtask`) input-content build fingerprinting (`dist/.build-fingerprint.json` + `CTX_BUILD_FINGERPRINT`, `(target, target_triple)` cache keying), lockstep cache (`target/xtask-cache/lockstep/<fp>.json` + `CTX_LOCKSTEP_CACHE_FILE`), DAG runner (`--headless-only`, `--filter`, `--include-opt-in`, `--scenario`, `--check-isolation`, `--no-rebuild`, `--update`, exit codes `0`–`5`, JSON + JUnit reports, exact-scope cold→warm `results.json` comparator); `IT-4` `QA_VERIFIED` (`apps/econ-rts/e2e/verify-behavioral.mjs`, `apps/level-editor/e2e/verify-behavioral.mjs`, local `30.0 KB` Tailwind CSS via Trunk, `EXTERNAL_NETWORK_REQUEST_BLOCKED` loopback guard in `harness.mjs`, `?e2e=1` `econ-rts` render downscaling, `window.__levelEditorE2E`, `?e2e=1&e2e_extra_pioneers=<N>`, `withWarmContext`, `verifyBuildFingerprint`, zero `setTimeout`/`waitForTimeout` gameplay sleeps); fail-closed `verify-visual-baseline.mjs` (`7` refreshed full-quality baselines, `--update` flag) | Add minimal E2E onboarding for `graph-editor`, `turnbased-rpg`, `svo-demo` (`IT-5`); optional follow-up runner speedups (headless-by-default `cargo xtask test`, browser pass-receipt caching, in-page reset vs. 10× cold WebGPU boots) | `P1.7` browser revalidation & L4 repeat still open; `3` apps have zero scripted E2E; `level-editor` 10× isolated cold WebGPU context boots add `+70.62s` (`+104.93%`) vs. historical shared-page `T1–T10` baseline |
+| **L2 Browser E2E & Visuals** | `tools/xtask` (`cargo xtask`) input-content build fingerprinting (`dist/.build-fingerprint.json` + `CTX_BUILD_FINGERPRINT`, `(target, target_triple)` cache keying, excluding `apps/*/e2e/**` from WASM builds), lockstep cache (`target/xtask-cache/lockstep/<fp>.json` + `CTX_LOCKSTEP_CACHE_FILE`), headless-by-default DAG runner (bare `cargo xtask test` = `B1,T1..T7` with zero GPU probe; `--browser` = non-opt-in browser nodes; `--all` / `--include-opt-in` = full including always-live `W7`/`L4`; `--filter`, `--force-rerun`, `--scenario`, `--check-isolation`, `--no-rebuild`, `--update`, exit codes `0`–`5`, JSON + JUnit reports, `--compare-results` excluding receipt-reused nodes), fresh hardware-only WebGPU preflight (`probe-hardware.mjs` before builds/receipts, `HARDWARE_GPU_REQUIRED` exit `3`), V3 per-PASS receipts (`CTX_BROWSER_PASS_RECEIPT_V3`) for routine browser nodes `W1..W6` & `L1..L3`; `IT-4` browser suites (`apps/econ-rts/e2e/verify-behavioral.mjs`, `apps/level-editor/e2e/verify-behavioral.mjs`, local `30.0 KB` Tailwind CSS via Trunk, `EXTERNAL_NETWORK_REQUEST_BLOCKED` loopback guard, explicit hardware-only `?e2e=1` lower behavioral render quality, `withWarmContext`, `verifyBuildFingerprint`, zero `setTimeout` gameplay sleeps); fail-closed `verify-visual-baseline.mjs` (`--update` required to write baselines; no new visual baseline updates) | Add minimal E2E onboarding for `graph-editor`, `turnbased-rpg`, `svo-demo` (`IT-5`); evaluate in-page reset vs. 10× cold WebGPU boots for `level-editor` `T1–T10` | **Host constraint:** Linux Chromium SwiftShader is now unsupported (`HARDWARE_GPU_REQUIRED`, exit `3`); hardware browser verification on Linux remains **pending** (Windows-browser hardware WebGPU and native WSL2 D3D12 Dozen `dzn` acceptance are distinct; no old CPU baseline equivalence claimed); `P1.7` browser revalidation & L4 repeat still open; `3` apps have zero scripted E2E |
 | **Native Live Debugger / Agent Bridge** | None (`bevy_remote` is not enabled; `Cargo.lock` pins `bevy = 0.18.1`); Web Playwright exists today for browser sessions | Optional parallel `IT-0` 3-candidate comparative spike (**Candidate A:** stock `bevy_brp_mcp` `v0.19.0`; **Candidate B [Preferred]:** `tools/context-test-mcp` over `bevy_remote` `0.18.1` + server-allowlisted `ctx_e2e/*`; **Candidate C [Fallback]:** `tools/context-test-mcp` over narrow loopback/stdio + in-process/CLI), feeding unified `tools/context-test-mcp` delivery in `IT-6` | `RemotePlugin::default()` exposes arbitrary writes and `RemotePlugin::empty()` is private in `0.18.1`; `SimWorld` tables are non-`Reflect` and `Camera::computed` is `#[reflect(ignore)]`; `bevy_brp` `v0.19.0` does not inject OS/DOM events or control sim clock |
 | **L3 Agent & L4 Human Checks** | Active per `VERIFICATION-STRATEGY.md` | Preserved intact; agent debugging runs through `tools/context-test-mcp` using local compound runs (`interaction_run`, `wait_until`) + structured boundary diagnostics + trace minimization → pure-Rust `cargo test` regression (`IT-6`) | Do not automate away L4 feel/ergonomics or targeted visual parity checks |
 
@@ -94,14 +94,14 @@ User explicitly approved all five Gate A recommendations on `2026-12-18` (update
 
 > **Note:** `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, and `IT-4` are implemented and `QA_VERIFIED`. `tools/context-test-mcp`, BRP feature, and `IT-5`/`IT-0`/`IT-6`/`IT-7` remain `PENDING`. Only the verified commands below are currently available in the repository.
 >
-> **Operational Tier Discipline:**
-> - **Per-edit loop (`~5–8s`):** Run `cargo xtask test --headless-only` for fast L1 Rust, lockstep, and in-process proofs.
-> - **Browser / UI / shader changes only:** Run targeted browser nodes via `cargo xtask test --filter <nodes>` (e.g., `W1,L1` or `W1,W3,W4`) rather than the full browser suite.
-> - **Milestone gates:** Run `cargo xtask test --include-opt-in` to include opt-in `W7` (`picking-stress`) and `L4` (full-quality visual baselines), alongside `cargo xtask test --check-isolation`.
-> - **Optional follow-up runner speedups (non-blocking):** headless-by-default `cargo xtask test`, browser pass-receipt caching, and in-page reset vs. 10× cold WebGPU boots.
+> **Operational Tier Discipline & Hardware GPU Policy:**
+> - **Per-edit loop (headless default, no GPU required):** Run bare `cargo xtask test` (`B1, T1..T7`; identical to `--headless-only`, running zero Playwright/WebGPU/Trunk probes).
+> - **Routine browser runs (hardware WebGPU required):** Run `cargo xtask test --browser` (`B1, T1..T7, B2, W1..W6, B3, L1..L3`) or targeted subsets via `cargo xtask test --filter <nodes>` (exact transitive closure; never broadens). A fresh `probe-hardware.mjs` preflight runs before any WASM build or receipt lookup and fails closed with `HARDWARE_GPU_REQUIRED` (exit `3`) if no hardware WebGPU adapter+device is available. Routine browser nodes (`W1..W6`, `L1..L3`) may reuse V3 per-PASS receipts (`CTX_BROWSER_PASS_RECEIPT_V3`); pass `--force-rerun` (independent of `--no-rebuild`) to invalidate prior receipts and force fresh live runs (and for live `--compare-results` timing deltas).
+> - **Milestone gates:** Run `cargo xtask test --all` or `cargo xtask test --include-opt-in` to include explicit opt-in always-live `W7` (`picking-stress`) and `L4` (full-quality visual baselines; no new baseline updates without `--update`), alongside `cargo xtask test --check-isolation` (headless Rust only, zero GPU probe).
+> - **Known host constraint:** Linux Chromium SwiftShader is now unsupported (`HARDWARE_GPU_REQUIRED`, exit `3`) and zero CPU/software fallback exists across rendering hosts (`ui-shell` rejects CPU/software adapters; `voxel-render` CPU stepdown removed). Hardware browser verification on Linux remains **pending**; Windows-browser hardware WebGPU acceptance and native WSL2 D3D12 Dozen (`dzn`) acceptance are distinct host paths, with no old CPU baseline equivalence claims.
 
 ```bash
-# L1 — Workspace, IT-1a/IT-1b/IT-2/IT-3 headless proofs & feature-gated Rust gates
+# L1 — Workspace, IT-1a/IT-1b/IT-2/IT-3 headless proofs & feature-gated Rust gates (no GPU required)
 cargo test --workspace
 cargo test -p kernel-test-support
 cargo test -p kernel-test-support --no-default-features
@@ -113,29 +113,33 @@ cargo test -p econ-rts --test worker_harvest_proof
 cargo test -p econ-rts --test valley_pointer_suite
 cargo test -p level-editor
 cargo test -p level-editor --test level_editor_gizmo_undo
+node --test apps/level-editor/e2e/gpu-policy.test.mjs
 cargo check --workspace --target wasm32-unknown-unknown
 
 # L1 — Canonical native lockstep hash CLI (existing)
 cargo run -p sim-core --example p0_lockstep_hash -- --scenario all
 
-# IT-2 / IT-4 — Workspace xtask DAG runner, fingerprinting & isolation verifier
-cargo xtask fingerprint --target econ-rts --target-triple wasm32-unknown-unknown
-cargo xtask verify-dist --target level-editor
-cargo xtask test --headless-only                  # per-edit fast loop (~5–8s)
-cargo xtask test --dry-run --filter L1,W1
-cargo xtask test --filter W1,L1                   # targeted browser run when browser/UI/shader code changes
-cargo xtask test --include-opt-in                 # milestone gate including opt-in W7 & L4
+# Workspace xtask DAG runner, fingerprinting, hardware preflight & isolation verifier
+cargo xtask fingerprint --target-app econ-rts --target wasm32-unknown-unknown
+cargo xtask fingerprint --target-app level-editor --target wasm32-unknown-unknown --verify
+cargo xtask test --list                           # inspect DAG nodes, modes, receipt/live tags (no probes)
+cargo xtask test                                  # default per-edit loop: headless B1,T1..T7 (no GPU probe)
+cargo xtask test --browser                        # routine browser suite W1..W6, L1..L3 (V3 receipts; hardware GPU required)
+cargo xtask test --browser --force-rerun          # force fresh live browser runs (invalidates receipts)
+cargo xtask test --filter W1,L1                   # targeted browser closure when browser/UI/shader code changes
+cargo xtask test --all                            # full DAG including explicit live opt-in W7 & L4 (same as --include-opt-in)
 cargo xtask test --scenario level_editor_gizmo_undo
-cargo xtask test --check-isolation
+cargo xtask test --check-isolation                # headless Rust isolation verifier (no GPU probe)
+node apps/level-editor/e2e/probe-hardware.mjs     # standalone hardware WebGPU preflight probe (exit 3 on software/SwiftShader)
 
-# L2 — Level Editor behavioral & visual E2E (existing; serves prebuilt dist/, pass --build to rebuild)
+# L2 — Level Editor behavioral & visual E2E (hardware WebGPU required; serves prebuilt dist/, pass --build to rebuild)
 node apps/level-editor/e2e/verify-behavioral.mjs --list
 node apps/level-editor/e2e/verify-behavioral.mjs --only T1,T8,T10
 node apps/level-editor/e2e/verify-visual-baseline.mjs --scenario sandbox-default-scene
 # Missing baselines fail closed (exit 2) unless --update is explicitly passed:
 node apps/level-editor/e2e/verify-visual-baseline.mjs --scenario sandbox-default-scene --update
 
-# L2 — Econ RTS behavioral & P1.7 interaction gates (existing; requires prebuilt apps/econ-rts/dist/)
+# L2 — Econ RTS behavioral & P1.7 interaction gates (hardware WebGPU required; serves prebuilt apps/econ-rts/dist/)
 # Rebuild first if stale: (cd apps/econ-rts && trunk build)
 node apps/econ-rts/e2e/verify-behavioral.mjs --list
 node apps/econ-rts/e2e/verify-behavioral.mjs --dry-run
@@ -143,5 +147,5 @@ node apps/econ-rts/e2e/verify-behavioral.mjs --group picking
 node apps/econ-rts/e2e/verify-behavioral.mjs --group orders
 node apps/econ-rts/e2e/verify-behavioral.mjs --group badges
 node apps/econ-rts/e2e/verify-behavioral.mjs --group placement
-node apps/econ-rts/e2e/verify-behavioral.mjs --group picking-stress   # explicit opt-in (100 cases)
+node apps/econ-rts/e2e/verify-behavioral.mjs --group picking-stress   # explicit opt-in (100 cases, always live)
 ```

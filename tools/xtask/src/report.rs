@@ -15,11 +15,9 @@ use serde::{
     Serialize,
 };
 
-use crate::dag::{
-    CacheFlag,
-    DagRunSummary,
-    NodeReport,
-    NodeStatus,
+use crate::{
+    dag::{CacheFlag, DagRunSummary, NodeReport, NodeStatus},
+    receipt::HardwareProbeReport,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -109,6 +107,10 @@ pub struct ResultsJson {
     pub build_fingerprints: BTreeMap<String, String>,
     pub p0_lockstep_invocations: usize,
     pub trunk_build_invocations: usize,
+    #[serde(default)]
+    pub receipt_reused_nodes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_probe: Option<HardwareProbeReport>,
     pub summary_counts: BTreeMap<String, usize>,
     pub nodes: Vec<NodeReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -208,13 +210,13 @@ pub fn compute_timing_deltas(
 
             let mut node_deltas = Vec::new();
             for cur_n in &current.nodes {
-                if cur_n.status != NodeStatus::Pass {
+                if cur_n.status != NodeStatus::Pass || cur_n.receipt_reused {
                     continue;
                 }
                 if let Some(pri_n) = prior_res
                     .nodes
                     .iter()
-                    .find(|p| p.id == cur_n.id && p.status == NodeStatus::Pass)
+                    .find(|p| p.id == cur_n.id && p.status == NodeStatus::Pass && !p.receipt_reused)
                 {
                     let d = cur_n.duration_ms as i64 - pri_n.duration_ms as i64;
                     node_deltas.push(NodeTimingDelta {
@@ -228,6 +230,19 @@ pub fn compute_timing_deltas(
                     });
                 }
             }
+
+            let cur_reused: Vec<&str> = current
+                .nodes
+                .iter()
+                .filter(|n| n.status != NodeStatus::Skipped && n.receipt_reused)
+                .map(|n| n.id.as_str())
+                .collect();
+            let pri_reused: Vec<&str> = prior_res
+                .nodes
+                .iter()
+                .filter(|n| n.status != NodeStatus::Skipped && n.receipt_reused)
+                .map(|n| n.id.as_str())
+                .collect();
 
             let cur_all_pass = !cur_exec.is_empty()
                 && current.exit_code == 0
@@ -243,7 +258,9 @@ pub fn compute_timing_deltas(
                     .iter()
                     .filter(|n| n.status != NodeStatus::Skipped)
                     .all(|n| n.status == NodeStatus::Pass);
-            let comparable = cur_exec == pri_exec && cur_all_pass && pri_all_pass;
+            let no_receipt_reuse = cur_reused.is_empty() && pri_reused.is_empty();
+            let comparable =
+                cur_exec == pri_exec && cur_all_pass && pri_all_pass && no_receipt_reuse;
 
             if comparable {
                 let d = current.total_duration_ms as i64 - prior_res.total_duration_ms as i64;
@@ -264,6 +281,12 @@ pub fn compute_timing_deltas(
                         "executed node sets differ: current=[{}] vs baseline=[{}]",
                         cur_exec.join(","),
                         pri_exec.join(",")
+                    )
+                } else if !no_receipt_reuse {
+                    format!(
+                        "whole-run live timing comparison excludes receipt-reused browser node(s) (current=[{}], baseline=[{}]); re-run with --force-rerun for live timing",
+                        cur_reused.join(","),
+                        pri_reused.join(",")
                     )
                 } else {
                     "whole-run wall-clock comparison requires all executed nodes PASS (exit_code=0) in both runs".to_string()
@@ -295,18 +318,24 @@ pub fn compute_timing_deltas(
 
             let mut matched_nodes: Vec<&NodeReport> = Vec::with_capacity(unique_req.len());
             let mut missing_or_non_pass: Vec<&str> = Vec::new();
+            let mut receipt_reused_req: Vec<&str> = Vec::new();
             for req_id in &unique_req {
                 match current
                     .nodes
                     .iter()
                     .find(|n| n.id == *req_id && n.status == NodeStatus::Pass)
                 {
-                    Some(node) => matched_nodes.push(node),
+                    Some(node) => {
+                        if node.receipt_reused {
+                            receipt_reused_req.push(*req_id);
+                        }
+                        matched_nodes.push(node);
+                    }
                     None => missing_or_non_pass.push(*req_id),
                 }
             }
 
-            if missing_or_non_pass.is_empty() {
+            if missing_or_non_pass.is_empty() && receipt_reused_req.is_empty() {
                 let intervals: Option<Vec<(u64, u64)>> = matched_nodes
                     .iter()
                     .map(|n| match (n.started_ms, n.finished_ms) {
@@ -331,14 +360,22 @@ pub fn compute_timing_deltas(
                     node_deltas: Vec::new(),
                 }]
             } else {
+                let reason = if !missing_or_non_pass.is_empty() {
+                    format!(
+                        "required nodes not all PASS in current run (missing/non-PASS: [{}])",
+                        missing_or_non_pass.join(",")
+                    )
+                } else {
+                    format!(
+                        "required nodes include receipt-reused browser pass(es) (not live): [{}]; re-run with --force-rerun for live timing comparison",
+                        receipt_reused_req.join(",")
+                    )
+                };
                 vec![TimingDeltaSummary {
                     baseline_source: hist.baseline_source.clone(),
                     scope: hist.scope.clone(),
                     comparable: false,
-                    reason: Some(format!(
-                        "required nodes not all PASS in current run (missing/non-PASS: [{}])",
-                        missing_or_non_pass.join(",")
-                    )),
+                    reason: Some(reason),
                     current_wall_ms: None,
                     baseline_wall_ms: None,
                     delta_ms: None,
@@ -358,13 +395,14 @@ pub fn write_reports(
     trunk_build_invocations: usize,
     isolation: Option<IsolationSummary>,
 ) -> anyhow::Result<()> {
-    write_reports_with_comparison(
+    write_reports_full(
         report_dir,
         summary,
         build_fingerprints,
         p0_lockstep_invocations,
         trunk_build_invocations,
         isolation,
+        None,
         None,
     )
     .map(|_| ())
@@ -379,12 +417,43 @@ pub fn write_reports_with_comparison(
     isolation: Option<IsolationSummary>,
     prior: Option<(&Path, &ComparisonBaseline)>,
 ) -> anyhow::Result<Vec<TimingDeltaSummary>> {
+    write_reports_full(
+        report_dir,
+        summary,
+        build_fingerprints,
+        p0_lockstep_invocations,
+        trunk_build_invocations,
+        isolation,
+        prior,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write_reports_full(
+    report_dir: &Path,
+    summary: &DagRunSummary,
+    build_fingerprints: BTreeMap<String, String>,
+    p0_lockstep_invocations: usize,
+    trunk_build_invocations: usize,
+    isolation: Option<IsolationSummary>,
+    prior: Option<(&Path, &ComparisonBaseline)>,
+    hardware_probe: Option<HardwareProbeReport>,
+) -> anyhow::Result<Vec<TimingDeltaSummary>> {
     fs::create_dir_all(report_dir)?;
 
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for status in ["PASS", "FAIL", "BLOCKED", "SKIPPED", "UNAVAILABLE"] {
+    for status in [
+        "PASS",
+        "FAIL",
+        "BLOCKED",
+        "SKIPPED",
+        "UNAVAILABLE",
+        "RECEIPT_REUSED",
+    ] {
         counts.insert(status.to_string(), 0);
     }
+    let mut receipt_reused_nodes = 0usize;
     for r in &summary.reports {
         let key = match r.status {
             NodeStatus::Pass => "PASS",
@@ -394,6 +463,10 @@ pub fn write_reports_with_comparison(
             NodeStatus::Unavailable => "UNAVAILABLE",
         };
         *counts.entry(key.to_string()).or_insert(0) += 1;
+        if r.status == NodeStatus::Pass && r.receipt_reused {
+            receipt_reused_nodes += 1;
+            *counts.entry("RECEIPT_REUSED".to_string()).or_insert(0) += 1;
+        }
     }
 
     let now = SystemTime::now()
@@ -409,6 +482,8 @@ pub fn write_reports_with_comparison(
         build_fingerprints,
         p0_lockstep_invocations,
         trunk_build_invocations,
+        receipt_reused_nodes,
+        hardware_probe,
         summary_counts: counts,
         nodes: summary.reports.clone(),
         timing_deltas: Vec::new(),
@@ -457,6 +532,15 @@ pub fn render_junit_xml(results: &ResultsJson) -> String {
         "  <testsuite name=\"xtask\" tests=\"{total}\" failures=\"{failures}\" errors=\"{errors}\" skipped=\"{skipped}\" time=\"{:.3}\">",
         (results.total_duration_ms as f64) / 1000.0
     );
+    if results.receipt_reused_nodes > 0 {
+        let _ = writeln!(xml, "    <properties>");
+        let _ = writeln!(
+            xml,
+            "      <property name=\"receipt_reused_nodes\" value=\"{}\"/>",
+            results.receipt_reused_nodes
+        );
+        let _ = writeln!(xml, "    </properties>");
+    }
 
     for n in &results.nodes {
         let time_s = (n.duration_ms as f64) / 1000.0;
@@ -466,7 +550,28 @@ pub fn render_junit_xml(results: &ResultsJson) -> String {
             xml_escape(&n.id)
         );
         match n.status {
-            NodeStatus::Pass => {}
+            NodeStatus::Pass => {
+                if n.receipt_reused {
+                    xml.push_str("      <properties>\n");
+                    xml.push_str(
+                        "        <property name=\"execution_mode\" value=\"receipt_reused\"/>\n",
+                    );
+                    xml.push_str("        <property name=\"receipt_reused\" value=\"true\"/>\n");
+                    if let Some(ref key) = n.receipt_key {
+                        let _ = writeln!(
+                            xml,
+                            "        <property name=\"receipt_key\" value=\"{}\"/>",
+                            xml_escape(key)
+                        );
+                    }
+                    xml.push_str("      </properties>\n");
+                    let note = match n.receipt_key.as_deref() {
+                        Some(k) => format!("PASS (receipt-reused; key={k})"),
+                        None => "PASS (receipt-reused)".to_string(),
+                    };
+                    let _ = writeln!(xml, "      <system-out>{}</system-out>", xml_escape(&note));
+                }
+            }
             NodeStatus::Skipped => {
                 xml.push_str("      <skipped message=\"excluded by filter or opt-in tag\"/>\n");
             }
@@ -573,21 +678,6 @@ fn xml_escape(input: &str) -> String {
     out
 }
 
-pub fn print_terminal_summary(
-    summary: &DagRunSummary,
-    report_dir: &Path,
-    p0_lockstep_invocations: usize,
-    trunk_build_invocations: usize,
-) {
-    print_terminal_summary_with_deltas(
-        summary,
-        report_dir,
-        p0_lockstep_invocations,
-        trunk_build_invocations,
-        &[],
-    );
-}
-
 pub fn print_terminal_summary_with_deltas(
     summary: &DagRunSummary,
     report_dir: &Path,
@@ -595,15 +685,31 @@ pub fn print_terminal_summary_with_deltas(
     trunk_build_invocations: usize,
     timing_deltas: &[TimingDeltaSummary],
 ) {
-    println!("\n=== xtask DAG summary ({:.2}s) ===", summary.total_duration.as_secs_f64());
+    println!(
+        "\n=== xtask DAG summary ({:.2}s) ===",
+        summary.total_duration.as_secs_f64()
+    );
+    let mut receipt_reused_nodes = 0usize;
     for r in &summary.reports {
         if r.status == NodeStatus::Skipped {
             continue;
         }
-        let cache = match r.cache_hit {
-            CacheFlag::Cold => " [cold]",
-            CacheFlag::Warm => " [warm]",
-            CacheFlag::None => "",
+        if r.status == NodeStatus::Pass && r.receipt_reused {
+            receipt_reused_nodes += 1;
+        }
+        let status_label = if r.status == NodeStatus::Pass && r.receipt_reused {
+            "PASS(REUSE)".to_string()
+        } else {
+            format!("{:?}", r.status).to_uppercase()
+        };
+        let cache = if r.receipt_reused {
+            " [receipt-reused]"
+        } else {
+            match r.cache_hit {
+                CacheFlag::Cold => " [cold]",
+                CacheFlag::Warm => " [warm]",
+                CacheFlag::None => "",
+            }
         };
         let extra = match (&r.root_cause_node_id, &r.failure_reason) {
             (Some(rc), _) => format!(" (root_cause={rc})"),
@@ -612,16 +718,12 @@ pub fn print_terminal_summary_with_deltas(
         };
         println!(
             "  {:<11} {:<6} {:>6}ms{}{}",
-            format!("{:?}", r.status).to_uppercase(),
-            r.id,
-            r.duration_ms,
-            cache,
-            extra
+            status_label, r.id, r.duration_ms, cache, extra
         );
     }
     println!(
-        "Counters: p0_lockstep_invocations={}, trunk_build_invocations={}",
-        p0_lockstep_invocations, trunk_build_invocations
+        "Counters: p0_lockstep_invocations={}, trunk_build_invocations={}, receipt_reused_nodes={}",
+        p0_lockstep_invocations, trunk_build_invocations, receipt_reused_nodes
     );
     for td in timing_deltas {
         if let (Some(cur), Some(base), Some(d)) = (td.current_wall_ms, td.baseline_wall_ms, td.delta_ms) {

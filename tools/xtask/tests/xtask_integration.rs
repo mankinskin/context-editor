@@ -9,19 +9,8 @@ use std::{
         PathBuf,
     },
     process::Command,
-    sync::{
-        atomic::{
-            AtomicUsize,
-            Ordering,
-        },
-        Arc,
-        Mutex,
-    },
-    time::{
-        Duration,
-        SystemTime,
-        UNIX_EPOCH,
-    },
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use xtask::{
@@ -193,44 +182,41 @@ fn fingerprint_invalidates_on_unstaged_staged_untracked_deleted_and_env_and_igno
     assert!(verify_dist_fingerprint(&app_dir, &fp_env).is_err());
 }
 
-#[test]
-fn dag_static_validation_rejects_cycles_duplicates_unknown_deps_and_missing_baselines() {
-    let base_node = |id: &str, deps: Vec<&str>| NodeSpec {
+fn test_node(id: &str, deps: &[&str]) -> NodeSpec {
+    NodeSpec {
         id: id.to_string(),
         aliases: vec![],
         description: id.to_string(),
-        deps: deps.into_iter().map(String::from).collect(),
+        deps: deps.iter().map(|s| (*s).to_string()).collect(),
         resources: ResourceRequest::default(),
         required_capabilities: vec![],
         opt_in: false,
         headless_rust: true,
         required_baseline_files: vec![],
-    };
+    }
+}
 
+#[test]
+fn dag_static_validation_rejects_cycles_duplicates_unknown_deps_and_missing_baselines() {
     // Cycle
-    let err_cycle = DagGraph::validate_and_build(vec![
-        base_node("A", vec!["B"]),
-        base_node("B", vec!["A"]),
-    ])
-    .unwrap_err();
+    let err_cycle =
+        DagGraph::validate_and_build(vec![test_node("A", &["B"]), test_node("B", &["A"])])
+            .unwrap_err();
     assert!(err_cycle.to_string().contains("cycle"));
 
     // Duplicate ID
-    let err_dup = DagGraph::validate_and_build(vec![
-        base_node("A", vec![]),
-        base_node("A", vec![]),
-    ])
-    .unwrap_err();
+    let err_dup =
+        DagGraph::validate_and_build(vec![test_node("A", &[]), test_node("A", &[])]).unwrap_err();
     assert!(err_dup.to_string().contains("duplicate"));
 
     // Unknown dep
-    let err_dep = DagGraph::validate_and_build(vec![base_node("A", vec!["NOPE"])]).unwrap_err();
+    let err_dep = DagGraph::validate_and_build(vec![test_node("A", &["NOPE"])]).unwrap_err();
     assert!(err_dep.to_string().contains("unknown prerequisite"));
 
     // Missing visual baseline without --update
     let tmp = TempDir::new("baselines");
     let missing_png = tmp.path.join("missing.png");
-    let mut vis_node = base_node("L4", vec![]);
+    let mut vis_node = test_node("L4", &[]);
     vis_node.required_baseline_files = vec![missing_png];
     let graph = DagGraph::validate_and_build(vec![vis_node]).unwrap();
     let sel: BTreeSet<String> = ["L4".to_string()].into_iter().collect();
@@ -289,24 +275,12 @@ impl NodeExecutor for MockExecutor {
 
 #[test]
 fn failure_short_circuits_dependents_as_blocked_while_independent_branch_passes() {
-    let node = |id: &str, deps: Vec<&str>| NodeSpec {
-        id: id.to_string(),
-        aliases: vec![],
-        description: id.to_string(),
-        deps: deps.into_iter().map(String::from).collect(),
-        resources: ResourceRequest::default(),
-        required_capabilities: vec![],
-        opt_in: false,
-        headless_rust: true,
-        required_baseline_files: vec![],
-    };
-
     let graph = DagGraph::validate_and_build(vec![
-        node("A_root", vec![]),
-        node("A_mid", vec!["A_root"]),
-        node("A_leaf", vec!["A_mid"]),
-        node("B_root", vec![]),
-        node("B_leaf", vec!["B_root"]),
+        test_node("A_root", &[]),
+        test_node("A_mid", &["A_root"]),
+        test_node("A_leaf", &["A_mid"]),
+        test_node("B_root", &[]),
+        test_node("B_leaf", &["B_root"]),
     ])
     .unwrap();
 
@@ -452,22 +426,8 @@ fn unavailable_stale_and_timeout_map_to_exit_codes_3_4_5() {
 #[test]
 fn reports_json_and_junit_xml_are_valid_and_isolation_seeds_match_contract() {
     let tmp = TempDir::new("reports");
-    let node = |id: &str, deps: Vec<&str>| NodeSpec {
-        id: id.to_string(),
-        aliases: vec![],
-        description: id.to_string(),
-        deps: deps.into_iter().map(String::from).collect(),
-        resources: ResourceRequest::default(),
-        required_capabilities: vec![],
-        opt_in: false,
-        headless_rust: true,
-        required_baseline_files: vec![],
-    };
-    let graph = DagGraph::validate_and_build(vec![
-        node("B1", vec![]),
-        node("T1", vec!["B1"]),
-    ])
-    .unwrap();
+    let graph =
+        DagGraph::validate_and_build(vec![test_node("B1", &[]), test_node("T1", &["B1"])]).unwrap();
     let selected: BTreeSet<String> = ["B1", "T1"].into_iter().map(String::from).collect();
     let exec = Arc::new(MockExecutor {
         behavior: Mutex::new(BTreeMap::new()),
@@ -514,11 +474,13 @@ fn visual_baseline_script_fails_closed_without_update_when_baseline_missing() {
         .parent()
         .unwrap();
     let tmp = TempDir::new("vis_fail_closed");
-    let e2e_dir = tmp.path.join("e2e");
+    let e2e_dir = tmp.path.join("apps/level-editor/e2e");
     let lib_dir = e2e_dir.join("lib");
     let baselines_dir = e2e_dir.join("baselines");
+    let gpu_policy_dir = tmp.path.join("crates/ui-shell/src");
     fs::create_dir_all(&lib_dir).unwrap();
     fs::create_dir_all(&baselines_dir).unwrap();
+    fs::create_dir_all(&gpu_policy_dir).unwrap();
 
     fs::copy(
         workspace_root.join("apps/level-editor/e2e/verify-visual-baseline.mjs"),
@@ -530,6 +492,10 @@ fn visual_baseline_script_fails_closed_without_update_when_baseline_missing() {
         lib_dir.join("harness.mjs"),
     )
     .unwrap();
+    let gpu_policy_src = workspace_root.join("crates/ui-shell/src/gpu-policy.mjs");
+    if gpu_policy_src.is_file() {
+        fs::copy(gpu_policy_src, gpu_policy_dir.join("gpu-policy.mjs")).unwrap();
+    }
 
     let out = Command::new("node")
         .arg(e2e_dir.join("verify-visual-baseline.mjs"))
@@ -594,7 +560,6 @@ fn cli_exits_2_on_invalid_filter_and_4_on_stale_dist_without_rebuild() {
         .output()
         .unwrap();
     assert_eq!(stale_check.status.code(), Some(4));
-    let _ = AtomicUsize::new(0).load(Ordering::SeqCst);
 }
 
 #[test]
@@ -620,9 +585,11 @@ fn workspace_executor_fingerprints_keyed_by_target_and_triple_never_alias() {
             features: vec![],
             target_triple: host_triple.to_string(),
             no_rebuild: true,
+            force_rerun: false,
             update_baselines: false,
             timeout: Duration::from_secs(30),
             timeout_explicit: false,
+            hardware_probe: None,
         },
         CapabilitySet::probe(workspace_root),
     );
@@ -772,13 +739,9 @@ fn headless_scenario_no_rebuild_does_not_require_browser_dist() {
 
 #[test]
 fn timing_deltas_require_explicit_compare_results_and_match_honestly() {
-    use xtask::dag::{
-        DagRunSummary,
-        NodeReport,
-    };
-    use xtask::report::{
-        load_comparison_baseline,
-        write_reports_with_comparison,
+    use xtask::{
+        dag::{DagRunSummary, NodeReport},
+        report::{load_comparison_baseline, write_reports_with_comparison},
     };
 
     let tmp = TempDir::new("timing_deltas");
@@ -799,6 +762,8 @@ fn timing_deltas_require_explicit_compare_results_and_match_honestly() {
         status,
         duration_ms: dur_ms,
         cache_hit: cache,
+        receipt_reused: false,
+        receipt_key: None,
         build_fingerprint: None,
         root_cause_node_id: None,
         failure_reason: None,
@@ -1013,13 +978,12 @@ fn timing_deltas_require_explicit_compare_results_and_match_honestly() {
 #[test]
 fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env() {
     use clap::parser::ValueSource;
-    use xtask::cli::build_cli;
-    use xtask::workspace_dag::{
-        CapabilitySet,
-        RunnerOptions,
-        WorkspaceExecutor,
-        W2_DEFAULT_TIMEOUT_SECS,
-        W7_DEFAULT_TIMEOUT_SECS,
+    use xtask::{
+        cli::build_cli,
+        workspace_dag::{
+            CapabilitySet, RunnerOptions, WorkspaceExecutor, W2_DEFAULT_TIMEOUT_SECS,
+            W7_DEFAULT_TIMEOUT_SECS,
+        },
     };
 
     assert_eq!(
@@ -1081,9 +1045,11 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
             features: vec![],
             target_triple: "host".to_string(),
             no_rebuild: true,
+            force_rerun: false,
             update_baselines: false,
             timeout: Duration::from_secs(300),
             timeout_explicit: false,
+            hardware_probe: None,
         },
         caps.clone(),
     );
@@ -1106,9 +1072,11 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
             features: vec![],
             target_triple: "host".to_string(),
             no_rebuild: true,
+            force_rerun: false,
             update_baselines: false,
             timeout: Duration::from_secs(900),
             timeout_explicit: true,
+            hardware_probe: None,
         },
         caps.clone(),
     );
@@ -1122,9 +1090,11 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
             features: vec![],
             target_triple: "host".to_string(),
             no_rebuild: true,
+            force_rerun: false,
             update_baselines: false,
             timeout: Duration::from_secs(15),
             timeout_explicit: true,
+            hardware_probe: None,
         },
         caps,
     );
@@ -1175,4 +1145,1361 @@ fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env
             .map(String::as_str),
         Some("15000")
     );
+}
+
+#[cfg(unix)]
+fn write_executable_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, body).unwrap();
+    let mut perms = fs::metadata(path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms).unwrap();
+}
+
+#[cfg(unix)]
+struct MockXtaskEnv {
+    _tmp: TempDir,
+    ws: PathBuf,
+    bin_dir: PathBuf,
+    state_dir: PathBuf,
+}
+
+#[cfg(unix)]
+impl MockXtaskEnv {
+    fn new(prefix: &str) -> Self {
+        let tmp = TempDir::new(prefix);
+        let ws = tmp.path.join("ws");
+        let bin_dir = tmp.path.join("bin");
+        let state_dir = tmp.path.join("state");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+
+        // Minimal workspace layout covering fingerprint inputs, gpu-policy.mjs,
+        // probe-hardware.mjs, shared e2e harness, Playwright manifests, and app scripts.
+        fs::write(
+            ws.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/sim-core\", \"crates/ui-shell\", \"apps/econ-rts\", \"apps/level-editor\"]\n",
+        )
+        .unwrap();
+        fs::write(ws.join("Cargo.lock"), "# lock v1\n").unwrap();
+
+        for (rel, content) in [
+            (
+                "crates/sim-core/Cargo.toml",
+                "[package]\nname = \"sim-core\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "crates/sim-core/src/lib.rs",
+                "pub fn sim_step() -> u64 { 42 }\n",
+            ),
+            (
+                "crates/ui-shell/Cargo.toml",
+                "[package]\nname = \"ui-shell\"\nversion = \"0.1.0\"\n",
+            ),
+            ("crates/ui-shell/src/lib.rs", "pub fn shell() {}\n"),
+            (
+                "crates/ui-shell/src/gpu-policy.mjs",
+                "export const GPU_POLICY = 'hardware-only-v1';\n",
+            ),
+            (
+                "apps/econ-rts/Cargo.toml",
+                "[package]\nname = \"econ-rts\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "apps/econ-rts/Trunk.toml",
+                "[build]\ntarget = \"index.html\"\n",
+            ),
+            ("apps/econ-rts/index.html", "<html>econ-rts</html>\n"),
+            ("apps/econ-rts/src/main.rs", "fn main() {}\n"),
+            ("apps/econ-rts/e2e/verify-lockstep.mjs", "// lockstep v1\n"),
+            (
+                "apps/econ-rts/e2e/verify-behavioral.mjs",
+                "// econ behavioral v1\n",
+            ),
+            (
+                "apps/econ-rts/e2e/verify-picking-stress.mjs",
+                "// picking stress v1\n",
+            ),
+            (
+                "apps/level-editor/Cargo.toml",
+                "[package]\nname = \"level-editor\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "apps/level-editor/Trunk.toml",
+                "[build]\ntarget = \"index.html\"\n",
+            ),
+            (
+                "apps/level-editor/index.html",
+                "<html>level-editor</html>\n",
+            ),
+            ("apps/level-editor/src/main.rs", "fn main() {}\n"),
+            (
+                "apps/level-editor/e2e/package.json",
+                "{\"name\":\"e2e\",\"dependencies\":{\"@playwright/test\":\"1.50.0\"}}\n",
+            ),
+            (
+                "apps/level-editor/e2e/package-lock.json",
+                "{\"lockfileVersion\":3}\n",
+            ),
+            (
+                "apps/level-editor/e2e/node_modules/@playwright/test/package.json",
+                "{\"name\":\"@playwright/test\",\"version\":\"1.50.0\"}\n",
+            ),
+            (
+                "apps/level-editor/e2e/node_modules/playwright-core/package.json",
+                "{\"name\":\"playwright-core\",\"version\":\"1.50.0\"}\n",
+            ),
+            (
+                "apps/level-editor/e2e/node_modules/playwright-core/browsers.json",
+                "{\"browsers\":[{\"name\":\"chromium\",\"revision\":\"1155\"}]}\n",
+            ),
+            (
+                "apps/level-editor/e2e/lib/harness.mjs",
+                "export const HARNESS_VERSION = 1;\n",
+            ),
+            ("apps/level-editor/e2e/probe-hardware.mjs", "// probe v1\n"),
+            (
+                "apps/level-editor/e2e/verify-behavioral.mjs",
+                "// editor behavioral v1\n",
+            ),
+            (
+                "apps/level-editor/e2e/verify-visual-baseline.mjs",
+                "// visual baseline v1\n",
+            ),
+        ] {
+            let p = ws.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, content).unwrap();
+        }
+        let baselines_dir = ws.join("apps/level-editor/e2e/baselines");
+        fs::create_dir_all(&baselines_dir).unwrap();
+        for name in xtask::workspace_dag::VISUAL_BASELINES {
+            fs::write(baselines_dir.join(format!("{name}.png")), b"PNG").unwrap();
+            fs::write(baselines_dir.join(format!("{name}.json")), "{}").unwrap();
+        }
+
+        // Stub `cargo`
+        write_executable_script(
+            &bin_dir.join("cargo"),
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "cargo 1.85.0-mock"
+  exit 0
+fi
+echo "cargo $*" >> "$MOCK_STATE_DIR/cargo_calls.log"
+exit 0
+"#,
+        );
+
+        // Stub `trunk`
+        write_executable_script(
+            &bin_dir.join("trunk"),
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "trunk 0.21.0-mock"
+  exit 0
+fi
+echo "trunk $*" >> "$MOCK_STATE_DIR/trunk_calls.log"
+mkdir -p dist
+printf '<html>built</html>' > dist/index.html
+printf 'wasm-bytes-v1' > dist/app.wasm
+exit 0
+"#,
+        );
+
+        // Stub `node`
+        write_executable_script(
+            &bin_dir.join("node"),
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "v22.10.0-mock"
+  exit 0
+fi
+if [ "$1" = "apps/level-editor/e2e/probe-hardware.mjs" ]; then
+  echo "probe" >> "$MOCK_STATE_DIR/probe_calls.log"
+  MODE="ok"
+  if [ -f "$MOCK_STATE_DIR/probe_mode" ]; then
+    MODE="$(cat "$MOCK_STATE_DIR/probe_mode")"
+  fi
+  case "$MODE" in
+    ok)
+      echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","gpu":{"vendor":"nvidia","architecture":"ampere","device":"0x2484","description":"NVIDIA GeForce RTX 3070","isFallbackAdapter":false,"deviceVerified":true},"browser":{"name":"chromium","channel":"chromium","version":"134.0.6998.35"},"platform":{"os":"linux","arch":"x64","release":"6.6.87.2-microsoft-standard-WSL2","xvfb":true},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"channel":"chromium","args":["--enable-unsafe-webgpu","--renderer-process-limit=1"],"ignoreDefaultArgs":["--enable-unsafe-swiftshader"]}}'
+      exit 0
+      ;;
+    ok_noisy)
+      echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","gpu":{"vendor":"nvidia","architecture":"ampere","device":"0x2484","description":"NVIDIA GeForce RTX 3070","isFallbackAdapter":false,"deviceVerified":true},"browser":{"name":"chromium","channel":"chromium","version":"134.0.6998.35","userAgent":"Noise/9.9"},"platform":{"os":"linux","arch":"x64","release":"6.6.87.2-microsoft-standard-WSL2","display":":101","xvfb":true},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"channel":"chromium","args":["--enable-unsafe-webgpu","--renderer-process-limit=1"],"ignoreDefaultArgs":["--enable-unsafe-swiftshader"],"envOverrides":{"VK_ICD_FILENAMES":"/tmp/ephemeral/dzn_icd.json"}}}'
+      exit 0
+      ;;
+    gpu2)
+      echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","gpu":{"vendor":"amd","architecture":"rdna3","device":"0x744c","description":"AMD Radeon RX 7900 XTX","isFallbackAdapter":false,"deviceVerified":true},"browser":{"name":"chromium","channel":"chromium","version":"134.0.6998.35"},"platform":{"os":"linux","arch":"x64","release":"6.6.87.2-microsoft-standard-WSL2","xvfb":true},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"channel":"chromium","args":["--enable-unsafe-webgpu","--renderer-process-limit=1"],"ignoreDefaultArgs":["--enable-unsafe-swiftshader"]}}'
+      exit 0
+      ;;
+    headless)
+      echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","gpu":{"vendor":"nvidia","architecture":"ampere","device":"0x2484","description":"NVIDIA GeForce RTX 3070","isFallbackAdapter":false,"deviceVerified":true},"browser":{"name":"chromium","channel":"chromium","version":"134.0.6998.35"},"platform":{"os":"linux","arch":"x64","release":"6.6.87.2-microsoft-standard-WSL2","xvfb":false},"node":{"version":"v22.10.0"},"launchOptions":{"headless":true,"channel":"chromium","args":["--enable-unsafe-webgpu","--renderer-process-limit=1"],"ignoreDefaultArgs":["--enable-unsafe-swiftshader"]}}'
+      exit 0
+      ;;
+    missing_gpu)
+      echo 'HARDWARE_GPU_REQUIRED: no hardware WebGPU/WebGL adapter detected' >&2
+      exit 3
+      ;;
+    invalid_json)
+      echo 'not-json-output'
+      exit 0
+      ;;
+    empty)
+      exit 0
+      ;;
+    unverified_obj)
+      echo '{"foo":"bar"}'
+      exit 0
+      ;;
+    legacy_json)
+      echo '{"gpu":"Mock Hardware RTX","browser":"chromium 134","node":"v22.10.0","hardware":true,"launchFlags":["--use-gl=angle"]}'
+      exit 0
+      ;;
+    unverified_device)
+      echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","gpu":{"vendor":"nvidia","architecture":"ampere","device":"0x2484","description":"NVIDIA GeForce RTX 3070","isFallbackAdapter":false,"deviceVerified":false},"browser":{"name":"chromium","version":"134.0.6998.35"},"platform":{"os":"linux","arch":"x64","release":"6.6.87","xvfb":true},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"args":["--enable-unsafe-webgpu"]}}'
+      exit 0
+      ;;
+    incomplete_browser)
+      echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","gpu":{"vendor":"nvidia","architecture":"ampere","device":"0x2484","description":"NVIDIA GeForce RTX 3070","isFallbackAdapter":false,"deviceVerified":true},"browser":{"name":"chromium","version":""},"platform":{"os":"linux","arch":"x64","release":"6.6.87","xvfb":true},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"args":["--enable-unsafe-webgpu"]}}'
+      exit 0
+      ;;
+    software)
+      echo '{"schemaVersion":1,"status":"ok","marker":"HARDWARE_GPU_REQUIRED","gpu":{"vendor":"google","architecture":"","device":"","description":"Google SwiftShader","isFallbackAdapter":true,"deviceVerified":true},"browser":{"name":"chromium","version":"134.0.6998.35"},"platform":{"os":"linux","arch":"x64","release":"6.6.87","xvfb":true},"node":{"version":"v22.10.0"},"launchOptions":{"headless":false,"args":["--enable-unsafe-webgpu"]}}'
+      exit 0
+      ;;
+    timeout)
+      sleep 5
+      exit 0
+      ;;
+  esac
+fi
+
+TAG="$1"
+if [ "$1" = "-e" ] || [ "$2" = "-e" ]; then
+  TAG="W1_INLINE"
+else
+  TAG="$*"
+fi
+echo "$TAG" >> "$MOCK_STATE_DIR/browser_calls.log"
+
+if [ -f "$MOCK_STATE_DIR/fail_pattern" ]; then
+  PAT="$(cat "$MOCK_STATE_DIR/fail_pattern")"
+  if [ -n "$PAT" ]; then
+    case "$TAG" in
+      *"$PAT"*)
+        echo "MOCK_NODE_FAIL: matched $PAT" >&2
+        exit 1
+        ;;
+    esac
+  fi
+fi
+
+echo "PASS $TAG"
+exit 0
+"#,
+        );
+
+        let env = Self {
+            _tmp: tmp,
+            ws,
+            bin_dir,
+            state_dir,
+        };
+        env.prepare_warm_dist("econ-rts");
+        env.prepare_warm_dist("level-editor");
+        env.prepare_lockstep_cache("hash_v1");
+        env
+    }
+
+    fn prepare_warm_dist(&self, app: &str) {
+        let app_dir = self.ws.join("apps").join(app);
+        let dist = app_dir.join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(dist.join("index.html"), format!("<html>{app}</html>")).unwrap();
+        fs::write(dist.join("app.wasm"), format!("wasm-{app}-v1")).unwrap();
+        let cfg = FingerprintConfig::for_target(app, "dev", &[], "wasm32-unknown-unknown");
+        let fp = compute_build_fingerprint(&self.ws, &cfg).unwrap();
+        write_dist_fingerprint_sidecar(&app_dir, app, &fp).unwrap();
+    }
+
+    fn prepare_lockstep_cache(&self, scenario_hash: &str) {
+        let sim_cfg = FingerprintConfig::for_target("sim-core", "dev", &[], "host");
+        let sim_fp = compute_build_fingerprint(&self.ws, &sim_cfg).unwrap();
+        let dir = self.ws.join("target/xtask-cache/lockstep");
+        fs::create_dir_all(&dir).unwrap();
+        let payload = serde_json::json!({
+            "schema_version": 1,
+            "fingerprint": sim_fp.hex,
+            "scenarios": {
+                "combat": scenario_hash,
+                "gather": scenario_hash,
+                "pathfind": scenario_hash,
+            },
+        });
+        fs::write(
+            dir.join(format!("{}.json", sim_fp.hex)),
+            serde_json::to_string_pretty(&payload).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn set_probe_mode(&self, mode: &str) {
+        fs::write(self.state_dir.join("probe_mode"), mode).unwrap();
+    }
+
+    fn set_fail_pattern(&self, pattern: &str) {
+        fs::write(self.state_dir.join("fail_pattern"), pattern).unwrap();
+    }
+
+    fn clear_logs(&self) {
+        for f in [
+            "cargo_calls.log",
+            "trunk_calls.log",
+            "probe_calls.log",
+            "browser_calls.log",
+        ] {
+            let _ = fs::remove_file(self.state_dir.join(f));
+        }
+    }
+
+    fn read_log_lines(&self, name: &str) -> Vec<String> {
+        let p = self.state_dir.join(name);
+        if !p.exists() {
+            return vec![];
+        }
+        fs::read_to_string(p)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn run_xtask(&self, args: &[&str], extra_env: &[(&str, &str)]) -> std::process::Output {
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let path_env = format!("{}:{orig_path}", self.bin_dir.display());
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        cmd.current_dir(&self.ws)
+            .args(args)
+            .env("PATH", path_env)
+            .env("MOCK_STATE_DIR", &self.state_dir)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("E2E_HEADLESS")
+            .env_remove("E2E_UNDER_XVFB")
+            .env_remove("E2E_USE_HOST_DISPLAY")
+            .env_remove("VK_ICD_FILENAMES")
+            .env_remove("MESA_D3D12_DEFAULT_ADAPTER_NAME")
+            .env_remove("WGPU_BACKEND")
+            .env_remove("QA_SCREENSHOT_DIR");
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        cmd.output().expect("failed to run xtask binary")
+    }
+
+    fn read_results_json(&self) -> serde_json::Value {
+        let p = self.ws.join("target/xtask-reports/results.json");
+        serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    fn read_junit_xml(&self) -> String {
+        fs::read_to_string(self.ws.join("target/xtask-reports/junit.xml")).unwrap()
+    }
+}
+
+#[test]
+fn dag_selection_modes_default_headless_browser_all_opt_in_and_filter_never_broadens() {
+    use xtask::dag::SelectionMode;
+
+    let tmp = TempDir::new("selection_modes");
+    let graph = DagGraph::validate_and_build(build_workspace_dag_nodes(&tmp.path)).unwrap();
+
+    let headless_expected: BTreeSet<String> = ["B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let browser_expected: BTreeSet<String> = [
+        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "B2", "W1", "W2", "W3", "W4", "W5", "W6",
+        "B3", "L1", "L2", "L3",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let all_expected: BTreeSet<String> = [
+        "B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "B2", "W1", "W2", "W3", "W4", "W5", "W6",
+        "W7", "B3", "L1", "L2", "L3", "L4",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    // Bare default == --headless-only => {B1, T1..T7}
+    let bare = graph.select_nodes(&[], SelectionMode::default()).unwrap();
+    let explicit_headless = graph
+        .select_nodes(
+            &[],
+            SelectionMode {
+                browser: false,
+                include_opt_in: false,
+                headless_only: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(bare, headless_expected);
+    assert_eq!(explicit_headless, headless_expected);
+    assert!(!graph.selected_requires_browser(&bare));
+    assert_eq!(
+        graph.required_capabilities_for(&bare),
+        [Capability::Cargo].into_iter().collect()
+    );
+
+    // --browser => former normal non-opt-in suite
+    let browser = graph
+        .select_nodes(
+            &[],
+            SelectionMode {
+                browser: true,
+                include_opt_in: false,
+                headless_only: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(browser, browser_expected);
+    assert!(graph.selected_requires_browser(&browser));
+
+    // --browser --include-opt-in == --all => all 21 nodes
+    let all_mode = graph
+        .select_nodes(
+            &[],
+            SelectionMode {
+                browser: true,
+                include_opt_in: true,
+                headless_only: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(all_mode, all_expected);
+
+    // --include-opt-in alone remains backward compatible (all non-opt-in + opt-in = all 21 nodes)
+    let opt_in_alone = graph
+        .select_nodes(
+            &[],
+            SelectionMode {
+                browser: false,
+                include_opt_in: true,
+                headless_only: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(opt_in_alone, all_expected);
+    assert!(graph.selected_requires_browser(&opt_in_alone));
+
+    // --headless-only --include-opt-in stays strictly headless-only
+    let headless_with_opt_in = graph
+        .select_nodes(
+            &[],
+            SelectionMode {
+                browser: false,
+                include_opt_in: true,
+                headless_only: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(headless_with_opt_in, headless_expected);
+
+    // Explicit --filter NEVER silently broadens even with --browser or --include-opt-in
+    let filtered = graph
+        .select_nodes(
+            &["W4".to_string()],
+            SelectionMode {
+                browser: true,
+                include_opt_in: true,
+                headless_only: false,
+            },
+        )
+        .unwrap();
+    let w4_closure: BTreeSet<String> = ["B2", "W1", "W4"].into_iter().map(String::from).collect();
+    assert_eq!(filtered, w4_closure);
+
+    let filtered_opt_in = graph
+        .select_nodes(
+            &["W4".to_string()],
+            SelectionMode {
+                browser: false,
+                include_opt_in: true,
+                headless_only: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(filtered_opt_in, w4_closure);
+
+    // Build-only filter B2 does not require browser execution or GPU probe
+    let b2_only = graph
+        .select_nodes(&["B2".to_string()], SelectionMode::default())
+        .unwrap();
+    assert_eq!(b2_only, ["B2".to_string()].into_iter().collect());
+    assert!(!graph.selected_requires_browser(&b2_only));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_bare_test_is_headless_only_no_probe_no_playwright_and_rejects_broadening_conflicts() {
+    let env = MockXtaskEnv::new("cli_bare_headless");
+    // Remove Playwright & probe script entirely — bare `xtask test` must STILL pass!
+    fs::remove_dir_all(env.ws.join("apps/level-editor/e2e/node_modules")).unwrap();
+    fs::remove_file(env.ws.join("apps/level-editor/e2e/probe-hardware.mjs")).unwrap();
+
+    let out = env.run_xtask(&["test"], &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "bare `xtask test` must pass without Playwright/probe: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(env.read_log_lines("probe_calls.log").is_empty());
+    assert!(env.read_log_lines("trunk_calls.log").is_empty());
+    assert!(env.read_log_lines("browser_calls.log").is_empty());
+    let results = env.read_results_json();
+    let executed_ids: BTreeSet<String> = results["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["status"].as_str() != Some("SKIPPED"))
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    let expected: BTreeSet<String> = ["B1", "T1", "T2", "T3", "T4", "T5", "T6", "T7"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(executed_ids, expected);
+
+    // --list never invokes probe, and --include-opt-in alone lists all 21 nodes (matching --all)
+    let list_out = env.run_xtask(&["test", "--browser", "--list"], &[]);
+    assert_eq!(list_out.status.code(), Some(0));
+    assert!(env.read_log_lines("probe_calls.log").is_empty());
+
+    let list_opt_in = env.run_xtask(&["test", "--include-opt-in", "--list"], &[]);
+    assert_eq!(list_opt_in.status.code(), Some(0));
+    let list_opt_in_stdout = String::from_utf8_lossy(&list_opt_in.stdout);
+    assert!(
+        list_opt_in_stdout.contains("Selected for current flags (21):"),
+        "--include-opt-in alone must remain backward compatible and select all 21 nodes; got:\n{list_opt_in_stdout}"
+    );
+    assert!(env.read_log_lines("probe_calls.log").is_empty());
+
+    // Conflicting flags / invalid headless filter exit 2
+    for bad_args in [
+        &["test", "--headless-only", "--browser"][..],
+        &["test", "--headless-only", "--all"][..],
+        &["test", "--all", "--filter", "W4"][..],
+        &["test", "--headless-only", "--filter", "W4"][..],
+    ] {
+        let bad = env.run_xtask(bad_args, &[]);
+        assert_eq!(
+            bad.status.code(),
+            Some(2),
+            "expected exit 2 for {:?}, got {:?}; stderr={}",
+            bad_args,
+            bad.status.code(),
+            String::from_utf8_lossy(&bad.stderr)
+        );
+    }
+}
+
+#[test]
+fn wasm_fingerprint_covers_gpu_policy_mjs_and_ignores_unrelated_runner_changes() {
+    let tmp = TempDir::new("fp_gpu_policy");
+    let ws = &tmp.path;
+    for (rel, content) in [
+        ("Cargo.toml", "[workspace]\n"),
+        ("Cargo.lock", "# lock\n"),
+        (
+            "crates/ui-shell/Cargo.toml",
+            "[package]\nname=\"ui-shell\"\n",
+        ),
+        ("crates/ui-shell/src/lib.rs", "pub fn a() {}\n"),
+        (
+            "crates/ui-shell/src/gpu-policy.mjs",
+            "export const P = 1;\n",
+        ),
+        ("apps/econ-rts/Cargo.toml", "[package]\nname=\"econ-rts\"\n"),
+        ("apps/econ-rts/src/main.rs", "fn main() {}\n"),
+        ("apps/econ-rts/e2e/verify-behavioral.mjs", "// v1\n"),
+        (
+            "apps/level-editor/Cargo.toml",
+            "[package]\nname=\"level-editor\"\n",
+        ),
+        ("apps/level-editor/src/main.rs", "fn main() {}\n"),
+        ("apps/level-editor/e2e/lib/harness.mjs", "// v1\n"),
+        ("apps/level-editor/e2e/probe-hardware.mjs", "// v1\n"),
+        ("tools/xtask/src/cli.rs", "// v1\n"),
+    ] {
+        let p = ws.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, content).unwrap();
+    }
+
+    let econ_cfg = FingerprintConfig::for_target("econ-rts", "dev", &[], "wasm32-unknown-unknown");
+    let ed_cfg =
+        FingerprintConfig::for_target("level-editor", "dev", &[], "wasm32-unknown-unknown");
+
+    let econ_fp1 = compute_build_fingerprint(ws, &econ_cfg).unwrap().hex;
+    let ed_fp1 = compute_build_fingerprint(ws, &ed_cfg).unwrap().hex;
+
+    // Unrelated runner / xtask / e2e script edits MUST NOT invalidate WASM fingerprints
+    fs::write(ws.join("tools/xtask/src/cli.rs"), "// v2 changed\n").unwrap();
+    fs::write(
+        ws.join("apps/level-editor/e2e/lib/harness.mjs"),
+        "// v2 changed\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join("apps/level-editor/e2e/probe-hardware.mjs"),
+        "// v2 changed\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join("apps/econ-rts/e2e/verify-behavioral.mjs"),
+        "// v2 changed\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        compute_build_fingerprint(ws, &econ_cfg).unwrap().hex,
+        econ_fp1,
+        "unrelated runner changes must not invalidate econ-rts WASM fingerprint"
+    );
+    assert_eq!(
+        compute_build_fingerprint(ws, &ed_cfg).unwrap().hex,
+        ed_fp1,
+        "unrelated runner changes must not invalidate level-editor WASM fingerprint"
+    );
+
+    // Editing crates/ui-shell/src/gpu-policy.mjs MUST invalidate BOTH WASM fingerprints
+    fs::write(
+        ws.join("crates/ui-shell/src/gpu-policy.mjs"),
+        "export const P = 2;\n",
+    )
+    .unwrap();
+    assert_ne!(
+        compute_build_fingerprint(ws, &econ_cfg).unwrap().hex,
+        econ_fp1,
+        "crates/ui-shell/src/gpu-policy.mjs must be included in econ-rts WASM fingerprint"
+    );
+    assert_ne!(
+        compute_build_fingerprint(ws, &ed_cfg).unwrap().hex,
+        ed_fp1,
+        "crates/ui-shell/src/gpu-policy.mjs must be included in level-editor WASM fingerprint"
+    );
+}
+
+#[test]
+fn probe_validation_rejects_unverified_incomplete_software_and_strips_unstable_fields() {
+    use xtask::receipt::{parse_and_validate_probe_output, HARDWARE_GPU_REQUIRED_MARKER};
+
+    let valid = serde_json::json!({
+        "schemaVersion": 1,
+        "status": "ok",
+        "marker": HARDWARE_GPU_REQUIRED_MARKER,
+        "gpu": {
+            "vendor": "nvidia",
+            "architecture": "ampere",
+            "device": "0x2484",
+            "description": "NVIDIA GeForce RTX 3070",
+            "isFallbackAdapter": false,
+            "deviceVerified": true
+        },
+        "browser": {
+            "name": "chromium",
+            "channel": "chromium",
+            "version": "134.0.6998.35"
+        },
+        "platform": {
+            "os": "linux",
+            "arch": "x64",
+            "release": "6.6.87.2-microsoft-standard-WSL2",
+            "xvfb": true
+        },
+        "node": {
+            "version": "v22.10.0"
+        },
+        "launchOptions": {
+            "headless": false,
+            "channel": "chromium",
+            "args": ["--enable-unsafe-webgpu", "--renderer-process-limit=1"],
+            "ignoreDefaultArgs": ["--enable-unsafe-swiftshader"]
+        }
+    });
+
+    let parsed = parse_and_validate_probe_output(&valid.to_string()).unwrap();
+    assert_eq!(parsed.report.schema_version, 1);
+    assert_eq!(parsed.report.status, "ok");
+    assert_eq!(parsed.report.marker, HARDWARE_GPU_REQUIRED_MARKER);
+    assert!(parsed.report.platform.xvfb);
+    assert!(!parsed.report.launch_options.headless);
+    assert_eq!(
+        parsed.report.launch_options.ignore_default_args.as_deref(),
+        Some(&["--enable-unsafe-swiftshader".to_string()][..])
+    );
+
+    // Extra unstable fields (display, envOverrides, userAgent) must not leak into report or digest.
+    let mut noisy = valid.clone();
+    noisy["platform"]["display"] = serde_json::json!(":105");
+    noisy["launchOptions"]["envOverrides"] =
+        serde_json::json!({"VK_ICD_FILENAMES": "/home/user/dzn_icd.json"});
+    noisy["browser"]["userAgent"] = serde_json::json!("Mozilla/5.0 Ephemeral");
+    let parsed_noisy = parse_and_validate_probe_output(&noisy.to_string()).unwrap();
+    assert_eq!(parsed_noisy.report, parsed.report);
+    assert_eq!(parsed_noisy.digest, parsed.digest);
+    let serialized = serde_json::to_string(&parsed_noisy.report).unwrap();
+    assert!(!serialized.contains("display"));
+    assert!(!serialized.contains(":105"));
+    assert!(!serialized.contains("envOverrides"));
+    assert!(!serialized.contains("/home/user"));
+
+    // Some empty GPU fields are valid when meaningful hardware evidence remains.
+    let mut partial_gpu = valid.clone();
+    partial_gpu["gpu"]["architecture"] = serde_json::json!("");
+    partial_gpu["gpu"]["device"] = serde_json::json!("");
+    assert!(parse_and_validate_probe_output(&partial_gpu.to_string()).is_ok());
+
+    // Meaningful changes (headless/xvfb, GPU, browser version, args) MUST change digest.
+    let mut headless_variant = valid.clone();
+    headless_variant["platform"]["xvfb"] = serde_json::json!(false);
+    headless_variant["launchOptions"]["headless"] = serde_json::json!(true);
+    let parsed_headless = parse_and_validate_probe_output(&headless_variant.to_string()).unwrap();
+    assert_ne!(parsed_headless.digest, parsed.digest);
+
+    // Fail-closed rejections:
+    let mut cases: Vec<(&str, String)> = vec![
+        ("empty", "".to_string()),
+        ("invalid_json", "{broken".to_string()),
+        ("non_object", "[]".to_string()),
+        ("empty_object", "{}".to_string()),
+        ("unverified_nonempty_object", r#"{"foo":"bar"}"#.to_string()),
+        (
+            "legacy_unverified_json",
+            r#"{"gpu":"Mock Hardware RTX","browser":"chromium 134","node":"v22.10.0","hardware":true}"#
+                .to_string(),
+        ),
+    ];
+
+    let mut push_mut = |label: &'static str, mutate: fn(&mut serde_json::Value)| {
+        let mut v = valid.clone();
+        mutate(&mut v);
+        cases.push((label, v.to_string()));
+    };
+    push_mut("wrong_schema_version", |v| {
+        v["schemaVersion"] = serde_json::json!(2)
+    });
+    push_mut("missing_schema_version", |v| {
+        v.as_object_mut().unwrap().remove("schemaVersion");
+    });
+    push_mut("wrong_status", |v| v["status"] = serde_json::json!("error"));
+    push_mut("wrong_marker", |v| v["marker"] = serde_json::json!("OTHER"));
+    push_mut("missing_marker", |v| {
+        v.as_object_mut().unwrap().remove("marker");
+    });
+    push_mut("fallback_adapter_true", |v| {
+        v["gpu"]["isFallbackAdapter"] = serde_json::json!(true)
+    });
+    push_mut("device_verified_false", |v| {
+        v["gpu"]["deviceVerified"] = serde_json::json!(false)
+    });
+    push_mut("missing_device_verified", |v| {
+        v["gpu"].as_object_mut().unwrap().remove("deviceVerified");
+    });
+    push_mut("all_empty_gpu", |v| {
+        v["gpu"]["vendor"] = serde_json::json!("");
+        v["gpu"]["architecture"] = serde_json::json!("");
+        v["gpu"]["device"] = serde_json::json!("");
+        v["gpu"]["description"] = serde_json::json!("");
+    });
+    push_mut("generic_unknown_gpu", |v| {
+        v["gpu"]["vendor"] = serde_json::json!("unknown");
+        v["gpu"]["architecture"] = serde_json::json!("none");
+        v["gpu"]["device"] = serde_json::json!("n/a");
+        v["gpu"]["description"] = serde_json::json!("generic");
+    });
+    push_mut("software_swiftshader", |v| {
+        v["gpu"]["vendor"] = serde_json::json!("google");
+        v["gpu"]["description"] = serde_json::json!("Google SwiftShader");
+    });
+    push_mut("software_llvmpipe", |v| {
+        v["gpu"]["vendor"] = serde_json::json!("mesa");
+        v["gpu"]["description"] = serde_json::json!("llvmpipe (LLVM 17.0)");
+    });
+    push_mut("software_warp", |v| {
+        v["gpu"]["vendor"] = serde_json::json!("microsoft");
+        v["gpu"]["description"] = serde_json::json!("WARP Adapter");
+    });
+    push_mut("empty_browser_name", |v| {
+        v["browser"]["name"] = serde_json::json!("")
+    });
+    push_mut("empty_browser_version", |v| {
+        v["browser"]["version"] = serde_json::json!("  ")
+    });
+    push_mut("empty_platform_os", |v| {
+        v["platform"]["os"] = serde_json::json!("")
+    });
+    push_mut("empty_platform_arch", |v| {
+        v["platform"]["arch"] = serde_json::json!("unknown")
+    });
+    push_mut("empty_platform_release", |v| {
+        v["platform"]["release"] = serde_json::json!("")
+    });
+    push_mut("missing_platform_xvfb", |v| {
+        v["platform"].as_object_mut().unwrap().remove("xvfb");
+    });
+    push_mut("empty_node_version", |v| {
+        v["node"]["version"] = serde_json::json!("")
+    });
+    push_mut("empty_launch_args", |v| {
+        v["launchOptions"]["args"] = serde_json::json!([])
+    });
+    push_mut("missing_launch_headless", |v| {
+        v["launchOptions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("headless");
+    });
+    push_mut("software_launch_flag", |v| {
+        v["launchOptions"]["args"] = serde_json::json!(["--enable-unsafe-swiftshader"]);
+    });
+
+    for (label, raw) in cases {
+        assert!(
+            parse_and_validate_probe_output(&raw).is_err(),
+            "probe validation must fail closed for case '{label}'"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn browser_pass_receipts_write_hit_interruption_force_failure_invalidation_and_exclusions() {
+    let env = MockXtaskEnv::new("receipts_lifecycle");
+    let receipts_dir = env.ws.join("target/xtask-cache/browser-receipts");
+
+    // 1. Cold run of W4 (closure: B2, W1, W4) under DISPLAY=:99: probe runs ONCE, W1 & W4 write receipts.
+    let out1 = env.run_xtask(
+        &["test", "--filter", "W4", "--no-rebuild"],
+        &[("DISPLAY", ":99")],
+    );
+    assert_eq!(
+        out1.status.code(),
+        Some(0),
+        "cold W4 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert_eq!(env.read_log_lines("probe_calls.log").len(), 1);
+    assert_eq!(env.read_log_lines("trunk_calls.log").len(), 0);
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
+    assert!(receipts_dir.join("W1.json").is_file());
+    assert!(receipts_dir.join("W4.json").is_file());
+    let r1 = env.read_results_json();
+    assert_eq!(r1["receipt_reused_nodes"].as_u64(), Some(0));
+    assert_eq!(r1["hardware_probe"]["schemaVersion"].as_u64(), Some(1));
+    assert_eq!(r1["hardware_probe"]["status"].as_str(), Some("ok"));
+    assert_eq!(
+        r1["hardware_probe"]["marker"].as_str(),
+        Some("HARDWARE_GPU_REQUIRED")
+    );
+    assert_eq!(
+        r1["hardware_probe"]["platform"]["xvfb"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        r1["hardware_probe"]["launchOptions"]["headless"].as_bool(),
+        Some(false)
+    );
+    assert!(r1["hardware_probe"]["platform"].get("display").is_none());
+    assert!(r1["hardware_probe"]["launchOptions"]
+        .get("envOverrides")
+        .is_none());
+
+    // 2. Warm second run under DIFFERENT DISPLAY=:100 AND noisy extra probe fields (display/envOverrides/userAgent):
+    //    probe runs ONCE, ZERO browser launches, both W1 & W4 reuse receipts, report stays free of display/paths!
+    env.clear_logs();
+    env.set_probe_mode("ok_noisy");
+    let out2 = env.run_xtask(
+        &["test", "--filter", "W4", "--no-rebuild"],
+        &[("DISPLAY", ":100")],
+    );
+    assert_eq!(out2.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("probe_calls.log").len(), 1);
+    assert_eq!(
+        env.read_log_lines("browser_calls.log").len(),
+        0,
+        "different DISPLAY (:99 vs :100) and ignored probe display/envOverrides must still hit receipt"
+    );
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(stdout2.contains("PASS(REUSE)"));
+    assert!(stdout2.contains("[receipt-reused]"));
+    assert!(stdout2.contains("receipt_reused_nodes=2"));
+    let r2 = env.read_results_json();
+    assert_eq!(r2["receipt_reused_nodes"].as_u64(), Some(2));
+    assert_eq!(r2["summary_counts"]["RECEIPT_REUSED"].as_u64(), Some(2));
+    let r2_probe_str = r2["hardware_probe"].to_string();
+    assert!(!r2_probe_str.contains("display"));
+    assert!(!r2_probe_str.contains(":101"));
+    assert!(!r2_probe_str.contains("envOverrides"));
+    assert!(!r2_probe_str.contains("/tmp/ephemeral"));
+    for n in r2["nodes"].as_array().unwrap() {
+        let id = n["id"].as_str().unwrap();
+        if id == "W1" || id == "W4" {
+            assert_eq!(n["receipt_reused"].as_bool(), Some(true));
+            assert!(n["receipt_key"].as_str().unwrap().len() == 64);
+        }
+    }
+    let junit2 = env.read_junit_xml();
+    assert!(junit2.contains("name=\"receipt_reused_nodes\" value=\"2\""));
+    assert!(junit2.contains("name=\"execution_mode\" value=\"receipt_reused\""));
+    assert!(junit2.contains("PASS (receipt-reused"));
+    env.set_probe_mode("ok");
+
+    // 3. Interruption / failure recovery across changing Xvfb DISPLAY IDs:
+    //    W3 fails while W1 & W4 hit receipts; W3 writes NO receipt; fixing W3 resumes under
+    //    DISPLAY=:102 with W1/W4 reused and ONLY W3 live, followed by full W1+W3+W4 hit!
+    env.clear_logs();
+    env.set_fail_pattern("picking");
+    let out_fail = env.run_xtask(
+        &["test", "--filter", "W3,W4", "--no-rebuild"],
+        &[("DISPLAY", ":101")],
+    );
+    assert_eq!(out_fail.status.code(), Some(1));
+    assert!(!receipts_dir.join("W3.json").exists());
+    assert!(receipts_dir.join("W4.json").is_file());
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 1);
+
+    env.clear_logs();
+    env.set_fail_pattern("");
+    let out_resume = env.run_xtask(
+        &["test", "--filter", "W3,W4", "--no-rebuild"],
+        &[("DISPLAY", ":102")],
+    );
+    assert_eq!(out_resume.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 1); // ONLY W3 ran live!
+    assert!(receipts_dir.join("W3.json").is_file());
+
+    env.clear_logs();
+    let out_full_hit = env.run_xtask(
+        &["test", "--filter", "W3,W4", "--no-rebuild"],
+        &[("DISPLAY", ":103")],
+    );
+    assert_eq!(out_full_hit.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 0); // Full matching receipt hit!
+    assert_eq!(
+        env.read_results_json()["receipt_reused_nodes"].as_u64(),
+        Some(3)
+    );
+
+    // 4. --force-rerun is independent of --no-rebuild (no trunk build!),
+    //    invalidates old receipts BEFORE execution, so a forced failure leaves no stale pass!
+    env.clear_logs();
+    env.set_fail_pattern("orders");
+    let out_force_fail = env.run_xtask(&["test", "--filter", "W4", "--force-rerun"], &[]);
+    assert_eq!(out_force_fail.status.code(), Some(1));
+    assert_eq!(
+        env.read_log_lines("trunk_calls.log").len(),
+        0,
+        "--force-rerun must NOT force trunk rebuilds"
+    );
+    assert!(
+        !receipts_dir.join("W4.json").exists(),
+        "old W4 receipt must be invalidated before forced run and not retained after failure"
+    );
+    assert!(receipts_dir.join("W1.json").is_file()); // W1 succeeded on the forced run
+
+    // Subsequent normal run MUST execute W4 live (no stale receipt reuse!)
+    env.clear_logs();
+    env.set_fail_pattern("");
+    let out_after_fail = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(out_after_fail.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 1); // W1 reused, W4 live
+
+    // 5. Corrupt & non-PASS receipts are rejected and re-run live
+    env.clear_logs();
+    fs::write(receipts_dir.join("W4.json"), "{not-valid-json").unwrap();
+    let out_corrupt = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(out_corrupt.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 1);
+
+    env.clear_logs();
+    let mut non_pass: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(receipts_dir.join("W4.json")).unwrap()).unwrap();
+    non_pass["status"] = serde_json::Value::String("FAIL".to_string());
+    fs::write(
+        receipts_dir.join("W4.json"),
+        serde_json::to_string(&non_pass).unwrap(),
+    )
+    .unwrap();
+    let out_non_pass = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(out_non_pass.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 1);
+
+    // 6. Fail-closed invalidation on:
+    //    (a) dist bytes modified without updating sidecar
+    env.clear_logs();
+    fs::write(env.ws.join("apps/econ-rts/dist/app.wasm"), "tampered-bytes").unwrap();
+    let out_dist = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(out_dist.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 2); // Both W1 & W4 invalidated!
+
+    //    (b) shared JS harness modified
+    env.clear_logs();
+    fs::write(
+        env.ws.join("apps/level-editor/e2e/lib/harness.mjs"),
+        "export const HARNESS_VERSION = 2;\n",
+    )
+    .unwrap();
+    let out_harness = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(out_harness.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
+
+    //    (c) fresh probe result changed (different GPU, or headless/xvfb switch)
+    env.clear_logs();
+    env.set_probe_mode("gpu2");
+    let out_gpu2 = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(out_gpu2.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
+
+    env.clear_logs();
+    env.set_probe_mode("headless");
+    let out_headless = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(out_headless.status.code(), Some(0));
+    assert_eq!(
+        env.read_log_lines("browser_calls.log").len(),
+        2,
+        "headless/xvfb mode switch must invalidate receipt"
+    );
+    env.set_probe_mode("ok");
+
+    //    (d) Playwright browsers.json version changed
+    env.clear_logs();
+    fs::write(
+        env.ws
+            .join("apps/level-editor/e2e/node_modules/playwright-core/browsers.json"),
+        "{\"browsers\":[{\"name\":\"chromium\",\"revision\":\"1199\"}]}\n",
+    )
+    .unwrap();
+    let out_pw = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(out_pw.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
+
+    //    (e) legitimate GPU/E2E env vars invalidate receipts (E2E_HEADLESS, VK_ICD_FILENAMES)
+    env.clear_logs();
+    let out_env = env.run_xtask(
+        &["test", "--filter", "W4", "--no-rebuild"],
+        &[("E2E_HEADLESS", "0")],
+    );
+    assert_eq!(out_env.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
+
+    env.clear_logs();
+    let out_vk = env.run_xtask(
+        &["test", "--filter", "W4", "--no-rebuild"],
+        &[(
+            "VK_ICD_FILENAMES",
+            "/usr/share/vulkan/icd.d/nvidia_icd.json",
+        )],
+    );
+    assert_eq!(out_vk.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 2);
+
+    //    (f) W2 host lockstep evidence change invalidates W2 receipt (and never runs duplicate cargo lockstep!)
+    env.clear_logs();
+    let out_w2_cold = env.run_xtask(&["test", "--filter", "W2", "--no-rebuild"], &[]);
+    assert_eq!(out_w2_cold.status.code(), Some(0));
+    assert!(receipts_dir.join("W2.json").is_file());
+    assert!(
+        !env.read_log_lines("cargo_calls.log")
+            .iter()
+            .any(|l| l.contains("cargo run") && l.contains("p0_lockstep_hash")),
+        "warm T2 lockstep cache must prevent duplicate p0_lockstep_hash executions"
+    );
+    assert_eq!(
+        env.read_results_json()["p0_lockstep_invocations"].as_u64(),
+        Some(0)
+    );
+
+    env.clear_logs();
+    let out_w2_hit = env.run_xtask(&["test", "--filter", "W2", "--no-rebuild"], &[]);
+    assert_eq!(out_w2_hit.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 0); // W1 + W2 both reused
+
+    env.clear_logs();
+    env.prepare_lockstep_cache("hash_v2_changed");
+    let out_w2_inv = env.run_xtask(&["test", "--filter", "W2", "--no-rebuild"], &[]);
+    assert_eq!(out_w2_inv.status.code(), Some(0));
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 1); // W1 reused, W2 invalidated!
+
+    //    (g) Stale dist fingerprint sidecar fails with exit 4 BEFORE receipt lookup!
+    env.clear_logs();
+    fs::write(
+        env.ws.join("crates/ui-shell/src/gpu-policy.mjs"),
+        "export const GPU_POLICY = 'v2-changed';\n",
+    )
+    .unwrap();
+    let out_stale = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(
+        out_stale.status.code(),
+        Some(4),
+        "stale dist fingerprint must fail closed with exit 4 even with existing receipts"
+    );
+    assert_eq!(env.read_log_lines("browser_calls.log").len(), 0);
+    // Re-warm dists for exclusion checks
+    env.prepare_warm_dist("econ-rts");
+    env.prepare_warm_dist("level-editor");
+
+    // 7. Always-live exclusions: W7 (stress), L4 (visual), and --update NEVER write or reuse receipts!
+    env.clear_logs();
+    let out_w7_1 = env.run_xtask(&["test", "--filter", "W7", "--no-rebuild"], &[]);
+    assert_eq!(out_w7_1.status.code(), Some(0));
+    assert!(!receipts_dir.join("W7.json").exists());
+
+    env.clear_logs();
+    let out_w7_2 = env.run_xtask(&["test", "--filter", "W7", "--no-rebuild"], &[]);
+    assert_eq!(out_w7_2.status.code(), Some(0));
+    assert_eq!(
+        env.read_log_lines("browser_calls.log").len(),
+        1,
+        "W7 must always execute live (W1 reused, W7 live)"
+    );
+    assert!(!receipts_dir.join("W7.json").exists());
+
+    env.clear_logs();
+    let out_l4_1 = env.run_xtask(&["test", "--filter", "L4", "--no-rebuild"], &[]);
+    assert_eq!(out_l4_1.status.code(), Some(0));
+    assert!(!receipts_dir.join("L4.json").exists());
+
+    env.clear_logs();
+    let out_l4_2 = env.run_xtask(&["test", "--filter", "L4", "--no-rebuild"], &[]);
+    assert_eq!(out_l4_2.status.code(), Some(0));
+    assert_eq!(
+        env.read_log_lines("browser_calls.log").len(),
+        1,
+        "L4 must always execute live (L1 reused, L4 live)"
+    );
+
+    // --update must NOT reuse or write receipts even for L1
+    env.clear_logs();
+    let out_upd = env.run_xtask(&["test", "--filter", "L4", "--no-rebuild", "--update"], &[]);
+    assert_eq!(out_upd.status.code(), Some(0));
+    assert_eq!(
+        env.read_log_lines("browser_calls.log").len(),
+        2,
+        "--update must run all selected browser nodes live without receipt reuse"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_hardware_gpu_fails_closed_before_builds_even_when_valid_receipts_exist() {
+    let env = MockXtaskEnv::new("missing_gpu_with_receipts");
+
+    // First populate valid W1 and W4 receipts under working hardware probe
+    let warm = env.run_xtask(&["test", "--filter", "W4", "--no-rebuild"], &[]);
+    assert_eq!(warm.status.code(), Some(0));
+    assert!(env
+        .ws
+        .join("target/xtask-cache/browser-receipts/W4.json")
+        .is_file());
+
+    // Make econ-rts source stale so B2 WOULD invoke `trunk build` if builds ran!
+    fs::write(
+        env.ws.join("apps/econ-rts/src/main.rs"),
+        "fn main() { /* stale */ }\n",
+    )
+    .unwrap();
+    env.clear_logs();
+    env.set_probe_mode("missing_gpu");
+
+    // Probe must run ONCE before builds and before receipts, fail closed with exit 3!
+    let fail = env.run_xtask(&["test", "--filter", "W4"], &[]);
+    assert_eq!(
+        fail.status.code(),
+        Some(3),
+        "missing hardware GPU must exit 3 (CapabilityUnavailable); stderr={}",
+        String::from_utf8_lossy(&fail.stderr)
+    );
+    assert_eq!(env.read_log_lines("probe_calls.log").len(), 1);
+    assert_eq!(
+        env.read_log_lines("trunk_calls.log").len(),
+        0,
+        "expensive WASM builds MUST NOT run when hardware GPU probe fails"
+    );
+    assert_eq!(
+        env.read_log_lines("browser_calls.log").len(),
+        0,
+        "browser nodes MUST NOT execute when hardware GPU probe fails"
+    );
+    let stderr = String::from_utf8_lossy(&fail.stderr);
+    assert!(stderr.contains("HARDWARE_GPU_REQUIRED"));
+
+    let results = env.read_results_json();
+    let results_raw = serde_json::to_string(&results).unwrap();
+    assert!(
+        !results_raw.contains(&env.ws.display().to_string()),
+        "results.json must not leak absolute workspace/home path"
+    );
+    assert_eq!(results["exit_code"].as_i64(), Some(3));
+    assert_eq!(results["receipt_reused_nodes"].as_u64(), Some(0));
+    assert_eq!(
+        results["summary_counts"]
+            .get("PASS")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        0,
+        "no node may PASS via receipt reuse when hardware GPU is unavailable"
+    );
+    for n in results["nodes"].as_array().unwrap() {
+        assert!(!n["receipt_reused"].as_bool().unwrap_or(false));
+        let id = n["id"].as_str().unwrap();
+        if id == "W1" || id == "W4" {
+            assert_eq!(n["status"].as_str(), Some("UNAVAILABLE"));
+        } else if id == "B2" {
+            assert_eq!(n["status"].as_str(), Some("BLOCKED"));
+            assert_eq!(n["root_cause_node_id"].as_str(), Some("hardware_gpu_probe"));
+        }
+    }
+    let junit = env.read_junit_xml();
+    assert!(junit.contains("<error "));
+    assert!(junit.contains("HARDWARE_GPU_REQUIRED"));
+
+    // Invalid / empty / unverified / legacy / incomplete / software probe JSON must ALSO fail closed with exit 3!
+    for bad_mode in [
+        "invalid_json",
+        "empty",
+        "unverified_obj",
+        "legacy_json",
+        "unverified_device",
+        "incomplete_browser",
+        "software",
+    ] {
+        env.clear_logs();
+        env.set_probe_mode(bad_mode);
+        let out = env.run_xtask(&["test", "--filter", "W4"], &[]);
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "probe mode `{bad_mode}` must fail closed with exit 3"
+        );
+        assert_eq!(env.read_log_lines("trunk_calls.log").len(), 0);
+        assert_eq!(env.read_log_lines("browser_calls.log").len(), 0);
+    }
+
+    // Probe watchdog timeout must fail closed with exit 5!
+    env.clear_logs();
+    env.set_probe_mode("timeout");
+    let out_timeout = env.run_xtask(&["test", "--filter", "W4", "--timeout-secs", "1"], &[]);
+    assert_eq!(
+        out_timeout.status.code(),
+        Some(5),
+        "probe timeout must exit 5 (Timeout)"
+    );
+    assert_eq!(env.read_log_lines("trunk_calls.log").len(), 0);
+}
+
+#[test]
+fn timing_deltas_never_treat_receipt_reuse_as_live() {
+    use xtask::report::{
+        compute_timing_deltas, ComparisonBaseline, HistoricalScopeBaseline, ResultsJson,
+    };
+
+    let mk_node = |id: &str, dur_ms: u64, reused: bool| xtask::dag::NodeReport {
+        id: id.to_string(),
+        aliases: vec![],
+        description: id.to_string(),
+        deps: vec![],
+        status: NodeStatus::Pass,
+        duration_ms: dur_ms,
+        cache_hit: if reused {
+            CacheFlag::Warm
+        } else {
+            CacheFlag::Cold
+        },
+        receipt_reused: reused,
+        receipt_key: reused.then(|| "a".repeat(64)),
+        build_fingerprint: None,
+        root_cause_node_id: None,
+        failure_reason: None,
+        stdout_tail: String::new(),
+        stderr_tail: String::new(),
+        diagnostic_bundle_path: None,
+        started_ms: Some(0),
+        finished_ms: Some(dur_ms),
+        failure_kind: None,
+    };
+
+    let current = ResultsJson {
+        schema_version: 2,
+        timestamp_epoch_secs: 1000,
+        exit_code: 0,
+        total_duration_ms: 105,
+        build_fingerprints: BTreeMap::new(),
+        p0_lockstep_invocations: 0,
+        trunk_build_invocations: 0,
+        receipt_reused_nodes: 1,
+        hardware_probe: None,
+        summary_counts: BTreeMap::new(),
+        nodes: vec![mk_node("B2", 100, false), mk_node("W4", 5, true)],
+        timing_deltas: vec![],
+        isolation: None,
+    };
+
+    let prior = ResultsJson {
+        schema_version: 2,
+        timestamp_epoch_secs: 900,
+        exit_code: 0,
+        total_duration_ms: 5100,
+        build_fingerprints: BTreeMap::new(),
+        p0_lockstep_invocations: 0,
+        trunk_build_invocations: 0,
+        receipt_reused_nodes: 0,
+        hardware_probe: None,
+        summary_counts: BTreeMap::new(),
+        nodes: vec![mk_node("B2", 100, false), mk_node("W4", 5000, false)],
+        timing_deltas: vec![],
+        isolation: None,
+    };
+
+    let prior_baseline = ComparisonBaseline::PriorResults(prior);
+    let prior_deltas =
+        compute_timing_deltas(&current, Some((Path::new("prior.json"), &prior_baseline)));
+    assert_eq!(prior_deltas.len(), 1);
+    let prior_cmp = &prior_deltas[0];
+    assert!(!prior_cmp.comparable);
+    assert_eq!(prior_cmp.delta_ms, None);
+    assert!(prior_cmp
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("receipt-reused"));
+    assert_eq!(prior_cmp.node_deltas.len(), 1);
+    assert_eq!(prior_cmp.node_deltas[0].id, "B2");
+
+    let hist_baseline = ComparisonBaseline::HistoricalScope(HistoricalScopeBaseline {
+        schema_version: 1,
+        kind: "historical_scope_baseline".to_string(),
+        baseline_source: "hist.json".to_string(),
+        scope: "scope".to_string(),
+        required_nodes: vec!["B2".to_string(), "W4".to_string()],
+        wall_ms: 5100,
+        note: None,
+    });
+    let hist_deltas =
+        compute_timing_deltas(&current, Some((Path::new("hist.json"), &hist_baseline)));
+    assert_eq!(hist_deltas.len(), 1);
+    let hist_cmp = &hist_deltas[0];
+    assert!(!hist_cmp.comparable);
+    assert_eq!(hist_cmp.delta_ms, None);
+    assert!(hist_cmp
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("receipt-reused"));
 }

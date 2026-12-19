@@ -31,6 +31,7 @@ dioxus = { version = "0.7" }
 futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }
 kernel-input = { path = "../kernel-input" }
 kernel-introspect = { path = "../kernel-introspect" }
+wgpu = { version = "27.0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 bevy = { version = "0.18", default-features = false, features = ["bevy_winit"] }

@@ -8,6 +8,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  HARDWARE_GPU_REQUIRED_MARKER,
+  assertHardwareWebGpu,
   ensureXvfb,
   launchBrowser,
   startServer,
@@ -2181,27 +2183,20 @@ async function main() {
   }
 
   ensureXvfb();
-  const lockstep = options.group ? null : loadNativeLockstepHashes();
   const expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null;
-  const server = await startServer({
-    appDir: APP_DIR,
-    url: options.url,
-    build: options.build,
-    expectedFingerprint,
-  });
-  const queryParams = options.group === 'orders'
-    ? { e2e: '1', e2e_extra_pioneers: '2' }
-    : { e2e: '1' };
-  const targetUrl = withQueryParams(server.url, queryParams);
-
-  let browser;
+  let server = null;
+  let browser = null;
   const cleanup = async () => {
     if (browser) {
       const b = browser;
       browser = null;
       await b.close().catch(() => {});
     }
-    await server.close().catch(() => {});
+    if (server) {
+      const s = server;
+      server = null;
+      await s.close().catch(() => {});
+    }
   };
   process.once('SIGINT', () => {
     cleanup().finally(() => process.exit(130));
@@ -2211,7 +2206,27 @@ async function main() {
   });
 
   try {
-    browser = await launchBrowser();
+    if (options.build) {
+      browser = await launchBrowser();
+      await assertHardwareWebGpu(browser);
+    }
+
+    server = await startServer({
+      appDir: APP_DIR,
+      url: options.url,
+      build: options.build,
+      expectedFingerprint,
+    });
+    const queryParams = options.group === 'orders'
+      ? { e2e: '1', e2e_extra_pioneers: '2' }
+      : { e2e: '1' };
+    const targetUrl = withQueryParams(server.url, queryParams);
+
+    if (!browser) {
+      browser = await launchBrowser();
+      await assertHardwareWebGpu(browser);
+    }
+    const lockstep = options.group ? null : loadNativeLockstepHashes();
     await withWarmContext(browser, VIEWPORT, async (page) => {
       page.setDefaultTimeout(10_000);
       page.setDefaultNavigationTimeout(30_000);
@@ -2308,6 +2323,11 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`[econ-rts-e2e] FAIL: ${err.stack ?? err.message}`);
-  process.exitCode = String(err?.message ?? '').includes('STALE_FINGERPRINT:') ? 4 : 1;
+  const msg = String(err?.message ?? err);
+  console.error(`[econ-rts-e2e] FAIL: ${err.stack ?? msg}`);
+  process.exitCode = msg.includes('STALE_FINGERPRINT:')
+    ? 4
+    : msg.includes(HARDWARE_GPU_REQUIRED_MARKER)
+      ? 3
+      : 1;
 });

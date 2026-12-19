@@ -20,7 +20,7 @@ use std::{
         },
         Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{
@@ -45,10 +45,11 @@ use crate::{
         ComputedFingerprint,
         FingerprintConfig,
     },
-    process::{
-        command_exists,
-        run_command_with_watchdog,
-        CommandSpec,
+    process::{command_exists, run_command_with_watchdog, CommandSpec},
+    receipt::{
+        compute_browser_receipt_key, compute_dist_content_sha256, compute_runner_inputs_sha256,
+        invalidate_receipt, is_receipt_eligible_node, lookup_valid_receipt,
+        persist_pass_receipt_atomic, HardwareProbeResult, ReceiptKeyInputs,
     },
 };
 
@@ -77,68 +78,111 @@ pub struct CapabilitySet {
 
 impl CapabilitySet {
     pub fn probe(workspace_root: &Path) -> Self {
+        let all: BTreeSet<Capability> = [
+            Capability::Cargo,
+            Capability::Trunk,
+            Capability::Wasm32Target,
+            Capability::Node,
+            Capability::Playwright,
+            Capability::WebGpu,
+            Capability::Xvfb,
+        ]
+        .into_iter()
+        .collect();
+        Self::probe_for(workspace_root, &all)
+    }
+
+    /// Probe only the requested capabilities so headless runs (`B1`, `T1`..`T7`)
+    /// never invoke Playwright, WebGPU, wasm32 target, or Trunk checks.
+    pub fn probe_for(workspace_root: &Path, required: &BTreeSet<Capability>) -> Self {
         let mut available = BTreeSet::new();
         let mut reasons = BTreeMap::new();
 
-        if command_exists("cargo") {
-            available.insert(Capability::Cargo);
-        } else {
-            reasons.insert(Capability::Cargo, "cargo not found on PATH".to_string());
+        if required.contains(&Capability::Cargo) {
+            if command_exists("cargo") {
+                available.insert(Capability::Cargo);
+            } else {
+                reasons.insert(Capability::Cargo, "cargo not found on PATH".to_string());
+            }
         }
 
-        if command_exists("trunk") {
-            available.insert(Capability::Trunk);
-        } else {
-            reasons.insert(Capability::Trunk, "trunk not found on PATH".to_string());
+        if required.contains(&Capability::Trunk) {
+            if command_exists("trunk") {
+                available.insert(Capability::Trunk);
+            } else {
+                reasons.insert(Capability::Trunk, "trunk not found on PATH".to_string());
+            }
         }
 
-        let wasm_ok = Command::new("rustc")
-            .args(["--print", "target-libdir", "--target", "wasm32-unknown-unknown"])
-            .output()
-            .ok()
-            .is_some_and(|o| o.status.success() && !o.stdout.is_empty());
-        if wasm_ok {
-            available.insert(Capability::Wasm32Target);
-        } else {
-            reasons.insert(
-                Capability::Wasm32Target,
-                "rustc wasm32-unknown-unknown target stdlib missing".to_string(),
-            );
-        }
-
-        if command_exists("node") {
-            available.insert(Capability::Node);
-        } else {
-            reasons.insert(Capability::Node, "node not found on PATH".to_string());
-        }
-
-        let pw_pkg = workspace_root
-            .join("apps/level-editor/e2e/node_modules/@playwright/test/package.json");
-        if pw_pkg.is_file() {
-            available.insert(Capability::Playwright);
-            available.insert(Capability::WebGpu);
-        } else {
-            reasons.insert(
-                Capability::Playwright,
-                format!("missing {}", pw_pkg.display()),
-            );
-            reasons.insert(
-                Capability::WebGpu,
-                "Playwright/@playwright/test missing for WebGPU launch".to_string(),
-            );
-        }
-
-        if cfg!(target_os = "linux") {
-            if command_exists("xvfb-run") || std::env::var_os("DISPLAY").is_some() {
-                available.insert(Capability::Xvfb);
+        if required.contains(&Capability::Wasm32Target) {
+            let wasm_ok = Command::new("rustc")
+                .args([
+                    "--print",
+                    "target-libdir",
+                    "--target",
+                    "wasm32-unknown-unknown",
+                ])
+                .output()
+                .ok()
+                .is_some_and(|o| o.status.success() && !o.stdout.is_empty());
+            if wasm_ok {
+                available.insert(Capability::Wasm32Target);
             } else {
                 reasons.insert(
-                    Capability::Xvfb,
-                    "neither xvfb-run nor DISPLAY available on Linux".to_string(),
+                    Capability::Wasm32Target,
+                    "rustc wasm32-unknown-unknown target stdlib missing".to_string(),
                 );
             }
-        } else {
-            available.insert(Capability::Xvfb);
+        }
+
+        if required.contains(&Capability::Node) {
+            if command_exists("node") {
+                available.insert(Capability::Node);
+            } else {
+                reasons.insert(Capability::Node, "node not found on PATH".to_string());
+            }
+        }
+
+        if required.contains(&Capability::Playwright) || required.contains(&Capability::WebGpu) {
+            let pw_pkg = workspace_root
+                .join("apps/level-editor/e2e/node_modules/@playwright/test/package.json");
+            if pw_pkg.is_file() {
+                if required.contains(&Capability::Playwright) {
+                    available.insert(Capability::Playwright);
+                }
+                if required.contains(&Capability::WebGpu) {
+                    available.insert(Capability::WebGpu);
+                }
+            } else {
+                if required.contains(&Capability::Playwright) {
+                    reasons.insert(
+                        Capability::Playwright,
+                        "missing apps/level-editor/e2e/node_modules/@playwright/test/package.json"
+                            .to_string(),
+                    );
+                }
+                if required.contains(&Capability::WebGpu) {
+                    reasons.insert(
+                        Capability::WebGpu,
+                        "Playwright/@playwright/test missing for WebGPU launch".to_string(),
+                    );
+                }
+            }
+        }
+
+        if required.contains(&Capability::Xvfb) {
+            if cfg!(target_os = "linux") {
+                if command_exists("xvfb-run") || std::env::var_os("DISPLAY").is_some() {
+                    available.insert(Capability::Xvfb);
+                } else {
+                    reasons.insert(
+                        Capability::Xvfb,
+                        "neither xvfb-run nor DISPLAY available on Linux".to_string(),
+                    );
+                }
+            } else {
+                available.insert(Capability::Xvfb);
+            }
         }
 
         Self { available, reasons }
@@ -637,6 +681,40 @@ pub const W2_DEFAULT_TIMEOUT_SECS: u64 = 600;
 /// can approach or exceed 300s, so `W7` defaults to 600s unless `--timeout-secs` is explicitly passed.
 pub const W7_DEFAULT_TIMEOUT_SECS: u64 = 600;
 
+/// Inline ESM script executed by `W1` (`econ_rts_boot_check`).
+/// Exported as a constant so both execution and `W1` pass receipt keys hash the exact source.
+pub const W1_BOOT_CHECK_SCRIPT: &str = r#"
+import { ensureXvfb, startServer, launchBrowser, verifyBuildFingerprint, withWarmContext } from './apps/level-editor/e2e/lib/harness.mjs';
+import path from 'node:path';
+ensureXvfb();
+const appDir = path.resolve('apps/econ-rts');
+const expected = process.env.CTX_EXPECTED_BUILD_FINGERPRINT;
+const server = await startServer({ appDir, expectedFingerprint: expected });
+let browser;
+try {
+  browser = await launchBrowser();
+  await withWarmContext(browser, { width: 1280, height: 720 }, async (page) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => {
+      if (m.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(m.text())) {
+        errors.push(m.text());
+      }
+    });
+    await page.goto(`${server.url}/?e2e=1`, { waitUntil: 'load', timeout: 30000 });
+    await page.locator('#bevy-canvas').waitFor({ state: 'visible', timeout: 30000 });
+    await page.waitForFunction(() => Boolean(window.__econRtsE2E?.readSnapshot?.()?.build_fingerprint), null, { timeout: 15000 });
+    const snap = await page.evaluate(() => window.__econRtsE2E.readSnapshot());
+    verifyBuildFingerprint(path.join(appDir, 'dist'), expected, snap.build_fingerprint);
+    if (errors.length > 0) throw new Error('Console/page errors: ' + errors.join('; '));
+    console.log('BOOT_OK fingerprint=' + snap.build_fingerprint);
+  });
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  await server.close().catch(() => {});
+}
+"#;
+
 #[derive(Clone, Debug)]
 pub struct RunnerOptions {
     pub workspace_root: PathBuf,
@@ -644,9 +722,11 @@ pub struct RunnerOptions {
     pub features: Vec<String>,
     pub target_triple: String,
     pub no_rebuild: bool,
+    pub force_rerun: bool,
     pub update_baselines: bool,
     pub timeout: Duration,
     pub timeout_explicit: bool,
+    pub hardware_probe: Option<HardwareProbeResult>,
 }
 
 pub struct WorkspaceExecutor {
@@ -655,6 +735,8 @@ pub struct WorkspaceExecutor {
     pub fingerprints: Mutex<BTreeMap<(String, String), ComputedFingerprint>>,
     pub lockstep_cache: Mutex<BTreeMap<String, LockstepCachePayload>>,
     pub built_apps: Mutex<BTreeSet<(String, String)>>,
+    pub dist_hashes: Mutex<BTreeMap<(String, String), String>>,
+    pub runner_hashes: Mutex<BTreeMap<(String, bool), String>>,
     pub p0_lockstep_invocations: AtomicUsize,
     pub trunk_build_invocations: AtomicUsize,
 }
@@ -667,6 +749,8 @@ impl WorkspaceExecutor {
             fingerprints: Mutex::new(BTreeMap::new()),
             lockstep_cache: Mutex::new(BTreeMap::new()),
             built_apps: Mutex::new(BTreeSet::new()),
+            dist_hashes: Mutex::new(BTreeMap::new()),
+            runner_hashes: Mutex::new(BTreeMap::new()),
             p0_lockstep_invocations: AtomicUsize::new(0),
             trunk_build_invocations: AtomicUsize::new(0),
         }
@@ -816,6 +900,8 @@ impl WorkspaceExecutor {
             Ok(out) if out.success() => NodeExecutionResult {
                 status: crate::dag::NodeStatus::Pass,
                 cache_hit,
+                receipt_reused: false,
+                receipt_key: None,
                 build_fingerprint: fp,
                 failure_reason: None,
                 stdout: out.stdout,
@@ -826,7 +912,9 @@ impl WorkspaceExecutor {
                 let combined = format!("{}\n{}", out.stdout, out.stderr);
                 let kind = if combined.contains("STALE_FINGERPRINT:") {
                     NodeFailureKind::StaleFingerprint
-                } else if combined.contains("WebGPU") && combined.contains("unavailable") {
+                } else if combined.contains("HARDWARE_GPU_REQUIRED")
+                    || (combined.contains("WebGPU") && combined.contains("unavailable"))
+                {
                     NodeFailureKind::Unavailable
                 } else {
                     NodeFailureKind::Fail
@@ -875,8 +963,8 @@ impl WorkspaceExecutor {
         if marker.is_file() {
             return NodeExecutionResult::pass(
                 CacheFlag::Warm,
-                Some(fp.hex),
-                format!("B1 warm cache hit ({})", marker.display()),
+                Some(fp.hex.clone()),
+                format!("B1 warm cache hit (target/xtask-cache/b1/{}.ok)", fp.hex),
             );
         }
 
@@ -947,7 +1035,7 @@ impl WorkspaceExecutor {
         if cache_file.is_file() {
             if let Ok(raw) = fs::read_to_string(&cache_file) {
                 if let Ok(payload) = serde_json::from_str::<LockstepCachePayload>(&raw) {
-                    if payload.fingerprint == fp.hex && payload.scenarios.len() >= 3 {
+                    if Self::is_valid_lockstep_payload(&payload, &fp.hex) {
                         self.lockstep_cache
                             .lock()
                             .unwrap()
@@ -1107,13 +1195,94 @@ impl WorkspaceExecutor {
                     res.stderr,
                 );
             }
+            self.dist_hashes
+                .lock()
+                .unwrap()
+                .retain(|(a, _), _| a != app);
         }
         res
     }
 
-    fn run_econ_rts_boot_check(&self) -> NodeExecutionResult {
-        let app_dir = self.opts.workspace_root.join("apps/econ-rts");
-        let fp = match self.fingerprint_for_triple("econ-rts", "wasm32-unknown-unknown") {
+    fn dist_hash_for(&self, app: &str, fp_hex: &str) -> anyhow::Result<String> {
+        let key = (app.to_string(), fp_hex.to_string());
+        if let Some(existing) = self.dist_hashes.lock().unwrap().get(&key) {
+            return Ok(existing.clone());
+        }
+        let app_dir = self.opts.workspace_root.join("apps").join(app);
+        let computed = compute_dist_content_sha256(&app_dir)?;
+        let mut guard = self.dist_hashes.lock().unwrap();
+        Ok(guard.entry(key).or_insert(computed).clone())
+    }
+
+    fn runner_hash_for(&self, app: &str, allow_missing_app_e2e: bool) -> anyhow::Result<String> {
+        let key = (app.to_string(), allow_missing_app_e2e);
+        if let Some(existing) = self.runner_hashes.lock().unwrap().get(&key) {
+            return Ok(existing.clone());
+        }
+        let computed =
+            compute_runner_inputs_sha256(&self.opts.workspace_root, app, allow_missing_app_e2e)?;
+        let mut guard = self.runner_hashes.lock().unwrap();
+        Ok(guard.entry(key).or_insert(computed).clone())
+    }
+
+    fn is_valid_lockstep_payload(payload: &LockstepCachePayload, expected_fp: &str) -> bool {
+        payload.schema_version == 1
+            && payload.fingerprint == expected_fp
+            && payload.scenarios.len() >= 3
+    }
+
+    fn load_w2_lockstep_evidence(&self) -> Option<(String, LockstepCachePayload)> {
+        let sim_fp = self.fingerprint_for("sim-core").ok()?;
+        {
+            let guard = self.lockstep_cache.lock().unwrap();
+            if let Some(payload) = guard
+                .get(&sim_fp.hex)
+                .filter(|p| Self::is_valid_lockstep_payload(p, &sim_fp.hex))
+            {
+                return Some((sim_fp.hex, payload.clone()));
+            }
+        }
+        let cache_file = self
+            .opts
+            .workspace_root
+            .join("target/xtask-cache/lockstep")
+            .join(format!("{}.json", sim_fp.hex));
+        let raw = fs::read_to_string(&cache_file).ok()?;
+        let payload: LockstepCachePayload = serde_json::from_str(&raw).ok()?;
+        if Self::is_valid_lockstep_payload(&payload, &sim_fp.hex) {
+            self.lockstep_cache
+                .lock()
+                .unwrap()
+                .insert(sim_fp.hex.clone(), payload.clone());
+            Some((sim_fp.hex, payload))
+        } else {
+            None
+        }
+    }
+
+    fn run_browser_node(
+        &self,
+        node_id: &str,
+        app: &str,
+        args: Vec<String>,
+        inline_script: Option<&str>,
+    ) -> NodeExecutionResult {
+        // 1. Fail closed if the fresh hardware GPU probe did not succeed in this run.
+        let Some(ref probe) = self.opts.hardware_probe else {
+            return NodeExecutionResult::fail(
+                NodeFailureKind::Unavailable,
+                format!(
+                    "HARDWARE_GPU_REQUIRED: hardware GPU probe did not succeed before browser node '{node_id}'"
+                ),
+                None,
+                String::new(),
+                String::new(),
+            );
+        };
+
+        // 2. Preserve build/dist staleness checks BEFORE any receipt lookup or launch.
+        let app_dir = self.opts.workspace_root.join("apps").join(app);
+        let fp = match self.fingerprint_for_triple(app, "wasm32-unknown-unknown") {
             Ok(f) => f,
             Err(e) => {
                 return NodeExecutionResult::fail(
@@ -1136,54 +1305,101 @@ impl WorkspaceExecutor {
             );
         }
 
-        let script = r#"
-import { ensureXvfb, startServer, launchBrowser, verifyBuildFingerprint, withWarmContext } from './apps/level-editor/e2e/lib/harness.mjs';
-import path from 'node:path';
-ensureXvfb();
-const appDir = path.resolve('apps/econ-rts');
-const expected = process.env.CTX_EXPECTED_BUILD_FINGERPRINT;
-const server = await startServer({ appDir, expectedFingerprint: expected });
-let browser;
-try {
-  browser = await launchBrowser();
-  await withWarmContext(browser, { width: 1280, height: 720 }, async (page) => {
-    const errors = [];
-    page.on('pageerror', (e) => errors.push(e.message));
-    page.on('console', (m) => {
-      if (m.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(m.text())) {
-        errors.push(m.text());
-      }
-    });
-    await page.goto(`${server.url}/?e2e=1`, { waitUntil: 'load', timeout: 30000 });
-    await page.locator('#bevy-canvas').waitFor({ state: 'visible', timeout: 30000 });
-    await page.waitForFunction(() => Boolean(window.__econRtsE2E?.readSnapshot?.()?.build_fingerprint), null, { timeout: 15000 });
-    const snap = await page.evaluate(() => window.__econRtsE2E.readSnapshot());
-    verifyBuildFingerprint(path.join(appDir, 'dist'), expected, snap.build_fingerprint);
-    if (errors.length > 0) throw new Error('Console/page errors: ' + errors.join('; '));
-    console.log('BOOT_OK fingerprint=' + snap.build_fingerprint);
-  });
-} finally {
-  if (browser) await browser.close().catch(() => {});
-  await server.close().catch(() => {});
-}
-"#;
-        let node_timeout = self.timeout_for_node("W1");
-        let mut env = BTreeMap::new();
-        env.insert("CTX_EXPECTED_BUILD_FINGERPRINT".to_string(), fp.hex.clone());
-        let args = vec![
-            "--input-type=module".to_string(),
-            "-e".to_string(),
-            script.to_string(),
-        ];
-        self.exec_command_with_timeout(
+        let (env, _, node_timeout) = self.browser_node_env(node_id);
+        let receipts_allowed = is_receipt_eligible_node(node_id) && !self.opts.update_baselines;
+
+        if !receipts_allowed {
+            return self.exec_command_with_timeout(
+                "node",
+                &args,
+                &self.opts.workspace_root,
+                env,
+                Some(fp.hex),
+                CacheFlag::None,
+                node_timeout,
+            );
+        }
+
+        // 3. Compute versioned fail-closed receipt key (reusing per-invocation dist & runner digests).
+        let w2_evidence = if node_id == "W2" {
+            self.load_w2_lockstep_evidence()
+        } else {
+            None
+        };
+        let computed_key = self.dist_hash_for(app, &fp.hex).and_then(|dist_sha| {
+            let runner_sha = self.runner_hash_for(app, node_id == "W1")?;
+            let w2_ref = w2_evidence
+                .as_ref()
+                .map(|(fp_hex, payload)| (fp_hex.as_str(), payload));
+            compute_browser_receipt_key(&ReceiptKeyInputs {
+                node_id,
+                app,
+                program: "node",
+                args: &args,
+                inline_script,
+                profile: &self.opts.profile,
+                features: &self.opts.features,
+                host_target_triple: &self.opts.target_triple,
+                node_timeout_ms: node_timeout.as_millis() as u64,
+                build_fingerprint: &fp.hex,
+                dist_content_sha256: &dist_sha,
+                runner_inputs_sha256: &runner_sha,
+                node_env: &env,
+                probe,
+                w2_lockstep_evidence: w2_ref,
+            })
+        });
+
+        // 4. Check for a verified receipt hit unless `--force-rerun` is set.
+        if !self.opts.force_rerun {
+            if let Ok(ref key) = computed_key {
+                if let Some(hit) = lookup_valid_receipt(&self.opts.workspace_root, key) {
+                    return NodeExecutionResult::pass_receipt_reused(
+                        Some(fp.hex),
+                        hit.receipt_key.clone(),
+                        format!(
+                            "RECEIPT_REUSED node={} key={} passed_at={} original_duration_ms={}",
+                            node_id,
+                            hit.receipt_key,
+                            hit.passed_at_epoch_secs,
+                            hit.original_duration_ms
+                        ),
+                    );
+                }
+            }
+        }
+
+        // 5. Invalidate any prior/stale/corrupt/forced receipt BEFORE fresh live execution.
+        invalidate_receipt(&self.opts.workspace_root, node_id);
+
+        let live_start = Instant::now();
+        let res = self.exec_command_with_timeout(
             "node",
             &args,
             &self.opts.workspace_root,
             env,
             Some(fp.hex),
-            CacheFlag::None,
+            CacheFlag::Cold,
             node_timeout,
-        )
+        );
+        let live_dur_ms = live_start.elapsed().as_millis() as u64;
+
+        // 6. Persist atomically IMMEDIATELY on PASS only (never on fail/timeout/unavailable).
+        if res.status == crate::dag::NodeStatus::Pass {
+            if let Ok(ref key) = computed_key {
+                let _ = persist_pass_receipt_atomic(&self.opts.workspace_root, key, live_dur_ms);
+            }
+        }
+        res
+    }
+
+    fn run_econ_rts_boot_check(&self) -> NodeExecutionResult {
+        let args = vec![
+            "--input-type=module".to_string(),
+            "-e".to_string(),
+            W1_BOOT_CHECK_SCRIPT.to_string(),
+        ];
+        self.run_browser_node("W1", "econ-rts", args, Some(W1_BOOT_CHECK_SCRIPT))
     }
 }
 
@@ -1283,7 +1499,6 @@ impl NodeExecutor for WorkspaceExecutor {
             "B2" => self.run_wasm_build("econ-rts"),
             "W1" => self.run_econ_rts_boot_check(),
             "W2" | "W3" | "W4" | "W5" | "W6" | "W7" => {
-                let (env, fp, node_timeout) = self.browser_node_env(&node.id);
                 let mut args = vec!["apps/econ-rts/e2e/verify-behavioral.mjs".to_string()];
                 let group = match node.id.as_str() {
                     "W3" => Some("picking"),
@@ -1297,19 +1512,10 @@ impl NodeExecutor for WorkspaceExecutor {
                     args.push("--group".to_string());
                     args.push(g.to_string());
                 }
-                self.exec_command_with_timeout(
-                    "node",
-                    &args,
-                    &self.opts.workspace_root,
-                    env,
-                    fp,
-                    CacheFlag::None,
-                    node_timeout,
-                )
+                self.run_browser_node(&node.id, "econ-rts", args, None)
             }
             "B3" => self.run_wasm_build("level-editor"),
             "L1" | "L2" | "L3" => {
-                let (env, fp, node_timeout) = self.browser_node_env(&node.id);
                 let only = match node.id.as_str() {
                     "L1" => "T1",
                     "L2" => "T2,T7,T8,T9,T10",
@@ -1321,33 +1527,14 @@ impl NodeExecutor for WorkspaceExecutor {
                     "--only".to_string(),
                     only.to_string(),
                 ];
-                self.exec_command_with_timeout(
-                    "node",
-                    &args,
-                    &self.opts.workspace_root,
-                    env,
-                    fp,
-                    CacheFlag::None,
-                    node_timeout,
-                )
+                self.run_browser_node(&node.id, "level-editor", args, None)
             }
             "L4" => {
-                let (env, fp, node_timeout) = self.browser_node_env(&node.id);
-                let mut args = vec![
-                    "apps/level-editor/e2e/verify-visual-baseline.mjs".to_string(),
-                ];
+                let mut args = vec!["apps/level-editor/e2e/verify-visual-baseline.mjs".to_string()];
                 if self.opts.update_baselines {
                     args.push("--update".to_string());
                 }
-                self.exec_command_with_timeout(
-                    "node",
-                    &args,
-                    &self.opts.workspace_root,
-                    env,
-                    fp,
-                    CacheFlag::None,
-                    node_timeout,
-                )
+                self.run_browser_node("L4", "level-editor", args, None)
             }
             other => NodeExecutionResult::fail(
                 NodeFailureKind::Fail,

@@ -31,6 +31,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  HARDWARE_GPU_REQUIRED_MARKER,
+  assertHardwareWebGpu,
   ensureXvfb,
   launchBrowser,
   startServer,
@@ -153,10 +155,12 @@ function fail(message, code = null) {
     code ??
     (text.includes('STALE_FINGERPRINT:')
       ? 4
-      : text.includes('INVALID_CLI:')
-        ? 2
-        : 1);
-  if (inferred === 4 || !process.exitCode) {
+      : text.includes(HARDWARE_GPU_REQUIRED_MARKER)
+        ? 3
+        : text.includes('INVALID_CLI:')
+          ? 2
+          : 1);
+  if (inferred === 4 || inferred === 3 || !process.exitCode) {
     process.exitCode = inferred;
   }
 }
@@ -459,40 +463,19 @@ async function main() {
   mkdirSync(BASELINE_DIR, { recursive: true });
 
   const expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null;
-  let server;
-  try {
-    server = await startServer({
-      appDir: SANDBOX_APP_DIR,
-      url,
-      build,
-      expectedFingerprint,
-    });
-  } catch (err) {
-    fail(err.message);
-    return;
-  }
-  const targetParsed = new URL(server.url);
-  for (const key of ['e2e', 'render_scale', 'shadows', 'reflections']) {
-    targetParsed.searchParams.delete(key);
-  }
-  // Keep e2e=1 strictly before render overrides: the WASM query parser evaluates
-  // params left-to-right, where e2e=1 enables readSnapshot() and steps down
-  // VoxelRenderSettings (render_scale=0.25, shadow/reflection rays off), so
-  // trailing render_scale=1&shadows=1&reflections=1 restore production visual parity.
-  targetParsed.searchParams.set('e2e', '1');
-  targetParsed.searchParams.set('render_scale', '1');
-  targetParsed.searchParams.set('shadows', '1');
-  targetParsed.searchParams.set('reflections', '1');
-  const targetUrl = targetParsed.toString();
-
-  let browser;
+  let server = null;
+  let browser = null;
   const cleanup = async () => {
     if (browser) {
       const b = browser;
       browser = null;
       await b.close().catch(() => {});
     }
-    await server.close().catch(() => {});
+    if (server) {
+      const s = server;
+      server = null;
+      await s.close().catch(() => {});
+    }
   };
   process.once('SIGINT', () => {
     cleanup().finally(() => process.exit(130));
@@ -502,13 +485,63 @@ async function main() {
   });
 
   try {
+    if (build) {
+      try {
+        browser = await launchBrowser();
+      } catch (err) {
+        fail(
+          `failed to launch Chromium (run "npm ci && npx playwright install chromium" in ${__dirname}): ${err.message}`,
+        );
+        return;
+      }
+      try {
+        await assertHardwareWebGpu(browser);
+      } catch (err) {
+        fail(err?.message ?? String(err), 3);
+        return;
+      }
+    }
+
     try {
-      browser = await launchBrowser();
+      server = await startServer({
+        appDir: SANDBOX_APP_DIR,
+        url,
+        build,
+        expectedFingerprint,
+      });
     } catch (err) {
-      fail(
-        `failed to launch Chromium (run "npm ci && npx playwright install chromium" in ${__dirname}): ${err.message}`,
-      );
+      fail(err.message);
       return;
+    }
+    const targetParsed = new URL(server.url);
+    for (const key of ['e2e', 'render_scale', 'shadows', 'reflections']) {
+      targetParsed.searchParams.delete(key);
+    }
+    // Keep e2e=1 strictly before render overrides: the WASM query parser evaluates
+    // params left-to-right, where e2e=1 enables readSnapshot() and steps down
+    // VoxelRenderSettings (render_scale=0.25, shadow/reflection rays off), so
+    // trailing render_scale=1&shadows=1&reflections=1 restore production visual parity.
+    targetParsed.searchParams.set('e2e', '1');
+    targetParsed.searchParams.set('render_scale', '1');
+    targetParsed.searchParams.set('shadows', '1');
+    targetParsed.searchParams.set('reflections', '1');
+    const targetUrl = targetParsed.toString();
+
+    if (!browser) {
+      try {
+        browser = await launchBrowser();
+      } catch (err) {
+        fail(
+          `failed to launch Chromium (run "npm ci && npx playwright install chromium" in ${__dirname}): ${err.message}`,
+        );
+        return;
+      }
+      try {
+        await assertHardwareWebGpu(browser);
+      } catch (err) {
+        fail(err?.message ?? String(err), 3);
+        return;
+      }
     }
 
     await withWarmContext(browser, VIEWPORT, async (page) => {

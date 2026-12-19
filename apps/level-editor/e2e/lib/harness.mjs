@@ -9,6 +9,23 @@ import { spawnSync } from 'node:child_process';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import {
+  HARDWARE_GPU_REQUIRED_MARKER,
+  classifyWebGpuAdapter,
+  evaluateWebGpuAdapter,
+  formatHardwareGpuError,
+  installWebGpuHardwareGuard,
+} from '../../../../crates/ui-shell/src/gpu-policy.mjs';
+
+export {
+  HARDWARE_GPU_REQUIRED_MARKER,
+  classifyWebGpuAdapter,
+  evaluateWebGpuAdapter,
+  formatHardwareGpuError,
+  installWebGpuHardwareGuard,
+};
+
+const verifiedBrowsers = new WeakMap();
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -233,22 +250,233 @@ export async function startServer({
 }
 
 /**
- * Launch Playwright Chromium configured for WebGPU with reduced process fan-out.
+ * Hardware-only Playwright Chromium launch options using the user's environment
+ * (never forces vendor/driver overrides, --ignore-gpu-blocklist, SwiftShader,
+ * or software WebGPU fallbacks).
+ */
+export function getBrowserLaunchOptions(baseEnv = process.env) {
+  const headless =
+    baseEnv.E2E_HEADLESS === '1' ||
+    (process.platform === 'linux' && !baseEnv.DISPLAY);
+  return {
+    headless,
+    channel: 'chromium',
+    args: ['--enable-unsafe-webgpu', '--renderer-process-limit=1'],
+    // Playwright injects `--enable-unsafe-swiftshader` by default in headless mode.
+    // Strip it so Chromium never silently enables software WebGPU fallback.
+    ignoreDefaultArgs: ['--enable-unsafe-swiftshader'],
+  };
+}
+
+/**
+ * Launch Playwright Chromium configured for hardware-only WebGPU with reduced process fan-out.
  */
 export async function launchBrowser() {
   const { chromium } = await import('@playwright/test');
-  const useHeadless =
-    process.env.E2E_HEADLESS === '1' ||
-    (process.platform === 'linux' && !process.env.DISPLAY);
-  return chromium.launch({
-    headless: useHeadless,
-    channel: 'chromium',
-    args: [
-      '--enable-unsafe-webgpu',
-      '--ignore-gpu-blocklist',
-      '--renderer-process-limit=1',
-    ],
+  return chromium.launch(getBrowserLaunchOptions());
+}
+
+function normalizeHardwareGpuError(err) {
+  const raw = err?.message ?? String(err);
+  const idx = raw.indexOf(HARDWARE_GPU_REQUIRED_MARKER);
+  if (idx >= 0) {
+    const line = raw.slice(idx).split(/\r?\n/)[0].trim();
+    return new Error(line);
+  }
+  return new Error(formatHardwareGpuError(raw));
+}
+
+/**
+ * Start a minimal ephemeral loopback HTTP server so WebGPU can be probed in a
+ * secure loopback context (`http://127.0.0.1:<port>/`) without WASM `dist/`.
+ */
+export async function startLoopbackProbeServer() {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/favicon.ico') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache',
+    });
+    res.end('<!doctype html><html><head><title>gpu-probe</title></head><body>gpu-probe</body></html>');
   });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+
+  const addr = server.address();
+  return {
+    url: `http://127.0.0.1:${addr.port}/`,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve());
+      }),
+  };
+}
+
+/**
+ * Probe WebGPU hardware availability and device creation on an already-navigated
+ * secure loopback `Page` by reading adapter metadata in the browser, classifying
+ * it in Node with `classifyWebGpuAdapter` before requesting a device, and then
+ * verifying `adapter.requestDevice()`.
+ */
+export async function probePageHardwareWebGpu(page) {
+  const ADAPTER_SYM = 'context_editor.probe_adapter';
+  try {
+    const pre = await page.evaluate(async (symName) => {
+      if (!window.isSecureContext) {
+        throw new Error('HARDWARE_GPU_REQUIRED: WebGPU probe requires a secure loopback context.');
+      }
+      const gpu = navigator.gpu;
+      if (!gpu || typeof gpu.requestAdapter !== 'function') {
+        throw new Error(
+          'HARDWARE_GPU_REQUIRED: WebGPU (navigator.gpu.requestAdapter) is unavailable in this browser. A hardware WebGPU GPU is required.',
+        );
+      }
+
+      const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter || typeof adapter !== 'object') {
+        return { hasAdapter: false, isFallbackAdapter: undefined, info: null };
+      }
+
+      let info = adapter.info;
+      if ((!info || typeof info !== 'object') && typeof adapter.requestAdapterInfo === 'function') {
+        try {
+          info = await adapter.requestAdapterInfo();
+        } catch {
+          info = null;
+        }
+      }
+
+      globalThis[Symbol.for(symName)] = adapter;
+      return {
+        hasAdapter: true,
+        isFallbackAdapter: adapter.isFallbackAdapter,
+        info:
+          info && typeof info === 'object'
+            ? {
+                vendor: info.vendor,
+                architecture: info.architecture,
+                device: info.device,
+                description: info.description,
+                isFallbackAdapter: info.isFallbackAdapter,
+              }
+            : null,
+      };
+    }, ADAPTER_SYM);
+
+    const adapterStub = pre?.hasAdapter
+      ? { isFallbackAdapter: pre.isFallbackAdapter }
+      : null;
+    const verdict = classifyWebGpuAdapter(adapterStub, pre?.info ?? null, {
+      powerPreference: 'high-performance',
+    });
+    if (!verdict.allowed) {
+      throw new Error(formatHardwareGpuError(verdict.reason));
+    }
+
+    const dev = await page.evaluate(async (symName) => {
+      const sym = Symbol.for(symName);
+      const adapter = globalThis[sym];
+      delete globalThis[sym];
+      if (!adapter || typeof adapter.requestDevice !== 'function') {
+        throw new Error('HARDWARE_GPU_REQUIRED: WebGPU adapter is missing requestDevice().');
+      }
+
+      let device;
+      try {
+        device = await adapter.requestDevice();
+      } catch (err) {
+        throw new Error(
+          `HARDWARE_GPU_REQUIRED: WebGPU adapter.requestDevice() failed: ${err?.message ?? String(err)}`,
+        );
+      }
+      if (!device || typeof device !== 'object') {
+        throw new Error('HARDWARE_GPU_REQUIRED: WebGPU adapter.requestDevice() returned no GPUDevice.');
+      }
+      try {
+        device.destroy?.();
+      } catch {}
+      return { ok: true };
+    }, ADAPTER_SYM);
+
+    if (!dev?.ok) {
+      throw new Error(formatHardwareGpuError('WebGPU hardware probe did not verify GPUDevice.'));
+    }
+
+    return {
+      ok: true,
+      gpu: {
+        ...verdict.summary,
+        isFallbackAdapter: false,
+        deviceVerified: true,
+      },
+    };
+  } catch (err) {
+    await page
+      .evaluate((symName) => {
+        delete globalThis[Symbol.for(symName)];
+      }, ADAPTER_SYM)
+      .catch(() => {});
+    throw normalizeHardwareGpuError(err);
+  }
+}
+
+/**
+ * Probe an already-launched Playwright `Browser` once in a secure loopback context
+ * and verify a hardware WebGPU adapter + device are usable. Caches positive
+ * results per `Browser` instance to avoid duplicate probes/startups.
+ */
+export async function probeBrowserHardwareGpu(browser, options = {}) {
+  if (!options.force && verifiedBrowsers.has(browser)) {
+    return verifiedBrowsers.get(browser);
+  }
+
+  const probeServer = options.probeUrl ? null : await startLoopbackProbeServer();
+  const probeUrl = options.probeUrl || probeServer.url;
+  const context = await browser.newContext({
+    viewport: options.viewport ?? { width: 320, height: 240 },
+  });
+  let rejectRouteFailure;
+  const routeFailurePromise = new Promise((_, reject) => {
+    rejectRouteFailure = reject;
+  });
+  routeFailurePromise.catch(() => {});
+
+  try {
+    await installLoopbackOnlyNetworkGuard(context, rejectRouteFailure);
+    const page = await context.newPage();
+    const probePromise = (async () => {
+      await page.goto(probeUrl, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+      return probePageHardwareWebGpu(page);
+    })();
+    probePromise.catch(() => {});
+    const result = await Promise.race([probePromise, routeFailurePromise]);
+    if (!options.skipCache) {
+      verifiedBrowsers.set(browser, result);
+    }
+    return result;
+  } catch (err) {
+    throw normalizeHardwareGpuError(err);
+  } finally {
+    await context.close().catch(() => {});
+    if (probeServer) {
+      await probeServer.close().catch(() => {});
+    }
+  }
+}
+
+/**
+ * Assert that `browser` has a verified hardware WebGPU adapter & device,
+ * failing promptly with `HARDWARE_GPU_REQUIRED` if missing/fallback/software.
+ */
+export async function assertHardwareWebGpu(browser, options = {}) {
+  return probeBrowserHardwareGpu(browser, options);
 }
 
 const ALLOWED_NON_HTTP_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
@@ -302,9 +530,12 @@ export async function installLoopbackOnlyNetworkGuard(context, onFailure = null)
 /**
  * Reuse an existing Chromium browser instance across multiple isolated scenarios,
  * creating a fresh BrowserContext + Page per scenario so zero cookies, storage,
- * or DOM state bleed across scenarios.
+ * or DOM state bleed across scenarios. Enforces loopback-only network requests
+ * and fail-fast hardware-only WebGPU policy.
  */
 export async function withWarmContext(browser, viewport, fn) {
+  await assertHardwareWebGpu(browser);
+
   const context = await browser.newContext({ viewport });
   let rejectRouteFailure;
   const routeFailurePromise = new Promise((_, reject) => {
@@ -312,12 +543,31 @@ export async function withWarmContext(browser, viewport, fn) {
   });
   routeFailurePromise.catch(() => {});
 
+  let rejectGpuFailure;
+  const gpuFailurePromise = new Promise((_, reject) => {
+    rejectGpuFailure = reject;
+  });
+  gpuFailurePromise.catch(() => {});
+
   try {
     await installLoopbackOnlyNetworkGuard(context, rejectRouteFailure);
     const page = await context.newPage();
+
+    const maybeFailGpu = (text) => {
+      if (typeof text === 'string' && text.includes(HARDWARE_GPU_REQUIRED_MARKER)) {
+        rejectGpuFailure(normalizeHardwareGpuError(text));
+      }
+    };
+    page.on('pageerror', (err) => maybeFailGpu(err?.message ?? String(err)));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        maybeFailGpu(msg.text());
+      }
+    });
+
     const fnPromise = Promise.resolve().then(() => fn(page, context));
     fnPromise.catch(() => {});
-    return await Promise.race([fnPromise, routeFailurePromise]);
+    return await Promise.race([fnPromise, routeFailurePromise, gpuFailurePromise]);
   } finally {
     await context.close().catch(() => {});
   }

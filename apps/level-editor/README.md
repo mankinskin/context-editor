@@ -50,8 +50,9 @@ cargo check --workspace --target wasm32-unknown-unknown
 
 ## Visual verification
 
-From the `context-editor` repository root:
+Requires a hardware WebGPU adapter (software/SwiftShader hosts fail closed with `HARDWARE_GPU_REQUIRED` exit `3`; native and browser hosts require a hardware GPU with zero CPU fallback, while headless Rust tests require no GPU). From the `context-editor` repository root:
 
 ```bash
+node apps/level-editor/e2e/probe-hardware.mjs
 node apps/level-editor/e2e/verify-visual-baseline.mjs
 ```
