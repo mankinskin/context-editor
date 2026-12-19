@@ -622,6 +622,7 @@ fn workspace_executor_fingerprints_keyed_by_target_and_triple_never_alias() {
             no_rebuild: true,
             update_baselines: false,
             timeout: Duration::from_secs(30),
+            timeout_explicit: false,
         },
         CapabilitySet::probe(workspace_root),
     );
@@ -647,4 +648,531 @@ fn workspace_executor_fingerprints_keyed_by_target_and_triple_never_alias() {
     assert!(fp_map.contains_key(&format!("econ-rts@{wasm_triple}")));
     assert!(fp_map.contains_key(&format!("level-editor@{host_triple}")));
     assert!(fp_map.contains_key(&format!("level-editor@{wasm_triple}")));
+}
+
+#[test]
+fn headless_scenario_no_rebuild_does_not_require_browser_dist() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("headless_scenario_no_rebuild");
+    let root = &tmp.path;
+    let app_dir = root.join("apps/econ-rts");
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"apps/econ-rts\"]\n",
+    )
+    .unwrap();
+    fs::write(root.join("Cargo.lock"), "# lock\n").unwrap();
+    fs::write(app_dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    // Stub `cargo` so `--scenario worker_harvest` exercises CLI `--no-rebuild` without touching workspace cargo.
+    let stub_cargo = bin_dir.join("cargo");
+    fs::write(
+        &stub_cargo,
+        "#!/bin/sh\necho 'test result: ok. 1 passed; 0 failed; 0 ignored'\nexit 0\n",
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&stub_cargo).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&stub_cargo, perms).unwrap();
+
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let path_with_stub = format!("{}:{}", bin_dir.display(), orig_path);
+    let exe = env!("CARGO_BIN_EXE_xtask");
+
+    let host_cfg = FingerprintConfig::for_target("econ-rts", "dev", &[], "host");
+    let wasm_cfg =
+        FingerprintConfig::for_target("econ-rts", "dev", &[], "wasm32-unknown-unknown");
+    let host_fp = compute_build_fingerprint(root, &host_cfg).unwrap();
+    let wasm_fp = compute_build_fingerprint(root, &wasm_cfg).unwrap();
+    assert_ne!(host_fp.hex, wasm_fp.hex);
+
+    // 1. With NO apps/econ-rts/dist/ at all, headless host `--scenario worker_harvest --no-rebuild` MUST PASS (exit 0).
+    let report_no_dist = root.join("reports_no_dist");
+    let out_no_dist = Command::new(exe)
+        .current_dir(root)
+        .env("PATH", &path_with_stub)
+        .args([
+            "test",
+            "--scenario",
+            "worker_harvest",
+            "--no-rebuild",
+            "--report-dir",
+        ])
+        .arg(&report_no_dist)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out_no_dist.status.code(),
+        Some(0),
+        "headless host scenario --no-rebuild must not require browser dist/; stdout={}, stderr={}",
+        String::from_utf8_lossy(&out_no_dist.stdout),
+        String::from_utf8_lossy(&out_no_dist.stderr)
+    );
+    let no_dist_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(report_no_dist.join("results.json")).unwrap())
+            .unwrap();
+    assert_eq!(no_dist_json["exit_code"], 0);
+    assert_eq!(no_dist_json["build_fingerprints"]["econ-rts@host"], host_fp.hex);
+    assert!(
+        no_dist_json["build_fingerprints"]
+            .get("econ-rts@wasm32-unknown-unknown")
+            .is_none(),
+        "headless host scenario should not compute browser wasm32 fingerprint"
+    );
+
+    // 2. Even with a stale/host-triple sidecar in apps/econ-rts/dist/, headless host scenario still passes,
+    //    while browser WASM dist verification (`--filter B2 --no-rebuild`) still fails closed with exit 4 + triple mismatch hint.
+    let dist_dir = app_dir.join("dist");
+    fs::create_dir_all(&dist_dir).unwrap();
+    fs::write(dist_dir.join("index.html"), "<html></html>\n").unwrap();
+    write_dist_fingerprint_sidecar(&app_dir, "econ-rts", &host_fp).unwrap();
+
+    let report_stale_dist = root.join("reports_stale_dist");
+    let out_headless_with_stale = Command::new(exe)
+        .current_dir(root)
+        .env("PATH", &path_with_stub)
+        .args([
+            "test",
+            "--scenario",
+            "worker_harvest",
+            "--no-rebuild",
+            "--report-dir",
+        ])
+        .arg(&report_stale_dist)
+        .output()
+        .unwrap();
+    assert_eq!(out_headless_with_stale.status.code(), Some(0));
+
+    let err_msg = verify_dist_fingerprint(&app_dir, &wasm_fp)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_msg.contains("triple mismatch"),
+        "expected triple mismatch diagnostic, got: {err_msg}"
+    );
+    let out_b2_stale = Command::new(exe)
+        .current_dir(root)
+        .args([
+            "test",
+            "--filter",
+            "B2",
+            "--no-rebuild",
+            "--report-dir",
+        ])
+        .arg(root.join("reports_b2_stale"))
+        .output()
+        .unwrap();
+    assert_eq!(out_b2_stale.status.code(), Some(4));
+}
+
+#[test]
+fn timing_deltas_require_explicit_compare_results_and_match_honestly() {
+    use xtask::dag::{
+        DagRunSummary,
+        NodeReport,
+    };
+    use xtask::report::{
+        load_comparison_baseline,
+        write_reports_with_comparison,
+    };
+
+    let tmp = TempDir::new("timing_deltas");
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let hist_path = workspace_root
+        .join("tools/xtask/baselines/pre-migration-level-editor-t1-t10.json");
+    let hist_loaded = load_comparison_baseline(&hist_path).unwrap();
+
+    let mk_report = |id: &str, status: NodeStatus, dur_ms: u64, cache: CacheFlag, s: Option<u64>, f: Option<u64>| NodeReport {
+        id: id.to_string(),
+        aliases: vec![],
+        description: id.to_string(),
+        deps: vec![],
+        status,
+        duration_ms: dur_ms,
+        cache_hit: cache,
+        build_fingerprint: None,
+        root_cause_node_id: None,
+        failure_reason: None,
+        stdout_tail: String::new(),
+        stderr_tail: String::new(),
+        diagnostic_bundle_path: None,
+        started_ms: s,
+        finished_ms: f,
+        failure_kind: None,
+    };
+
+    // 1. Without explicit `--compare-results`, even a full passing [B3, L1, L2, L3] run emits ZERO timing_deltas
+    //    (no hardcoded historical baseline or auto-comparison inside the executable).
+    let le_no_cmp_dir = tmp.path.join("level_editor_no_cmp");
+    let le_summary = DagRunSummary {
+        exit_code: ExitCode::AllPassed,
+        total_duration: Duration::from_millis(60_000),
+        reports: vec![
+            mk_report("B3", NodeStatus::Pass, 10_000, CacheFlag::Cold, Some(0), Some(10_000)),
+            mk_report("L1", NodeStatus::Pass, 5_000, CacheFlag::None, Some(10_000), Some(15_000)),
+            mk_report("W1", NodeStatus::Pass, 4_000, CacheFlag::None, Some(15_000), Some(19_000)),
+            mk_report("L2", NodeStatus::Pass, 21_000, CacheFlag::None, Some(19_000), Some(40_000)),
+            mk_report("L3", NodeStatus::Pass, 20_000, CacheFlag::None, Some(40_000), Some(60_000)),
+        ],
+    };
+    let deltas_none =
+        write_reports_with_comparison(&le_no_cmp_dir, &le_summary, BTreeMap::new(), 0, 1, None, None)
+            .unwrap();
+    assert!(
+        deltas_none.is_empty(),
+        "must not emit any timing_deltas when --compare-results is not provided"
+    );
+
+    // 2. Cold econ-rts [B2, W1, W4] baseline written to prior_dir/results.json
+    let prior_dir = tmp.path.join("prior");
+    let prior_summary = DagRunSummary {
+        exit_code: ExitCode::AllPassed,
+        total_duration: Duration::from_millis(20_000),
+        reports: vec![
+            mk_report("B2", NodeStatus::Pass, 15_000, CacheFlag::Cold, Some(0), Some(15_000)),
+            mk_report("W1", NodeStatus::Pass, 2_000, CacheFlag::None, Some(15_000), Some(17_000)),
+            mk_report("W4", NodeStatus::Pass, 3_000, CacheFlag::None, Some(17_000), Some(20_000)),
+            mk_report("L1", NodeStatus::Skipped, 0, CacheFlag::None, None, None),
+        ],
+    };
+    write_reports(&prior_dir, &prior_summary, BTreeMap::new(), 0, 1, None).unwrap();
+    let prior_path = prior_dir.join("results.json");
+    let prior_loaded = load_comparison_baseline(&prior_path).unwrap();
+
+    // 3. Warm econ-rts [B2, W1, W4]: exact like-scope comparison -> comparable=true, NO fabricated econ baseline.
+    let warm_dir = tmp.path.join("warm");
+    let warm_summary = DagRunSummary {
+        exit_code: ExitCode::AllPassed,
+        total_duration: Duration::from_millis(5_200),
+        reports: vec![
+            mk_report("B2", NodeStatus::Pass, 5, CacheFlag::Warm, Some(0), Some(5)),
+            mk_report("W1", NodeStatus::Pass, 2_100, CacheFlag::None, Some(5), Some(2_105)),
+            mk_report("W4", NodeStatus::Pass, 3_095, CacheFlag::None, Some(2_105), Some(5_200)),
+            mk_report("L1", NodeStatus::Skipped, 0, CacheFlag::None, None, None),
+        ],
+    };
+    let deltas_same = write_reports_with_comparison(
+        &warm_dir,
+        &warm_summary,
+        BTreeMap::new(),
+        0,
+        0,
+        None,
+        Some((&prior_path, &prior_loaded)),
+    )
+    .unwrap();
+    assert_eq!(deltas_same.len(), 1, "must emit exactly one comparison entry");
+    assert!(deltas_same[0].comparable);
+    assert_eq!(deltas_same[0].current_wall_ms, Some(5_200));
+    assert_eq!(deltas_same[0].baseline_wall_ms, Some(20_000));
+    assert_eq!(deltas_same[0].delta_ms, Some(-14_800));
+    assert_eq!(deltas_same[0].node_deltas.len(), 3);
+    assert_eq!(deltas_same[0].node_deltas[0].id, "B2");
+    assert_eq!(deltas_same[0].node_deltas[0].delta_ms, -14_995);
+    assert_eq!(deltas_same[0].node_deltas[0].baseline_cache_hit, CacheFlag::Cold);
+    assert_eq!(deltas_same[0].node_deltas[0].current_cache_hit, CacheFlag::Warm);
+
+    // 4. Mismatched scope [B2, W1, W3] vs prior [B2, W1, W4]: comparable=false, whole-run delta=None, shared PASS nodes only.
+    let mismatch_dir = tmp.path.join("mismatch");
+    let mismatch_summary = DagRunSummary {
+        exit_code: ExitCode::AllPassed,
+        total_duration: Duration::from_millis(4_000),
+        reports: vec![
+            mk_report("B2", NodeStatus::Pass, 5, CacheFlag::Warm, Some(0), Some(5)),
+            mk_report("W1", NodeStatus::Pass, 1_995, CacheFlag::None, Some(5), Some(2_000)),
+            mk_report("W3", NodeStatus::Pass, 2_000, CacheFlag::None, Some(2_000), Some(4_000)),
+        ],
+    };
+    let deltas_mismatch = write_reports_with_comparison(
+        &mismatch_dir,
+        &mismatch_summary,
+        BTreeMap::new(),
+        0,
+        0,
+        None,
+        Some((&prior_path, &prior_loaded)),
+    )
+    .unwrap();
+    assert_eq!(deltas_mismatch.len(), 1);
+    assert!(!deltas_mismatch[0].comparable);
+    assert_eq!(deltas_mismatch[0].current_wall_ms, None);
+    assert_eq!(deltas_mismatch[0].baseline_wall_ms, None);
+    assert_eq!(deltas_mismatch[0].delta_ms, None);
+    assert_eq!(deltas_mismatch[0].node_deltas.len(), 2); // B2, W1 only
+
+    // 5. Explicit historical comparator (`pre-migration-level-editor-t1-t10.json`) against full passing L1..L3:
+    //    measures ONLY {L1, L2, L3} wall-clock (excluding B3 and interleaved W1).
+    let le_hist_dir = tmp.path.join("level_editor_hist");
+    let deltas_le = write_reports_with_comparison(
+        &le_hist_dir,
+        &le_summary,
+        BTreeMap::new(),
+        0,
+        1,
+        None,
+        Some((&hist_path, &hist_loaded)),
+    )
+    .unwrap();
+    assert_eq!(deltas_le.len(), 1);
+    assert_eq!(
+        deltas_le[0].baseline_source,
+        "it3_qa_record:level-editor-T1-T10-prebuilt-dist"
+    );
+    assert_eq!(deltas_le[0].scope, "level-editor:T1-T10(L1,L2,L3)");
+    assert!(deltas_le[0].comparable);
+    // 5_000 + 21_000 + 20_000 = 46_000ms (excludes B3=10s and interleaved W1=4s)
+    assert_eq!(deltas_le[0].current_wall_ms, Some(46_000));
+    assert_eq!(deltas_le[0].baseline_wall_ms, Some(67_300));
+    assert_eq!(deltas_le[0].delta_ms, Some(-21_300));
+    assert!(deltas_le[0].node_deltas.is_empty());
+
+    // 6. Explicit historical comparator against partial/failed L1..L3 or econ-rts-only MUST be non-comparable (no extrapolation).
+    let le_partial_dir = tmp.path.join("level_editor_partial");
+    let le_partial = DagRunSummary {
+        exit_code: ExitCode::TestFailed,
+        total_duration: Duration::from_millis(6_000),
+        reports: vec![
+            mk_report("B3", NodeStatus::Pass, 1_000, CacheFlag::Warm, Some(0), Some(1_000)),
+            mk_report("L1", NodeStatus::Pass, 4_000, CacheFlag::None, Some(1_000), Some(5_000)),
+            mk_report("L2", NodeStatus::Fail, 1_000, CacheFlag::None, Some(5_000), Some(6_000)),
+            mk_report("L3", NodeStatus::Blocked, 0, CacheFlag::None, None, None),
+        ],
+    };
+    let deltas_partial = write_reports_with_comparison(
+        &le_partial_dir,
+        &le_partial,
+        BTreeMap::new(),
+        0,
+        0,
+        None,
+        Some((&hist_path, &hist_loaded)),
+    )
+    .unwrap();
+    assert_eq!(deltas_partial.len(), 1);
+    assert!(!deltas_partial[0].comparable);
+    assert_eq!(deltas_partial[0].current_wall_ms, None);
+    assert_eq!(deltas_partial[0].baseline_wall_ms, None);
+    assert_eq!(deltas_partial[0].delta_ms, None);
+    assert!(deltas_partial[0]
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("L2,L3"));
+
+    let econ_vs_hist_dir = tmp.path.join("econ_vs_hist");
+    let deltas_econ_hist = write_reports_with_comparison(
+        &econ_vs_hist_dir,
+        &warm_summary,
+        BTreeMap::new(),
+        0,
+        0,
+        None,
+        Some((&hist_path, &hist_loaded)),
+    )
+    .unwrap();
+    assert_eq!(deltas_econ_hist.len(), 1);
+    assert!(!deltas_econ_hist[0].comparable);
+    assert_eq!(deltas_econ_hist[0].delta_ms, None);
+
+    // 7. CLI `--compare-results` rejects missing prior file with exit 2, and no `--baseline-results` alias exists.
+    let exe = env!("CARGO_BIN_EXE_xtask");
+    let bad_cmp = Command::new(exe)
+        .current_dir(workspace_root)
+        .args([
+            "test",
+            "--headless-only",
+            "--compare-results",
+            &tmp.path.join("does_not_exist.json").to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_cmp.status.code(), Some(2));
+
+    let removed_alias = Command::new(exe)
+        .current_dir(workspace_root)
+        .args([
+            "test",
+            "--headless-only",
+            "--baseline-results",
+            &prior_path.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(removed_alias.status.code(), Some(2));
+}
+
+#[test]
+fn w2_and_w7_timeouts_default_to_600s_with_explicit_cli_override_and_minimal_env() {
+    use clap::parser::ValueSource;
+    use xtask::cli::build_cli;
+    use xtask::workspace_dag::{
+        CapabilitySet,
+        RunnerOptions,
+        WorkspaceExecutor,
+        W2_DEFAULT_TIMEOUT_SECS,
+        W7_DEFAULT_TIMEOUT_SECS,
+    };
+
+    assert_eq!(
+        W2_DEFAULT_TIMEOUT_SECS, 600,
+        "W2 default timeout must safely exceed observed 275.86s cold WSL runtime"
+    );
+    assert_eq!(
+        W7_DEFAULT_TIMEOUT_SECS, 600,
+        "W7 default timeout must accommodate 100 cases at ~4-8fps on WSL"
+    );
+
+    // Verify CLI parses default vs explicit `--timeout-secs` ValueSource accurately.
+    let m_default = build_cli()
+        .try_get_matches_from(["xtask", "test", "--filter", "W7"])
+        .unwrap();
+    let sub_default = m_default.subcommand_matches("test").unwrap();
+    assert_ne!(
+        sub_default.value_source("timeout-secs"),
+        Some(ValueSource::CommandLine)
+    );
+
+    let m_override = build_cli()
+        .try_get_matches_from(["xtask", "test", "--filter", "W7", "--timeout-secs", "900"])
+        .unwrap();
+    let sub_override = m_override.subcommand_matches("test").unwrap();
+    assert_eq!(
+        sub_override.value_source("timeout-secs"),
+        Some(ValueSource::CommandLine)
+    );
+    assert_eq!(sub_override.get_one::<u64>("timeout-secs"), Some(&900));
+
+    let m_explicit_300 = build_cli()
+        .try_get_matches_from(["xtask", "test", "--filter", "W2,W7", "--timeout-secs", "300"])
+        .unwrap();
+    let sub_explicit_300 = m_explicit_300.subcommand_matches("test").unwrap();
+    assert_eq!(
+        sub_explicit_300.value_source("timeout-secs"),
+        Some(ValueSource::CommandLine)
+    );
+
+    let tmp = TempDir::new("w2_w7_timeouts");
+    let root = &tmp.path;
+    fs::create_dir_all(root.join("apps/econ-rts/e2e")).unwrap();
+    fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+
+    let mut caps = CapabilitySet {
+        available: BTreeSet::new(),
+        reasons: BTreeMap::new(),
+    };
+    caps.available.insert(Capability::Node);
+    caps.available.insert(Capability::Playwright);
+    caps.available.insert(Capability::WebGpu);
+    caps.available.insert(Capability::Xvfb);
+
+    let exec_default = WorkspaceExecutor::new(
+        RunnerOptions {
+            workspace_root: root.to_path_buf(),
+            profile: "dev".to_string(),
+            features: vec![],
+            target_triple: "host".to_string(),
+            no_rebuild: true,
+            update_baselines: false,
+            timeout: Duration::from_secs(300),
+            timeout_explicit: false,
+        },
+        caps.clone(),
+    );
+    assert_eq!(
+        exec_default.timeout_for_node("W2"),
+        Duration::from_secs(W2_DEFAULT_TIMEOUT_SECS)
+    );
+    assert_eq!(
+        exec_default.timeout_for_node("W7"),
+        Duration::from_secs(W7_DEFAULT_TIMEOUT_SECS)
+    );
+    assert_eq!(exec_default.timeout_for_node("W1"), Duration::from_secs(300));
+    assert_eq!(exec_default.timeout_for_node("W3"), Duration::from_secs(300));
+    assert_eq!(exec_default.timeout_for_node("L1"), Duration::from_secs(300));
+
+    let exec_override = WorkspaceExecutor::new(
+        RunnerOptions {
+            workspace_root: root.to_path_buf(),
+            profile: "dev".to_string(),
+            features: vec![],
+            target_triple: "host".to_string(),
+            no_rebuild: true,
+            update_baselines: false,
+            timeout: Duration::from_secs(900),
+            timeout_explicit: true,
+        },
+        caps.clone(),
+    );
+    assert_eq!(exec_override.timeout_for_node("W2"), Duration::from_secs(900));
+    assert_eq!(exec_override.timeout_for_node("W7"), Duration::from_secs(900));
+
+    let exec_low_override = WorkspaceExecutor::new(
+        RunnerOptions {
+            workspace_root: root.to_path_buf(),
+            profile: "dev".to_string(),
+            features: vec![],
+            target_triple: "host".to_string(),
+            no_rebuild: true,
+            update_baselines: false,
+            timeout: Duration::from_secs(15),
+            timeout_explicit: true,
+        },
+        caps,
+    );
+    assert_eq!(
+        exec_low_override.timeout_for_node("W2"),
+        Duration::from_secs(15)
+    );
+    assert_eq!(
+        exec_low_override.timeout_for_node("W7"),
+        Duration::from_secs(15)
+    );
+
+    // Default runs emit zero unrelated timeout env vars (`CTX_NODE_TIMEOUT_MS` is never injected;
+    // `CTX_PICKING_STRESS_TIMEOUT_MS` is only relayed to W7 when `--timeout-secs` is explicitly passed).
+    for node_id in ["W2", "W3", "W7", "L1"] {
+        let (env, _, _) = exec_default.browser_node_env(node_id);
+        assert!(
+            !env.contains_key("CTX_NODE_TIMEOUT_MS"),
+            "{node_id} must not receive unrelated CTX_NODE_TIMEOUT_MS"
+        );
+        assert!(
+            !env.contains_key("CTX_PICKING_STRESS_TIMEOUT_MS"),
+            "{node_id} must not receive CTX_PICKING_STRESS_TIMEOUT_MS under default timeout"
+        );
+    }
+
+    let (w7_env_override, _, w7_t_override) = exec_override.browser_node_env("W7");
+    assert_eq!(w7_t_override, Duration::from_secs(900));
+    assert!(!w7_env_override.contains_key("CTX_NODE_TIMEOUT_MS"));
+    assert_eq!(
+        w7_env_override
+            .get("CTX_PICKING_STRESS_TIMEOUT_MS")
+            .map(String::as_str),
+        Some("900000")
+    );
+
+    let (w2_env_override, _, w2_t_override) = exec_override.browser_node_env("W2");
+    assert_eq!(w2_t_override, Duration::from_secs(900));
+    assert!(!w2_env_override.contains_key("CTX_NODE_TIMEOUT_MS"));
+    assert!(!w2_env_override.contains_key("CTX_PICKING_STRESS_TIMEOUT_MS"));
+
+    let (w7_env_low, _, w7_t_low) = exec_low_override.browser_node_env("W7");
+    assert_eq!(w7_t_low, Duration::from_secs(15));
+    assert!(!w7_env_low.contains_key("CTX_NODE_TIMEOUT_MS"));
+    assert_eq!(
+        w7_env_low
+            .get("CTX_PICKING_STRESS_TIMEOUT_MS")
+            .map(String::as_str),
+        Some("15000")
+    );
 }

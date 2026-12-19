@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "kind": "historical_scope_baseline",
+  "baseline_source": "it3_qa_record:level-editor-T1-T10-prebuilt-dist",
+  "scope": "level-editor:T1-T10(L1,L2,L3)",
+  "required_nodes": ["L1", "L2", "L3"],
+  "wall_ms": 67300,
+  "note": "Recorded IT-3 QA standalone verify-behavioral.mjs T1-T10 (10/10) wall-clock on prebuilt dist/ (excludes B3 build and non-level-editor nodes); no per-node L1/L2/L3 split or econ-rts historical baseline exists."
+}

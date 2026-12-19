@@ -34,7 +34,9 @@ import {
   ensureXvfb,
   launchBrowser,
   startServer,
+  verifyBuildFingerprint,
   waitFrames,
+  withWarmContext,
 } from './lib/harness.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -99,14 +101,33 @@ const SCENARIOS = [
   },
 ];
 
+function printUsage() {
+  console.log(`Usage: node verify-visual-baseline.mjs [options]
+
+Options:
+  --list, -l            List available visual baseline scenario names and exit
+  --scenario <name>     Run only a single visual baseline scenario (e.g. --scenario sandbox-default-scene)
+  --update              Intentionally create or overwrite committed baseline PNG + JSON metadata
+  --build               Run \`trunk build\` before serving dist/
+  --url <url>           Reuse an already-running server URL instead of serving dist/
+  --help, -h            Show this help message
+`);
+}
+
 function parseArgs(argv) {
   let url = null;
   let build = false;
   let update = false;
   let scenario = null;
+  let list = false;
+  let help = false;
   for (let i = 2; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--update') {
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+    } else if (arg === '--list' || arg === '-l') {
+      list = true;
+    } else if (arg === '--update') {
       update = true;
     } else if (arg === '--build') {
       build = true;
@@ -118,14 +139,119 @@ function parseArgs(argv) {
       scenario = argv[++i];
     } else if (arg.startsWith('--scenario=')) {
       scenario = arg.slice('--scenario='.length);
+    } else {
+      throw new Error(`INVALID_CLI: Unknown argument: ${arg} (use --help for usage)`);
     }
   }
-  return { url, build, update, scenario };
+  return { url, build, update, scenario, list, help };
 }
 
-function fail(message) {
-  console.error(`BLOCKER: ${message}`);
-  process.exitCode = 1;
+function fail(message, code = null) {
+  const text = String(message);
+  console.error(`BLOCKER: ${text}`);
+  const inferred =
+    code ??
+    (text.includes('STALE_FINGERPRINT:')
+      ? 4
+      : text.includes('INVALID_CLI:')
+        ? 2
+        : 1);
+  if (inferred === 4 || !process.exitCode) {
+    process.exitCode = inferred;
+  }
+}
+
+async function readSnapshot(page) {
+  return page.evaluate(() => window.__levelEditorE2E?.readSnapshot?.() ?? null);
+}
+
+async function waitForEditorFrames(page, afterFrame, count, description = 'Bevy frames', timeout = 15_000) {
+  const targetFrame = afterFrame + count;
+  await page.waitForFunction(
+    (target) => {
+      const f = window.__levelEditorE2E?.readSnapshot?.()?.frame;
+      return Number.isFinite(f) && f >= target;
+    },
+    targetFrame,
+    { timeout },
+  );
+  return readSnapshot(page);
+}
+
+async function waitForSnapshot(page, predicate, arg = null, description = 'snapshot condition', timeout = 15_000) {
+  try {
+    await page.waitForFunction(
+      ({ fnStr, data }) => {
+        const snap = window.__levelEditorE2E?.readSnapshot?.();
+        if (!snap) return false;
+        const fn = new Function('snap', 'arg', `return (${fnStr})(snap, arg);`);
+        return Boolean(fn(snap, data));
+      },
+      { fnStr: predicate.toString(), data: arg },
+      { timeout },
+    );
+  } catch (err) {
+    const snap = await readSnapshot(page).catch(() => null);
+    throw new Error(`${description} timed out (${timeout}ms); last snapshot=${JSON.stringify(snap)}: ${err.message}`);
+  }
+  return readSnapshot(page);
+}
+
+function createRuntimeErrorCollector(page) {
+  const errors = [];
+  const wasmPanics = [];
+  const webgpuValidationErrors = [];
+  page.on('pageerror', (err) => errors.push(`uncaught JS: ${err.message}`));
+  page.on('console', (msg) => {
+    const text = msg.text();
+    if (/panicked at|wasm trap/i.test(text)) {
+      wasmPanics.push(text);
+    }
+    if (/WebGPU.*validation|validation error.*GPU|GPU validation/i.test(text)) {
+      webgpuValidationErrors.push(text);
+    }
+    if (msg.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(text)) {
+      errors.push(`console.error: ${text}`);
+    }
+  });
+  return { errors, wasmPanics, webgpuValidationErrors };
+}
+
+function formatRuntimeErrors(collector) {
+  return (
+    `JS errors=${collector.errors.join(' | ') || '(none)'}; ` +
+    `WASM panics=${collector.wasmPanics.join(' | ') || '(none)'}; ` +
+    `WebGPU validation=${collector.webgpuValidationErrors.join(' | ') || '(none)'}`
+  );
+}
+
+function assertZeroRuntimeErrors(contextLabel, collector) {
+  if (collector.errors.length > 0) {
+    throw new Error(`uncaught JS/console errors during ${contextLabel}:\n  ${collector.errors.join('\n  ')}`);
+  }
+  if (collector.wasmPanics.length > 0) {
+    throw new Error(`WASM panics during ${contextLabel}:\n  ${collector.wasmPanics.join('\n  ')}`);
+  }
+  if (collector.webgpuValidationErrors.length > 0) {
+    throw new Error(`WebGPU validation errors during ${contextLabel}:\n  ${collector.webgpuValidationErrors.join('\n  ')}`);
+  }
+}
+
+async function bootstrapApp(page, expectedFingerprint, hasLocalDist) {
+  const canvas = page.locator('#bevy-canvas');
+  await canvas.waitFor({ state: 'visible', timeout: 30_000 });
+  const snap = await waitForSnapshot(
+    page,
+    (s) => Boolean(s.build_fingerprint) && Number.isFinite(s.svo_nodes) && s.svo_nodes > 0,
+    null,
+    'level-editor E2E snapshot bootstrap',
+    45_000,
+  );
+  if (hasLocalDist || expectedFingerprint) {
+    verifyBuildFingerprint(path.join(SANDBOX_APP_DIR, 'dist'), expectedFingerprint, snap.build_fingerprint);
+  }
+  await waitForEditorFrames(page, snap.frame, 2, 'initial app boot');
+  return { canvas, snap: await readSnapshot(page) };
 }
 
 async function verifyScenario(page, canvas, scenario, updateBaseline) {
@@ -136,6 +262,12 @@ async function verifyScenario(page, canvas, scenario, updateBaseline) {
 
   await scenario.setup(page);
   await waitFrames(page, SETTLE_FRAME_COUNT);
+  const settledSnap = await readSnapshot(page);
+  if (!settledSnap || !Number.isFinite(settledSnap.svo_nodes) || settledSnap.svo_nodes <= 0) {
+    throw new Error(
+      `scenario ${scenario.name} lost structured SVO readiness before capture (snapshot=${JSON.stringify(settledSnap)})`,
+    );
+  }
 
   const capture = await canvas.screenshot();
   const hash = createHash('sha256').update(capture).digest('hex');
@@ -275,14 +407,33 @@ async function verifyScenario(page, canvas, scenario, updateBaseline) {
 }
 
 async function main() {
-  const { url, build, update: UPDATE_BASELINE, scenario: scenarioFilter } =
-    parseArgs(process.argv);
+  const {
+    url,
+    build,
+    update: UPDATE_BASELINE,
+    scenario: scenarioFilter,
+    list,
+    help,
+  } = parseArgs(process.argv);
+
+  if (help) {
+    printUsage();
+    return;
+  }
+  if (list) {
+    for (const sc of SCENARIOS) {
+      console.log(sc.name);
+    }
+    return;
+  }
+
   const selectedScenarios = scenarioFilter
     ? SCENARIOS.filter((s) => s.name === scenarioFilter)
     : SCENARIOS;
   if (selectedScenarios.length === 0) {
     fail(
       `unknown --scenario=${scenarioFilter}. Available: ${SCENARIOS.map((s) => s.name).join(', ')}`,
+      2,
     );
     return;
   }
@@ -307,15 +458,49 @@ async function main() {
   ensureXvfb();
   mkdirSync(BASELINE_DIR, { recursive: true });
 
+  const expectedFingerprint = process.env.CTX_EXPECTED_BUILD_FINGERPRINT || null;
   let server;
   try {
-    server = await startServer({ appDir: SANDBOX_APP_DIR, url, build });
+    server = await startServer({
+      appDir: SANDBOX_APP_DIR,
+      url,
+      build,
+      expectedFingerprint,
+    });
   } catch (err) {
     fail(err.message);
     return;
   }
+  const targetParsed = new URL(server.url);
+  for (const key of ['e2e', 'render_scale', 'shadows', 'reflections']) {
+    targetParsed.searchParams.delete(key);
+  }
+  // Keep e2e=1 strictly before render overrides: the WASM query parser evaluates
+  // params left-to-right, where e2e=1 enables readSnapshot() and steps down
+  // VoxelRenderSettings (render_scale=0.25, shadow/reflection rays off), so
+  // trailing render_scale=1&shadows=1&reflections=1 restore production visual parity.
+  targetParsed.searchParams.set('e2e', '1');
+  targetParsed.searchParams.set('render_scale', '1');
+  targetParsed.searchParams.set('shadows', '1');
+  targetParsed.searchParams.set('reflections', '1');
+  const targetUrl = targetParsed.toString();
 
   let browser;
+  const cleanup = async () => {
+    if (browser) {
+      const b = browser;
+      browser = null;
+      await b.close().catch(() => {});
+    }
+    await server.close().catch(() => {});
+  };
+  process.once('SIGINT', () => {
+    cleanup().finally(() => process.exit(130));
+  });
+  process.once('SIGTERM', () => {
+    cleanup().finally(() => process.exit(143));
+  });
+
   try {
     try {
       browser = await launchBrowser();
@@ -326,48 +511,47 @@ async function main() {
       return;
     }
 
-    try {
-      const page = await browser.newPage({ viewport: VIEWPORT });
-      const errors = [];
-      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
-      page.on('console', (msg) => {
-        if (msg.type() === 'error') {
-          const text = msg.text();
-          if (!text.includes('.well-known/trunk/ws')) {
-            errors.push(`console.error: ${text}`);
-          }
-        }
-      });
-
-      await page.goto(server.url, { waitUntil: 'load', timeout: 30_000 });
+    await withWarmContext(browser, VIEWPORT, async (page) => {
+      const runtimeErrors = createRuntimeErrorCollector(page);
 
       let canvas;
       try {
-        canvas = page.locator('#bevy-canvas, canvas').first();
-        await canvas.waitFor({ state: 'visible', timeout: 30_000 });
-        await page.getByText(/SVO Nodes:\s*[1-9]\d*/).waitFor({ timeout: 45_000 });
+        await page.goto(targetUrl, { waitUntil: 'load', timeout: 30_000 });
+        ({ canvas } = await bootstrapApp(page, expectedFingerprint, !url));
+        assertZeroRuntimeErrors('app bootstrap', runtimeErrors);
       } catch (err) {
-        fail(
-          `level-editor canvas never became ready at ${server.url}: ${err.message}`,
-        );
+        const msg = String(err?.message ?? err);
+        if (msg.includes('STALE_FINGERPRINT:')) {
+          fail(msg, 4);
+        } else {
+          fail(
+            `level-editor canvas never became ready at ${targetUrl}: ${msg}; ${formatRuntimeErrors(runtimeErrors)}`,
+          );
+        }
         return;
       }
 
       for (const sc of selectedScenarios) {
-        await verifyScenario(page, canvas, sc, UPDATE_BASELINE);
+        try {
+          await verifyScenario(page, canvas, sc, UPDATE_BASELINE);
+        } catch (err) {
+          fail(
+            `scenario ${sc.name} failed: ${err.message}; ${formatRuntimeErrors(runtimeErrors)}`,
+          );
+        }
       }
 
-      if (errors.length > 0) {
-        fail(`console/page errors during visual baseline run:\n  ${errors.join('\n  ')}`);
+      try {
+        assertZeroRuntimeErrors('visual baseline run', runtimeErrors);
+      } catch (err) {
+        fail(err.message);
       }
-    } finally {
-      await browser.close().catch(() => {});
-    }
+    });
   } finally {
-    await server.close().catch(() => {});
+    await cleanup();
   }
 }
 
 main().catch((err) => {
-  fail(`unexpected error: ${err.stack || err.message}`);
+  fail(err?.stack || err?.message || String(err));
 });

@@ -228,6 +228,10 @@ pub struct NodeReport {
     pub stdout_tail: String,
     pub stderr_tail: String,
     pub diagnostic_bundle_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<u64>,
     #[serde(skip)]
     pub failure_kind: Option<NodeFailureKind>,
 }
@@ -534,6 +538,8 @@ pub fn execute_dag(
                     stdout_tail: String::new(),
                     stderr_tail: String::new(),
                     diagnostic_bundle_path: None,
+                    started_ms: None,
+                    finished_ms: None,
                     failure_kind: None,
                 },
             );
@@ -547,6 +553,8 @@ pub fn execute_dag(
     struct CompletedMsg {
         id: String,
         duration: Duration,
+        started_ms: u64,
+        finished_ms: u64,
         result: NodeExecutionResult,
     }
     let completed_queue: Arc<Mutex<Vec<CompletedMsg>>> =
@@ -606,6 +614,8 @@ pub fn execute_dag(
                         stdout_tail,
                         stderr_tail,
                         diagnostic_bundle_path: diag_path,
+                        started_ms: Some(msg.started_ms),
+                        finished_ms: Some(msg.finished_ms),
                         failure_kind: msg.result.failure_kind,
                     },
                 );
@@ -660,6 +670,8 @@ pub fn execute_dag(
                             stdout_tail: String::new(),
                             stderr_tail: String::new(),
                             diagnostic_bundle_path: None,
+                            started_ms: None,
+                            finished_ms: None,
                             failure_kind: None,
                         },
                     );
@@ -690,11 +702,15 @@ pub fn execute_dag(
                     let q = Arc::clone(&completed_queue);
                     scope.spawn(move || {
                         let t0 = Instant::now();
+                        let started_ms = t0.saturating_duration_since(run_start).as_millis() as u64;
                         let res = exec.execute(&node);
                         let elapsed = t0.elapsed();
+                        let finished_ms = started_ms.saturating_add(elapsed.as_millis() as u64);
                         q.lock().unwrap().push(CompletedMsg {
                             id: node.id.clone(),
                             duration: elapsed,
+                            started_ms,
+                            finished_ms,
                             result: res,
                         });
                     });

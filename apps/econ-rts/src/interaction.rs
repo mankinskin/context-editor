@@ -2140,8 +2140,66 @@ fn e2e_query_enabled() -> bool {
         econ_rts_location_search()
             .trim_start_matches('?')
             .split('&')
-            .any(|kv| kv == "e2e=1")
+            .any(|kv| kv == "e2e=1" || kv.eq_ignore_ascii_case("e2e=true"))
     })
+}
+
+/// Apply lightweight startup overrides parsed from a URL query string (e.g.
+/// `?e2e=1`, `?render_scale=0.25&shadows=0&reflections=0`) so automated
+/// behavioral tests avoid full-resolution software-WebGPU ray-marching from
+/// frame 1.
+pub fn apply_query_render_overrides(
+    query: &str,
+    settings: &mut voxel_render::VoxelRenderSettings,
+) {
+    let trimmed = query.strip_prefix('?').unwrap_or(query);
+    for pair in trimmed.split('&') {
+        let Some((key, val)) = pair.split_once('=') else {
+            continue;
+        };
+        match key {
+            "e2e" if val == "1" || val.eq_ignore_ascii_case("true") => {
+                settings.render_scale = 0.25;
+                settings.shadow_rays = false;
+                settings.reflection_rays = false;
+            },
+            "render_scale" => {
+                if let Ok(scale) = val.parse::<f32>() {
+                    if scale.is_finite() {
+                        settings.render_scale = scale.clamp(0.25, 1.0);
+                    }
+                }
+            },
+            "shadows" => {
+                if val == "0" || val.eq_ignore_ascii_case("false") {
+                    settings.shadow_rays = false;
+                } else if val == "1" || val.eq_ignore_ascii_case("true") {
+                    settings.shadow_rays = true;
+                }
+            },
+            "reflections" => {
+                if val == "0" || val.eq_ignore_ascii_case("false") {
+                    settings.reflection_rays = false;
+                } else if val == "1" || val.eq_ignore_ascii_case("true") {
+                    settings.reflection_rays = true;
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn apply_url_render_overrides(app: &mut App) {
+    let search = econ_rts_location_search();
+    if search.is_empty() {
+        return;
+    }
+    if let Some(mut settings) =
+        app.world_mut().get_resource_mut::<voxel_render::VoxelRenderSettings>()
+    {
+        apply_query_render_overrides(&search, &mut settings);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -5405,6 +5463,42 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn e2e_query_render_overrides_apply_left_to_right() {
+        let mut s = voxel_render::VoxelRenderSettings {
+            render_scale: 0.65,
+            ..Default::default()
+        };
+        apply_query_render_overrides("?e2e=1", &mut s);
+        assert_eq!(s.render_scale, 0.25);
+        assert!(!s.shadow_rays);
+        assert!(!s.reflection_rays);
+
+        let mut s2 = voxel_render::VoxelRenderSettings {
+            render_scale: 0.65,
+            ..Default::default()
+        };
+        apply_query_render_overrides(
+            "?e2e=true&render_scale=0.8&shadows=1&reflections=true",
+            &mut s2,
+        );
+        assert!((s2.render_scale - 0.8).abs() < 1e-6);
+        assert!(s2.shadow_rays);
+        assert!(s2.reflection_rays);
+
+        let mut s3 = voxel_render::VoxelRenderSettings {
+            render_scale: 0.65,
+            ..Default::default()
+        };
+        apply_query_render_overrides(
+            "?render_scale=1.0&shadows=true&reflections=1&e2e=1",
+            &mut s3,
+        );
+        assert_eq!(s3.render_scale, 0.25);
+        assert!(!s3.shadow_rays);
+        assert!(!s3.reflection_rays);
     }
 }
 

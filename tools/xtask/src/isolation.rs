@@ -286,6 +286,8 @@ pub fn run_isolation_suite(
             stdout_tail: tail_lines(&stdout_acc, 40),
             stderr_tail: tail_lines(&stderr_acc, 40),
             diagnostic_bundle_path: None,
+            started_ms: None,
+            finished_ms: None,
             failure_kind: ord_kind,
         });
     }
@@ -365,6 +367,8 @@ fn to_node_report(
         stdout_tail: tail_lines(&res.stdout, 40),
         stderr_tail: tail_lines(&res.stderr, 40),
         diagnostic_bundle_path: None,
+        started_ms: None,
+        finished_ms: None,
         failure_kind: res.failure_kind,
     }
 }

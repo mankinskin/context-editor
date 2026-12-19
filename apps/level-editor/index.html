@@ -194,9 +194,9 @@
     </script>
     <!-- Trunk will inline the compiled WASM binary here -->
     <link data-trunk rel="copy-dir" href="../../assets" />
+    <!-- Local Tailwind CSS compiled at build time via Trunk -->
+    <link data-trunk rel="tailwind-css" href="../../crates/ui-shell/styles/tailwind.css" />
     <link data-trunk rel="rust" data-wasm-opt="z" />
-    <!-- Tailwind CDN for utility classes used by the glass UI -->
-    <script src="https://cdn.tailwindcss.com"></script>
     <style>
       html, body {
         margin: 0;

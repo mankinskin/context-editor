@@ -627,6 +627,16 @@ pub fn build_workspace_dag_nodes(workspace_root: &Path) -> Vec<NodeSpec> {
     ]
 }
 
+/// Default watchdog timeout for `W2` (`econ_rts_legacy_parity`, full legacy + 3-scenario parity):
+/// cold WSL runs were observed at 275.86s (internal scenario step budgets sum >300s), so `W2`
+/// defaults to 600s unless `--timeout-secs` is explicitly passed.
+pub const W2_DEFAULT_TIMEOUT_SECS: u64 = 600;
+
+/// Default watchdog timeout for `W7` (`econ_rts_picking_stress`, 100 real-pointer cases):
+/// on WSL at ~4–8 fps, 100 cases (~250–400 Bevy frames + Playwright oracle IPC + boot)
+/// can approach or exceed 300s, so `W7` defaults to 600s unless `--timeout-secs` is explicitly passed.
+pub const W7_DEFAULT_TIMEOUT_SECS: u64 = 600;
+
 #[derive(Clone, Debug)]
 pub struct RunnerOptions {
     pub workspace_root: PathBuf,
@@ -636,6 +646,7 @@ pub struct RunnerOptions {
     pub no_rebuild: bool,
     pub update_baselines: bool,
     pub timeout: Duration,
+    pub timeout_explicit: bool,
 }
 
 pub struct WorkspaceExecutor {
@@ -693,6 +704,57 @@ impl WorkspaceExecutor {
         Ok(computed)
     }
 
+    pub fn timeout_for_node(&self, node_id: &str) -> Duration {
+        if !self.opts.timeout_explicit {
+            match node_id {
+                "W2" => return Duration::from_secs(W2_DEFAULT_TIMEOUT_SECS),
+                "W7" => return Duration::from_secs(W7_DEFAULT_TIMEOUT_SECS),
+                _ => {}
+            }
+        }
+        self.opts.timeout
+    }
+
+    pub fn browser_node_env(
+        &self,
+        node_id: &str,
+    ) -> (BTreeMap<String, String>, Option<String>, Duration) {
+        let mut env = BTreeMap::new();
+        let node_timeout = self.timeout_for_node(node_id);
+        let app = if node_id.starts_with('W') {
+            "econ-rts"
+        } else {
+            "level-editor"
+        };
+        let fp = self
+            .fingerprint_for_triple(app, "wasm32-unknown-unknown")
+            .ok()
+            .map(|f| f.hex);
+        if let Some(ref hex) = fp {
+            env.insert("CTX_EXPECTED_BUILD_FINGERPRINT".to_string(), hex.clone());
+        }
+        if node_id == "W7" && self.opts.timeout_explicit {
+            env.insert(
+                "CTX_PICKING_STRESS_TIMEOUT_MS".to_string(),
+                node_timeout.as_millis().to_string(),
+            );
+        }
+        if node_id == "W2" {
+            if let Ok(sim_fp) = self.fingerprint_for("sim-core") {
+                let cache_file = self
+                    .opts
+                    .workspace_root
+                    .join("target/xtask-cache/lockstep")
+                    .join(format!("{}.json", sim_fp.hex));
+                env.insert(
+                    "CTX_LOCKSTEP_CACHE_FILE".to_string(),
+                    cache_file.display().to_string(),
+                );
+            }
+        }
+        (env, fp, node_timeout)
+    }
+
     pub fn fingerprint_map(&self) -> BTreeMap<String, String> {
         self.fingerprints
             .lock()
@@ -711,19 +773,40 @@ impl WorkspaceExecutor {
         fp: Option<String>,
         cache_hit: CacheFlag,
     ) -> NodeExecutionResult {
+        self.exec_command_with_timeout(
+            program,
+            args,
+            cwd,
+            env,
+            fp,
+            cache_hit,
+            self.opts.timeout,
+        )
+    }
+
+    fn exec_command_with_timeout(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        env: BTreeMap<String, String>,
+        fp: Option<String>,
+        cache_hit: CacheFlag,
+        timeout: Duration,
+    ) -> NodeExecutionResult {
         let spec = CommandSpec {
             program: program.to_string(),
             args: args.to_vec(),
             cwd: cwd.to_path_buf(),
             env,
-            timeout: self.opts.timeout,
+            timeout,
         };
         match run_command_with_watchdog(&spec) {
             Ok(out) if out.timed_out => NodeExecutionResult::fail(
                 NodeFailureKind::WatchdogTimeout,
                 format!(
                     "watchdog timeout after {}ms running `{}`",
-                    self.opts.timeout.as_millis(),
+                    timeout.as_millis(),
                     program
                 ),
                 fp,
@@ -1054,7 +1137,7 @@ impl WorkspaceExecutor {
         }
 
         let script = r#"
-import { ensureXvfb, startServer, launchBrowser, verifyBuildFingerprint } from './apps/level-editor/e2e/lib/harness.mjs';
+import { ensureXvfb, startServer, launchBrowser, verifyBuildFingerprint, withWarmContext } from './apps/level-editor/e2e/lib/harness.mjs';
 import path from 'node:path';
 ensureXvfb();
 const appDir = path.resolve('apps/econ-rts');
@@ -1063,26 +1146,28 @@ const server = await startServer({ appDir, expectedFingerprint: expected });
 let browser;
 try {
   browser = await launchBrowser();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => {
-    if (m.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(m.text())) {
-      errors.push(m.text());
-    }
+  await withWarmContext(browser, { width: 1280, height: 720 }, async (page) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => {
+      if (m.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(m.text())) {
+        errors.push(m.text());
+      }
+    });
+    await page.goto(`${server.url}/?e2e=1`, { waitUntil: 'load', timeout: 30000 });
+    await page.locator('#bevy-canvas').waitFor({ state: 'visible', timeout: 30000 });
+    await page.waitForFunction(() => Boolean(window.__econRtsE2E?.readSnapshot?.()?.build_fingerprint), null, { timeout: 15000 });
+    const snap = await page.evaluate(() => window.__econRtsE2E.readSnapshot());
+    verifyBuildFingerprint(path.join(appDir, 'dist'), expected, snap.build_fingerprint);
+    if (errors.length > 0) throw new Error('Console/page errors: ' + errors.join('; '));
+    console.log('BOOT_OK fingerprint=' + snap.build_fingerprint);
   });
-  await page.goto(`${server.url}/?e2e=1`, { waitUntil: 'load', timeout: 30000 });
-  await page.locator('#bevy-canvas').waitFor({ state: 'visible', timeout: 30000 });
-  await page.waitForFunction(() => Boolean(window.__econRtsE2E?.readSnapshot?.()?.build_fingerprint), null, { timeout: 15000 });
-  const snap = await page.evaluate(() => window.__econRtsE2E.readSnapshot());
-  verifyBuildFingerprint(path.join(appDir, 'dist'), expected, snap.build_fingerprint);
-  if (errors.length > 0) throw new Error('Console/page errors: ' + errors.join('; '));
-  console.log('BOOT_OK fingerprint=' + snap.build_fingerprint);
 } finally {
   if (browser) await browser.close().catch(() => {});
   await server.close().catch(() => {});
 }
 "#;
+        let node_timeout = self.timeout_for_node("W1");
         let mut env = BTreeMap::new();
         env.insert("CTX_EXPECTED_BUILD_FINGERPRINT".to_string(), fp.hex.clone());
         let args = vec![
@@ -1090,13 +1175,14 @@ try {
             "-e".to_string(),
             script.to_string(),
         ];
-        self.exec_command(
+        self.exec_command_with_timeout(
             "node",
             &args,
             &self.opts.workspace_root,
             env,
             Some(fp.hex),
             CacheFlag::None,
+            node_timeout,
         )
     }
 }
@@ -1120,7 +1206,7 @@ impl NodeExecutor for WorkspaceExecutor {
             );
         }
 
-        let mut env = BTreeMap::new();
+        let env = BTreeMap::new();
         let cargo_args = |args: &[&str]| -> Vec<String> {
             args.iter().map(|s| s.to_string()).collect()
         };
@@ -1197,26 +1283,7 @@ impl NodeExecutor for WorkspaceExecutor {
             "B2" => self.run_wasm_build("econ-rts"),
             "W1" => self.run_econ_rts_boot_check(),
             "W2" | "W3" | "W4" | "W5" | "W6" | "W7" => {
-                let fp = self
-                    .fingerprint_for_triple("econ-rts", "wasm32-unknown-unknown")
-                    .ok()
-                    .map(|f| f.hex);
-                if let Some(ref hex) = fp {
-                    env.insert("CTX_EXPECTED_BUILD_FINGERPRINT".to_string(), hex.clone());
-                }
-                if node.id == "W2" {
-                    if let Ok(sim_fp) = self.fingerprint_for("sim-core") {
-                        let cache_file = self
-                            .opts
-                            .workspace_root
-                            .join("target/xtask-cache/lockstep")
-                            .join(format!("{}.json", sim_fp.hex));
-                        env.insert(
-                            "CTX_LOCKSTEP_CACHE_FILE".to_string(),
-                            cache_file.display().to_string(),
-                        );
-                    }
-                }
+                let (env, fp, node_timeout) = self.browser_node_env(&node.id);
                 let mut args = vec!["apps/econ-rts/e2e/verify-behavioral.mjs".to_string()];
                 let group = match node.id.as_str() {
                     "W3" => Some("picking"),
@@ -1230,24 +1297,19 @@ impl NodeExecutor for WorkspaceExecutor {
                     args.push("--group".to_string());
                     args.push(g.to_string());
                 }
-                self.exec_command(
+                self.exec_command_with_timeout(
                     "node",
                     &args,
                     &self.opts.workspace_root,
                     env,
                     fp,
                     CacheFlag::None,
+                    node_timeout,
                 )
             }
             "B3" => self.run_wasm_build("level-editor"),
             "L1" | "L2" | "L3" => {
-                let fp = self
-                    .fingerprint_for_triple("level-editor", "wasm32-unknown-unknown")
-                    .ok()
-                    .map(|f| f.hex);
-                if let Some(ref hex) = fp {
-                    env.insert("CTX_EXPECTED_BUILD_FINGERPRINT".to_string(), hex.clone());
-                }
+                let (env, fp, node_timeout) = self.browser_node_env(&node.id);
                 let only = match node.id.as_str() {
                     "L1" => "T1",
                     "L2" => "T2,T7,T8,T9,T10",
@@ -1259,36 +1321,32 @@ impl NodeExecutor for WorkspaceExecutor {
                     "--only".to_string(),
                     only.to_string(),
                 ];
-                self.exec_command(
+                self.exec_command_with_timeout(
                     "node",
                     &args,
                     &self.opts.workspace_root,
                     env,
                     fp,
                     CacheFlag::None,
+                    node_timeout,
                 )
             }
             "L4" => {
-                let fp = self
-                    .fingerprint_for_triple("level-editor", "wasm32-unknown-unknown")
-                    .ok()
-                    .map(|f| f.hex);
-                if let Some(ref hex) = fp {
-                    env.insert("CTX_EXPECTED_BUILD_FINGERPRINT".to_string(), hex.clone());
-                }
+                let (env, fp, node_timeout) = self.browser_node_env(&node.id);
                 let mut args = vec![
                     "apps/level-editor/e2e/verify-visual-baseline.mjs".to_string(),
                 ];
                 if self.opts.update_baselines {
                     args.push("--update".to_string());
                 }
-                self.exec_command(
+                self.exec_command_with_timeout(
                     "node",
                     &args,
                     &self.opts.workspace_root,
                     env,
                     fp,
                     CacheFlag::None,
+                    node_timeout,
                 )
             }
             other => NodeExecutionResult::fail(

@@ -56,6 +56,8 @@ fn main() {
                 render_scale: 0.65,
                 ..Default::default()
             });
+            #[cfg(target_arch = "wasm32")]
+            econ_rts::interaction::apply_url_render_overrides(app);
             configure_econ_rts_core(app, channels, true);
             #[cfg(not(target_arch = "wasm32"))]
             {

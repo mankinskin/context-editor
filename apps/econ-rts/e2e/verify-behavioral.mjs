@@ -24,7 +24,19 @@ const VIEWPORT = { width: 1280, height: 720 };
 const EXPECTED_NATIVE_HASH = '0x94119e1ba1ce9a8d';
 const TARGET_TICK = 180;
 const SCREENSHOT_DIR = process.env.QA_SCREENSHOT_DIR
-  ?? '/home/linus/.copilot/session-state/9eaba99b-c4aa-4806-a292-654479698b5a/files';
+  ?? path.join(WORKSPACE_DIR, 'target', 'e2e-screenshots');
+const PROCESS_START_MS = Date.now();
+
+function resolveTimeoutOverrideMs(name) {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return null;
+  const parsed = Number(raw);
+  assert(
+    Number.isFinite(parsed) && parsed > 0,
+    `${name} must be a positive finite number in ms, got ${JSON.stringify(raw)}`,
+  );
+  return Math.floor(parsed);
+}
 
 function log(message) {
   console.log(`[econ-rts-e2e] ${message}`);
@@ -62,7 +74,7 @@ async function readE2eSnapshot(page) {
   );
 }
 
-async function waitForBevyFrames(page, afterFrame, count, description, timeout = 20_000) {
+async function waitForBevyFrames(page, afterFrame, count, description, timeout = 25_000) {
   const targetFrame = afterFrame + count;
   try {
     await page.waitForFunction(
@@ -608,9 +620,13 @@ async function independentOracle(request) {
     const r = ray(x, y);
     if (!r) return null;
     const hits = entityHits(r.o, r.d);
-    if (requireTarget && !hits.some((hit) => hit.entity.index === requireTarget.index
-      && hit.entity.generation === requireTarget.generation)) {
-      return { x, y, hits, expected: null, surface: null };
+    if (requireTarget) {
+      const first = hits[0];
+      if (!first
+        || first.entity.index !== requireTarget.index
+        || first.entity.generation !== requireTarget.generation) {
+        return { x, y, hits, expected: null, surface: null };
+      }
     }
     const nearestT = hits[0]?.t ?? snap.max_pick_dist_m / getRenderScale();
     const surface = surfaceHit(r.o, r.d, nearestT);
@@ -621,36 +637,36 @@ async function independentOracle(request) {
     return { x, y, hits, expected, surface };
   };
   const localToClient = (x, y) => [canvasRect.left + x, canvasRect.top + y];
+  const blockingSelectors = [
+    '#card-selection',
+    '#drawer-build',
+    '#panel-economy-ledger',
+    '#popover-hand-craft',
+    '#drawer-commands',
+    '#pill-protagonist',
+    '#bar-local-stocks',
+    '.ui-interactive',
+  ];
+  const blockingRects = [];
+  for (const sel of blockingSelectors) {
+    for (const node of document.querySelectorAll(sel)) {
+      const r = node.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        blockingRects.push([r.left - 2, r.top - 2, r.right + 2, r.bottom + 2]);
+      }
+    }
+  }
   const isCanvasUncovered = (clientX, clientY) => {
     if (clientX < canvasRect.left + 8 || clientX > canvasRect.right - 8) return false;
     if (clientY < canvasRect.top + 8 || clientY > canvasRect.bottom - 8) return false;
-    const hitEl = document.elementFromPoint(clientX, clientY);
-    if (hitEl !== canvas) return false;
-    const blockingSelectors = [
-      '#card-selection',
-      '#drawer-build',
-      '#panel-economy-ledger',
-      '#popover-hand-craft',
-      '#drawer-commands',
-      '#pill-protagonist',
-      '#bar-local-stocks',
-      '.ui-interactive',
-    ];
-    for (const sel of blockingSelectors) {
-      for (const node of document.querySelectorAll(sel)) {
-        const r = node.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) continue;
-        if (
-          clientX >= r.left - 2
-          && clientX <= r.right + 2
-          && clientY >= r.top - 2
-          && clientY <= r.bottom + 2
-        ) {
-          return false;
-        }
+    for (let i = 0; i < blockingRects.length; i += 1) {
+      const br = blockingRects[i];
+      if (clientX >= br[0] && clientX <= br[2] && clientY >= br[1] && clientY <= br[3]) {
+        return false;
       }
     }
-    return true;
+    const hitEl = document.elementFromPoint(clientX, clientY);
+    return hitEl === canvas;
   };
   const safe = (x, y) => {
     if (!(x >= 16 && x <= snap.viewport[0] - 16 && y >= 16 && y <= snap.viewport[1] - 16)) {
@@ -686,6 +702,7 @@ async function independentOracle(request) {
   }
 
   if (request.mode === 'projected-entities') {
+    const skipBase = Boolean(request.skipBase);
     return {
       entities: snap.entities.map((entity) => {
         const center = project([
@@ -693,7 +710,7 @@ async function independentOracle(request) {
           entity.render_pos[1] + entity.pick_bounds_render.height * 0.5,
           entity.render_pos[2],
         ]);
-        const base = project(entity.render_pos);
+        const base = skipBase ? null : project(entity.render_pos);
         const centerLocal = center ? center.slice(0, 2) : null;
         const baseLocal = base ? base.slice(0, 2) : null;
         return {
@@ -972,8 +989,10 @@ async function findTerrainClick(page, options) {
 async function realCanvasClick(page, point, options = {}) {
   const box = await page.locator('#bevy-canvas').boundingBox();
   assert(box, '#bevy-canvas bounds available for real pointer input');
+  if (!options.skipPreMove) {
+    await page.mouse.move(point[0], point[1]);
+  }
   const before = await readE2eSnapshot(page);
-  await page.mouse.move(point[0], point[1]);
   await page.mouse.click(point[0], point[1], {
     button: options.button ?? 'left',
   });
@@ -981,9 +1000,9 @@ async function realCanvasClick(page, point, options = {}) {
     await waitForBevyFrames(
       page,
       before.frame,
-      2,
+      options.minFrames ?? 2,
       `real ${options.button ?? 'left'} click at ${JSON.stringify(point)}`,
-      options.frameTimeout ?? 8_000,
+      options.frameTimeout ?? 25_000,
     );
   }
 }
@@ -996,69 +1015,113 @@ async function perturbCameraWithPointer(page, iteration) {
   const before = await readE2eSnapshot(page);
   const direction = iteration % 2 === 0 ? 1 : -1;
   const vertical = Math.floor(iteration / 2) % 2 === 0 ? 1 : -1;
-  await page.mouse.move(x, y);
-  await page.mouse.down({ button: 'middle' });
-  await page.mouse.move(x + direction * 4, y + vertical * 3, { steps: 2 });
-  await page.mouse.up({ button: 'middle' });
-  await page.mouse.wheel(0, iteration % 2 === 0 ? 12 : -12);
   if (iteration % 10 === 0) {
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(x + direction * 4, y + vertical * 3, { steps: 1 });
+    await page.mouse.up({ button: 'middle' });
+    await page.mouse.wheel(0, iteration % 20 === 0 ? 18 : -18);
+    await waitForBevyFrames(page, before.frame, 1, `camera orbit perturbation ${iteration}`);
+  } else {
     const key = Math.floor(iteration / 10) % 2 === 0 ? 'KeyW' : 'KeyS';
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, iteration % 2 === 0 ? 14 : -14);
     await page.keyboard.down(key);
-    await waitForBevyFrames(page, (await readE2eSnapshot(page)).frame, 3, `camera key ${key}`);
+    await waitForBevyFrames(page, (await readE2eSnapshot(page)).frame, 1, `camera key ${key}`);
     await page.keyboard.up(key);
   }
-  await waitForBevyFrames(page, before.frame, 1, `camera perturbation ${iteration}`);
 }
 
-async function panTowardTarget(page, target) {
+async function panTowardTarget(page, target, options = {}) {
+  const maxAttempts = options.maxAttempts ?? 12;
+  const framesPerAttempt = options.framesPerAttempt ?? 5;
   const box = await page.locator('#bevy-canvas').boundingBox();
   assert(box, '#bevy-canvas bounds available for camera pan');
   await page.locator('#bevy-canvas').focus().catch(() => {});
   await page.mouse.move(box.x + box.width * 0.52, box.y + box.height * 0.52);
   const startingCamera = (await readE2eSnapshot(page)).camera_world_pos;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const directPick = await findTargetClick(page, target);
+    if (directPick.found) return true;
+
     const snap = await readE2eSnapshot(page);
     const projected = await page.evaluate(independentOracle, { mode: 'projected-entities' });
     const projEntry = projected.entities.find((entity) =>
       entity.index === target.index && entity.generation === target.generation);
     const center = projEntry?.center;
-    if (projEntry?.centerSafe) return true;
 
-    let key;
+    // Steer toward the open uncovered center-upper sweet spot (avoiding top bar y<=90,
+    // left HUD x<=160, and bottom selection/build cards y>=420).
+    const sweetX = snap.viewport[0] * 0.56;
+    const sweetY = snap.viewport[1] * 0.42;
+    const keys = [];
     if (center) {
-      const dx = center[0] - snap.viewport[0] * 0.5;
-      const dy = center[1] - snap.viewport[1] * 0.5;
-      if (Math.abs(dx) >= Math.abs(dy)) key = dx < 0 ? 'KeyA' : 'KeyD';
-      else key = dy < 0 ? 'KeyW' : 'KeyS';
+      const dx = center[0] - sweetX;
+      const dy = center[1] - sweetY;
+      if (Math.abs(dx) > 36) keys.push(dx < 0 ? 'KeyA' : 'KeyD');
+      if (Math.abs(dy) > 36) keys.push(dy < 0 ? 'KeyW' : 'KeyS');
+      if (keys.length === 0) {
+        keys.push(Math.abs(dx) >= Math.abs(dy)
+          ? (dx < 0 ? 'KeyA' : 'KeyD')
+          : (dy < 0 ? 'KeyW' : 'KeyS'));
+      }
     } else {
       const entity = snap.entities.find((entry) =>
         entry.index === target.index && entry.generation === target.generation);
       if (!entity) return false;
-      const dx = entity.render_pos[0] - snap.camera_world_pos[0];
-      const dz = entity.render_pos[2] - snap.camera_world_pos[2];
-      const rightDot = dx * snap.camera_right[0] + dz * snap.camera_right[2];
-      const forwardDot = dx * snap.camera_forward[0] + dz * snap.camera_forward[2];
-      key = Math.abs(rightDot) >= Math.abs(forwardDot)
-        ? (rightDot < 0 ? 'KeyA' : 'KeyD')
-        : (forwardDot > 0 ? 'KeyW' : 'KeyS');
+      const denom = snap.camera_forward[1];
+      const tLook = Math.abs(denom) > 1e-4
+        ? Math.max(0, (entity.render_pos[1] - snap.camera_world_pos[1]) / denom)
+        : 56;
+      const lookX = snap.camera_world_pos[0] + snap.camera_forward[0] * tLook;
+      const lookZ = snap.camera_world_pos[2] + snap.camera_forward[2] * tLook;
+      const dx = entity.render_pos[0] - lookX;
+      const dz = entity.render_pos[2] - lookZ;
+      const rightLen = Math.hypot(snap.camera_right[0], snap.camera_right[2]) || 1;
+      const fwdLen = Math.hypot(snap.camera_forward[0], snap.camera_forward[2]) || 1;
+      const rightDot = (dx * snap.camera_right[0] + dz * snap.camera_right[2]) / rightLen;
+      const forwardDot = (dx * snap.camera_forward[0] + dz * snap.camera_forward[2]) / fwdLen;
+      if (Math.abs(rightDot) >= Math.abs(forwardDot) * 0.35) {
+        keys.push(rightDot < 0 ? 'KeyA' : 'KeyD');
+      }
+      if (Math.abs(forwardDot) >= Math.abs(rightDot) * 0.35) {
+        keys.push(forwardDot > 0 ? 'KeyW' : 'KeyS');
+      }
+      if (keys.length === 0) keys.push('KeyW');
     }
-    const beforePan = snap;
-    await page.keyboard.down(key);
-    await waitForBevyFrames(page, beforePan.frame, 8, `camera pan key ${key} toward ${entityKey(target)}`);
-    await page.keyboard.up(key);
+
+    for (const key of keys) {
+      await page.keyboard.down(key);
+    }
+    try {
+      await waitForBevyFrames(
+        page,
+        snap.frame,
+        framesPerAttempt,
+        `camera pan ${keys.join('+')} toward ${entityKey(target)} (${attempt + 1}/${maxAttempts})`,
+      );
+    } finally {
+      for (const key of keys) {
+        await page.keyboard.up(key).catch(() => {});
+      }
+    }
   }
+
+  const finalPick = await findTargetClick(page, target);
+  if (finalPick.found) return true;
   const finalProjection = await page.evaluate(independentOracle, { mode: 'projected-entities' });
   const finalCenter = finalProjection.entities.find((entity) =>
     entity.index === target.index && entity.generation === target.generation)?.center;
   const endingCamera = (await readE2eSnapshot(page)).camera_world_pos;
   return {
-    found: Boolean(finalCenter),
+    found: false,
     center: finalCenter,
     cameraMoved: Math.hypot(...startingCamera.map((value, i) => value - endingCamera[i])),
   };
 }
 
-async function prepareStrategicPicking(page) {
+async function prepareStrategicPicking(page, zoomSteps = 4, options = {}) {
   const modeBefore = await readE2eSnapshot(page);
   if (modeBefore.camera_mode !== 'strategic') {
     await page.locator('#btn-rts-possess').click();
@@ -1074,9 +1137,18 @@ async function prepareStrategicPicking(page) {
   let zoomFrame = zoomStart.frame;
   await page.mouse.move(canvasBox.x + canvasBox.width * 0.52, canvasBox.y + canvasBox.height * 0.52);
   // Bevy's normalized positive wheel scroll zooms out (and negative zooms in).
-  for (let i = 0; i < 4; i += 1) {
-    await page.mouse.wheel(0, 120);
-    zoomFrame = (await waitForBevyFrames(page, zoomFrame, 1, `initial picking zoom step ${i + 1}/4`)).frame;
+  if (options.batchZoom && zoomSteps > 2) {
+    const half = Math.floor(zoomSteps / 2);
+    const rem = zoomSteps - half;
+    await page.mouse.wheel(0, half * 120);
+    zoomFrame = (await waitForBevyFrames(page, zoomFrame, 1, `initial picking zoom burst 1/2 (${half})`)).frame;
+    await page.mouse.wheel(0, rem * 120);
+    zoomFrame = (await waitForBevyFrames(page, zoomFrame, 1, `initial picking zoom burst 2/2 (${rem})`)).frame;
+  } else {
+    for (let i = 0; i < zoomSteps; i += 1) {
+      await page.mouse.wheel(0, 120);
+      zoomFrame = (await waitForBevyFrames(page, zoomFrame, 1, `initial picking zoom step ${i + 1}/${zoomSteps}`)).frame;
+    }
   }
   await setPaused(page, true);
   const pickStart = await readE2eSnapshot(page);
@@ -1171,10 +1243,76 @@ async function runP17PickingSmoke(page) {
 }
 
 async function runP17PickingStress(page) {
-  log('P1.7-L2-01 stress: pausing simulation for 100 real-pointer independent-ray cases');
-  const catalog = await prepareStrategicPicking(page);
+  log('P1.7-L2-01 stress: ensuring structure fixture & pausing simulation for 100 real-pointer independent-ray cases');
+  const initialCatalog = await page.evaluate(independentOracle, { mode: 'catalog' });
+  if (initialCatalog.groups.structures.length === 0) {
+    // Sandbox starts with ecology + units only; place real structure blueprints
+    // via genuine UI/pointer input so the structure category is populated deterministically.
+    await setPaused(page, false);
+    await openBuildDrawer(page);
+    const buttons = await page.locator('#drawer-build [data-archetype-id]').evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        archetypeId: node.getAttribute('data-archetype-id'),
+        button: node.id,
+      })));
+    const wanted = [
+      buttons.find((button) => /stockpile/i.test(button.button)) ?? buttons[0],
+      buttons.find((button) => /campfire/i.test(button.button)),
+    ].filter(Boolean);
+    assert(wanted.length > 0, 'picking-stress structure setup requires a buildable structure button');
+    for (const [idx, buildButton] of wanted.entries()) {
+      const archetypeId = Number(buildButton.archetypeId);
+      const sitesBefore = (await readE2eSnapshot(page)).construction_sites.length;
+      await startPlacement(page, buildButton);
+      const sitePoint = await findTerrainClick(page, {
+        archetypeId,
+        valid: true,
+        radiusMeters: 30 + idx * 8,
+      });
+      assert(sitePoint.found, `picking-stress structure setup terrain search failed: ${JSON.stringify(sitePoint)}`);
+      await page.mouse.move(sitePoint.point[0], sitePoint.point[1]);
+      await page.waitForFunction(
+        () => document.querySelector('#badge-build-suitability')?.getAttribute('data-placement-status') === 'valid',
+        null,
+        { timeout: 10_000 },
+      );
+      await realCanvasClick(page, sitePoint.point);
+      await page.waitForFunction(
+        (before) => window.__econRtsE2E?.readSnapshot?.()?.construction_sites?.length === before + 1,
+        sitesBefore,
+        { timeout: 20_000 },
+      );
+    }
+    await page.locator('#btn-rts-build-drawer').click();
+    await page.locator('#drawer-build').waitFor({ state: 'hidden', timeout: 8_000 });
+    const afterPlace = await readE2eSnapshot(page);
+    await waitForBevyFrames(page, afterPlace.frame, 2, 'settle placed structure entities in E2E snapshot');
+  }
+
+  const initialPrep = await prepareStrategicPicking(page, 7, { batchZoom: true });
+  // Adjust strategic camera pitch shallower (~ -0.39 rad) via real MMB drag and pan
+  // slightly south with KeyS so all 6 target categories (incl. timber_tree + overlaps)
+  // are simultaneously in the uncovered viewport sweet spot without ping-pong panning.
+  const stressBox = await page.locator('#bevy-canvas').boundingBox();
+  assert(stressBox, '#bevy-canvas bounds available for strategic pitch/pan framing');
+  const cx = stressBox.x + stressBox.width * 0.52;
+  const cy = stressBox.y + stressBox.height * 0.52;
+  await page.mouse.move(cx, cy);
+  let frameCursor = (await readE2eSnapshot(page)).frame;
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(cx, cy - 75, { steps: 4 });
+  await page.mouse.up({ button: 'middle' });
+  frameCursor = (await waitForBevyFrames(page, frameCursor, 2, 'picking-stress shallow MMB pitch')).frame;
+  await page.locator('#bevy-canvas').focus().catch(() => {});
+  await page.keyboard.down('KeyS');
+  try {
+    await waitForBevyFrames(page, frameCursor, 5, 'picking-stress KeyS framing');
+  } finally {
+    await page.keyboard.up('KeyS').catch(() => {});
+  }
+  const catalog = initialPrep;
   const nowStrategic = await readE2eSnapshot(page);
-  log(`P1.7 picking stress catalog: ${JSON.stringify(catalog.counts)}; render_scale=${catalog.renderScale}; `
+  log(`P1.7 picking stress catalog: ${JSON.stringify(catalog.counts)}; structures=${catalog.groups.structures.length}; render_scale=${catalog.renderScale}; `
     + `camera_mode=${nowStrategic.camera_mode}; camera=${JSON.stringify(nowStrategic.camera_world_pos)}`);
   const groups = [
     ['worker', catalog.groups.workers],
@@ -1194,53 +1332,98 @@ async function runP17PickingStress(page) {
     return seed % max;
   };
   const categoryMatches = Object.fromEntries(groups.map(([name]) => [name, 0]));
-  const categoryPanned = new Set();
   let exactMatches = 0;
   let occlusionCases = 0;
   let occlusionMatches = 0;
   const failures = [];
   const caseLimit = 100;
-  const stressDeadline = Date.now() + 300_000;
+  const stressTimeoutMs = resolveTimeoutOverrideMs('CTX_PICKING_STRESS_TIMEOUT_MS')
+    ?? resolveTimeoutOverrideMs('CTX_NODE_TIMEOUT_MS')
+    ?? 600_000;
+  const nodeTimeoutMs = resolveTimeoutOverrideMs('CTX_NODE_TIMEOUT_MS');
+  const stressStartMs = Date.now();
+  const stressLoopDeadline = stressStartMs + stressTimeoutMs;
+  const nodeBudgetDeadline = nodeTimeoutMs !== null
+    ? PROCESS_START_MS + nodeTimeoutMs - Math.min(5_000, Math.floor(nodeTimeoutMs * 0.1))
+    : Infinity;
+  const stressDeadline = Math.min(stressLoopDeadline, nodeBudgetDeadline);
+  log(`P1.7 picking stress budget: stress_timeout=${stressTimeoutMs}ms; node_timeout=${nodeTimeoutMs ?? 'unset'}`);
+  let cachedProjKey = null;
+  let cachedSafeSet = null;
+  let panCount = 0;
+  let extraConfirmFrames = 0;
 
   for (let i = 0; i < caseLimit; i += 1) {
     assert(Date.now() < stressDeadline,
-      `P1.7 picking stress exceeded 300s after ${i}/${caseLimit} cases; no partial sample is accepted as PASS`);
+      `P1.7 picking stress exceeded ${stressTimeoutMs}ms budget (node_timeout=${nodeTimeoutMs ?? 'unset'}) after ${i}/${caseLimit} cases; no partial sample is accepted as PASS`);
+    const caseStartMs = Date.now();
+    const caseStartFrame = (await readE2eSnapshot(page)).frame;
     if (i % 5 === 0) await perturbCameraWithPointer(page, i);
     const [name, pool] = groups[i % groups.length];
     const eligibleIds = new Set(pool.map(entityKey));
     let live = await readE2eSnapshot(page);
     const visibleInSafeArea = async (snapshot) => {
-      const projected = await page.evaluate(independentOracle, { mode: 'projected-entities' });
-      const safeSet = new Set(
-        projected.entities
-          .filter((entity) => entity.centerSafe)
-          .map((entity) => `${entity.index}:${entity.generation}`),
-      );
+      const projKey = `${snapshot.camera_revision}:${snapshot.selected_units?.length ?? 0}:${snapshot.selected_units?.[0]?.archetype_id ?? 'none'}`;
+      if (cachedProjKey !== projKey || !cachedSafeSet) {
+        const projected = await page.evaluate(independentOracle, { mode: 'projected-entities', skipBase: true });
+        cachedSafeSet = new Set(
+          projected.entities
+            .filter((entity) => entity.centerSafe)
+            .map((entity) => `${entity.index}:${entity.generation}`),
+        );
+        cachedProjKey = projKey;
+      }
       return snapshot.entities.filter((entity) =>
-        eligibleIds.has(entityKey(entity)) && safeSet.has(entityKey(entity)),
+        eligibleIds.has(entityKey(entity)) && cachedSafeSet.has(entityKey(entity)),
       );
     };
     let visible = await visibleInSafeArea(live);
-    if (visible.length === 0 && !categoryPanned.has(name)) {
-      // Real strategic WASD input pans toward a deterministic target; the
-      // eventual selection remains a real pointer click on the canvas.
-      const focus = pool[next(pool.length)];
-      const pan = await panTowardTarget(page, focus);
-      categoryPanned.add(name);
+    let casePanned = false;
+    if (visible.length === 0) {
+      // Real strategic WASD input pans toward a deterministic target whenever
+      // earlier category pans or perturbations shifted this category out of view.
+      casePanned = true;
+      panCount += 1;
+      const focusIdx = next(pool.length);
+      const focus = pool[focusIdx];
+      let pan = await panTowardTarget(page, focus);
       live = await readE2eSnapshot(page);
       visible = await visibleInSafeArea(live);
+      if (visible.length === 0 && pool.length > 1) {
+        const alt = pool[(focusIdx + 1) % pool.length];
+        pan = await panTowardTarget(page, alt);
+        live = await readE2eSnapshot(page);
+        visible = await visibleInSafeArea(live);
+      }
       if (visible.length === 0) {
         failures.push(`case=${i} class=${name} pan did not expose a safe screen target: ${JSON.stringify(pan)}`);
       }
     }
     let accepted = null;
     const start = visible.length > 0 ? next(visible.length) : 0;
-    for (let attempt = 0; attempt < Math.min(3, visible.length); attempt += 1) {
+    const tryLimit = Math.min(8, visible.length);
+    const preferOverlap = occlusionCases < 2;
+    for (let attempt = 0; attempt < tryLimit; attempt += 1) {
       const target = visible[(start + attempt) % visible.length];
       const candidate = await findTargetClick(page, target);
       if (candidate.found) {
-        accepted = { target, candidate };
-        break;
+        if (!accepted) accepted = { target, candidate };
+        if (!preferOverlap || candidate.overlapCount >= 2 || attempt >= 3) {
+          if (candidate.overlapCount >= 2) accepted = { target, candidate };
+          break;
+        }
+      }
+    }
+    if (!accepted && visible.length === 0) {
+      // Fallback: check pool directly in case entity center was behind HUD while an offset pixel is safe.
+      const poolStart = next(pool.length);
+      for (let attempt = 0; attempt < Math.min(6, pool.length); attempt += 1) {
+        const target = pool[(poolStart + attempt) % pool.length];
+        const candidate = await findTargetClick(page, target);
+        if (candidate.found) {
+          accepted = { target, candidate };
+          break;
+        }
       }
     }
     if (!accepted) {
@@ -1248,13 +1431,33 @@ async function runP17PickingStress(page) {
       if (i % 10 === 9) log(`P1.7 picking progress: case=${i + 1}/100; exact=${exactMatches}; overlaps=${occlusionMatches}/${occlusionCases}`);
       continue;
     }
-    categoryMatches[name] += 1;
-    const { target, candidate } = accepted;
+    let matchedCategory = name;
+    let { target, candidate } = accepted;
+    if (i >= caseLimit - 3 && occlusionCases === 0) {
+      const overlapProbe = await page.evaluate(independentOracle, { mode: 'overlap' });
+      if (overlapProbe.found && overlapProbe.expected?.kind === 'entity') {
+        const overlapTarget = live.entities.find((e) =>
+          e.index === overlapProbe.expected.index && e.generation === overlapProbe.expected.generation);
+        if (overlapTarget) {
+          target = overlapTarget;
+          candidate = { ...overlapProbe, overlapCount: overlapProbe.intersections.length };
+          const ownerGroup = groups.find(([, grp]) => grp.some((g) => entityKey(g) === entityKey(overlapTarget)));
+          if (ownerGroup) matchedCategory = ownerGroup[0];
+        }
+      }
+    }
+    categoryMatches[matchedCategory] += 1;
     if (candidate.overlapCount >= 2) occlusionCases += 1;
-    await realCanvasClick(page, candidate.point);
-    const selected = await readE2eSnapshot(page);
-    const actual = selected.selected_units?.map((unit) => entityKey(unit)) ?? [];
-    const matched = actual.length === 1 && actual[0] === entityKey(target);
+    await realCanvasClick(page, candidate.point, { minFrames: 1, skipPreMove: true });
+    let selected = await readE2eSnapshot(page);
+    let actual = selected.selected_units?.map((unit) => entityKey(unit)) ?? [];
+    let matched = actual.length === 1 && actual[0] === entityKey(target);
+    if (!matched) {
+      extraConfirmFrames += 1;
+      selected = await waitForBevyFrames(page, selected.frame, 1, `confirm picking case ${i} selection`);
+      actual = selected.selected_units?.map((unit) => entityKey(unit)) ?? [];
+      matched = actual.length === 1 && actual[0] === entityKey(target);
+    }
     if (matched) {
       exactMatches += 1;
       if (candidate.overlapCount >= 2) occlusionMatches += 1;
@@ -1266,8 +1469,16 @@ async function runP17PickingStress(page) {
         + `intersections=${JSON.stringify(candidate.intersections)}`,
       );
     }
-    if (i % 10 === 9) {
-      log(`P1.7 picking progress: case=${i + 1}/${caseLimit}; exact=${exactMatches}; overlaps=${occlusionMatches}/${occlusionCases}`);
+    if (casePanned || i % 10 === 9) {
+      const elapsedSec = ((Date.now() - stressStartMs) / 1000).toFixed(1);
+      const caseMs = Date.now() - caseStartMs;
+      const caseFrames = selected.frame - caseStartFrame;
+      log(
+        `P1.7 picking progress: case=${i + 1}/${caseLimit} class=${name} vis=${visible.length} `
+        + `panned=${casePanned} case_ms=${caseMs} case_frames=${caseFrames} `
+        + `exact=${exactMatches} overlaps=${occlusionMatches}/${occlusionCases} `
+        + `pans=${panCount} extra_frames=${extraConfirmFrames} frame=${selected.frame} elapsed=${elapsedSec}s`,
+      );
     }
   }
 
@@ -1748,6 +1959,9 @@ async function runP17RealOrdersGate(page) {
   const buildChoice = await chooseBuildArchetype(page);
   const archetypeId = Number(buildChoice.archetypeId);
   assert(Number.isInteger(archetypeId), `invalid data-archetype-id: ${buildChoice.archetypeId}`);
+  // Close build drawer after reading archetypeId so bottom-right canvas stays uncovered during orders.
+  await page.locator('#btn-rts-build-drawer').click();
+  await page.locator('#drawer-build').waitFor({ state: 'hidden', timeout: 8_000 });
   const movePoint = await findTerrainClick(page, { archetypeId, valid: true, radiusMeters: 36 });
   assert(movePoint.found, `orders smoke could not find a valid bare-terrain RMB point: ${JSON.stringify(movePoint)}`);
 
@@ -1775,8 +1989,33 @@ async function runP17RealOrdersGate(page) {
 
   await setPaused(page, true);
   snap = await readE2eSnapshot(page);
-  const movedWorker = snap.entities.find((entity) => entity.index === worker.index && entity.generation === worker.generation);
+  let movedWorker = snap.entities.find((entity) => entity.index === worker.index && entity.generation === worker.generation);
   assert(movedWorker, `moved worker ${entityKey(worker)} is absent from the paused snapshot`);
+  // Reselect movedWorker FIRST while it is in view (shrinks #card-selection and keeps
+  // worker selected even if we subsequently pan toward a harvestable resource).
+  if (!(await findTargetClick(page, movedWorker)).found) {
+    for (let zoomStep = 0; zoomStep < 2; zoomStep += 1) {
+      const zoomBefore = await readE2eSnapshot(page);
+      await page.mouse.move(canvasBox.x + canvasBox.width * 0.52, canvasBox.y + canvasBox.height * 0.52);
+      await page.mouse.wheel(0, 120);
+      await waitForBevyFrames(page, zoomBefore.frame, 2, `reselect worker zoom-out step ${zoomStep + 1}/2`);
+      snap = await readE2eSnapshot(page);
+      movedWorker = snap.entities.find((entity) => entity.index === worker.index && entity.generation === worker.generation);
+      if (movedWorker && (await findTargetClick(page, movedWorker)).found) break;
+    }
+    if (movedWorker && !(await findTargetClick(page, movedWorker)).found) {
+      await panTowardTarget(page, movedWorker, { maxAttempts: 6, framesPerAttempt: 4 });
+      snap = await readE2eSnapshot(page);
+      movedWorker = snap.entities.find((entity) => entity.index === worker.index && entity.generation === worker.generation);
+    }
+  }
+  assert(movedWorker, `moved worker ${entityKey(worker)} is absent after camera framing`);
+  const selectedWorker = await assertRealPick(page, movedWorker, `reselect DirectSquad worker ${entityKey(worker)}`);
+  assert(selectedWorker.direct_squad_ids.some(([index, generation]) =>
+    index === worker.index && generation === worker.generation),
+  `real pointer selection lost DirectSquad membership before ContextualOrder: ${JSON.stringify(selectedWorker.direct_squad_ids)}`);
+
+  snap = await readE2eSnapshot(page);
   const resources = snap.entities
     .filter((entity) => entity.is_economic_target
       && entity.remaining_yield > 0
@@ -1785,42 +2024,41 @@ async function runP17RealOrdersGate(page) {
       - Math.hypot(b.render_pos[0] - movedWorker.render_pos[0], b.render_pos[2] - movedWorker.render_pos[2]));
   assert(resources.length > 0, 'orders gate requires an active harvestable tree or mineral target');
 
-  let resource = null;
-  let resourcePick = null;
-  for (const candidate of resources) {
-    const live = snap.entities.find((entity) => entity.index === candidate.index
-      && entity.generation === candidate.generation
-      && entity.remaining_yield > 0);
-    if (!live) continue;
-    const pick = await findTargetClick(page, live);
-    if (pick.found) {
-      resource = live;
-      resourcePick = pick;
-      break;
-    }
-  }
-  if (!resourcePick) {
-    await panTowardTarget(page, movedWorker);
-    snap = await readE2eSnapshot(page);
+  const scanVisibleResource = async () => {
+    const current = await readE2eSnapshot(page);
     for (const candidate of resources) {
-      const live = snap.entities.find((entity) => entity.index === candidate.index
+      const live = current.entities.find((entity) => entity.index === candidate.index
         && entity.generation === candidate.generation
         && entity.remaining_yield > 0);
       if (!live) continue;
       const pick = await findTargetClick(page, live);
-      if (pick.found) {
-        resource = live;
-        resourcePick = pick;
-        break;
-      }
+      if (pick.found) return { resource: live, resourcePick: pick };
+    }
+    return null;
+  };
+
+  let foundResource = await scanVisibleResource();
+  if (!foundResource) {
+    // Favor a small real wheel zoom-out first before panning across the valley.
+    for (let zoomStep = 0; zoomStep < 2; zoomStep += 1) {
+      const zoomBefore = await readE2eSnapshot(page);
+      await page.mouse.move(canvasBox.x + canvasBox.width * 0.52, canvasBox.y + canvasBox.height * 0.52);
+      await page.mouse.wheel(0, 120);
+      await waitForBevyFrames(page, zoomBefore.frame, 2, `resource scan zoom-out step ${zoomStep + 1}/2`);
+      foundResource = await scanVisibleResource();
+      if (foundResource) break;
     }
   }
-  assert(resource && resourcePick,
+  if (!foundResource) {
+    for (const panCandidate of resources.slice(0, 3)) {
+      await panTowardTarget(page, panCandidate, { maxAttempts: 4, framesPerAttempt: 4 });
+      foundResource = await scanVisibleResource();
+      if (foundResource) break;
+    }
+  }
+  assert(foundResource,
     `no active resource target has an independent visible ray after strategic pan; candidates=${resources.map(entityKey).join(',')}`);
-  const selectedWorker = await assertRealPick(page, movedWorker, `reselect DirectSquad worker ${entityKey(worker)}`);
-  assert(selectedWorker.direct_squad_ids.some(([index, generation]) =>
-    index === worker.index && generation === worker.generation),
-  `real pointer selection lost DirectSquad membership before ContextualOrder: ${JSON.stringify(selectedWorker.direct_squad_ids)}`);
+  const { resource, resourcePick } = foundResource;
   const beforeOrder = await readE2eSnapshot(page);
   const unitBefore = beforeOrder.selected_units.find((unit) => unit.index === worker.index && unit.generation === worker.generation);
   assert(unitBefore, `selected worker ${entityKey(worker)} is missing from E2E selection snapshot`);
@@ -1840,7 +2078,8 @@ async function runP17RealOrdersGate(page) {
   const resourceBefore = beforeOrder.entities.find((entity) =>
     entity.index === resource.index && entity.generation === resource.generation);
   const deadlineTick = snap.tick + 40;
-  const progressDeadline = Date.now() + 30_000;
+  const progressTimeoutMs = 60_000;
+  const progressDeadline = Date.now() + progressTimeoutMs;
   let resourceProgress = null;
   while (snap.tick <= deadlineTick && Date.now() < progressDeadline) {
     const currentResource = snap.entities.find((entity) => entity.index === resource.index && entity.generation === resource.generation);
@@ -1859,7 +2098,7 @@ async function runP17RealOrdersGate(page) {
     snap = await waitForBevyFrames(page, snap.frame, 1, 'observe post-order worker/resource progress');
   }
   assert(resourceProgress,
-    `ContextualOrder produced no harvest/task progress within 40 ticks or 30s; target=${entityKey(resource)} `
+    `ContextualOrder produced no harvest/task progress within 40 ticks or ${Math.round(progressTimeoutMs / 1000)}s; target=${entityKey(resource)} `
     + `yield_before=${resourceBefore?.remaining_yield}; worker=${entityKey(worker)} `
     + `task_before=${unitBefore.task}; inventory_before=${unitBefore.inventory_total}; `
     + `observed_tick=${snap.tick}, frame=${snap.frame}`);
@@ -2026,8 +2265,19 @@ async function main() {
         try {
           await INTERACTION_GROUPS[options.group](page);
         } catch (err) {
+          mkdirSync(SCREENSHOT_DIR, { recursive: true });
+          const failShot = path.join(SCREENSHOT_DIR, `econ-rts-${options.group}-failure.png`);
+          await page.screenshot({ path: failShot, fullPage: false }).catch(() => {});
+          const failSnap = await readE2eSnapshot(page).catch(() => null);
+          const snapDiag = failSnap
+            ? `frame=${failSnap.frame}, tick=${failSnap.tick}, paused=${failSnap.paused}, `
+              + `camera_mode=${failSnap.camera_mode}, cam=${JSON.stringify(failSnap.camera_world_pos)}, `
+              + `selected=${failSnap.selected_units?.length ?? 0}, hover=${failSnap.hover_pick?.kind ?? 'none'}, `
+              + `cmd=${failSnap.last_enqueued_cmd ?? 'none'}`
+            : '(snapshot unavailable)';
           throw new Error(
             `interaction group "${options.group}" failed: ${err.message}; `
+            + `snapshot=[${snapDiag}]; screenshot=${failShot}; `
             + `JS errors=${errors.join(' | ') || '(none)'}; `
             + `WASM panics=${wasmPanics.join(' | ') || '(none)'}; `
             + `WebGPU validation=${webgpuValidationErrors.join(' | ') || '(none)'}`,

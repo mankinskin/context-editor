@@ -1,12 +1,12 @@
 {
   "scenario": "lod-showcase",
-  "sha256": "2fb83975c5b26df04071ac60bc267f8f751fc7ab05a56f52e78a875089caa22d",
+  "sha256": "01a8b0e256a6d0dd02f9cae30fdaeb12860c019274665ddf6521038361bc637c",
   "viewport": {
     "width": 960,
     "height": 640
   },
   "settleFrames": 15,
-  "capturedAt": "2026-12-14T02:18:55.566Z",
+  "capturedAt": "2026-12-19T00:21:23.788Z",
   "comparisonMethod": "per-pixel-tolerance",
   "channelTolerance": 6,
   "maxMismatchRatio": 0.01

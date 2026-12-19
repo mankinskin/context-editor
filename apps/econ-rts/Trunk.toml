@@ -1,3 +1,6 @@
+[watch]
+paths = [".", "../../crates"]
+
 [serve]
 port = 8094
 open = false

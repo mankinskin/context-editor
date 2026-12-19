@@ -1,12 +1,12 @@
 {
   "scenario": "physics-drop",
-  "sha256": "fe1b0301ae24776d7e185b54f6533909988af7aa1ccd498d303a4aebe027ae1f",
+  "sha256": "176ec3bae7dff49b48db5a5969e27c3fd590ea1c4c092aeabc594c43cf64623b",
   "viewport": {
     "width": 960,
     "height": 640
   },
   "settleFrames": 15,
-  "capturedAt": "2026-12-14T02:19:23.718Z",
+  "capturedAt": "2026-12-19T00:21:51.960Z",
   "comparisonMethod": "per-pixel-tolerance",
   "channelTolerance": 6,
   "maxMismatchRatio": 0.01

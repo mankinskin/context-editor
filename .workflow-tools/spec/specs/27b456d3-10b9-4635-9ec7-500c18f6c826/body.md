@@ -18,6 +18,10 @@
   - `NativeUi` schedules dirty-gated `paint` in `PostUpdate` under `NativeUiSet::Paint`, gates `MouseMove` dirty marking on `over_panel || was_over_panel || mouse_captured` (preventing 3D viewport cursor motion from triggering full Blitz/Vello repaints), reuses a persistent `pixel_buf` swapped with the overlay `Image`, and fast-paths `alpha == 255` and `alpha == 0` during alpha un-premultiplication.
   - Opt-in native frame-time telemetry (`CONTEXT_LOG_PERF=1`) emits `PERF_TELEMETRY fps=... frame_ms=...` at 1 Hz via `perf::update_frame_metrics`.
 
+- **Shared Build-Time Tailwind CSS (`crates/ui-shell/styles/{tailwind.css,tailwind.config.js}`):**
+  - `tailwind.css` pins `@config "./tailwind.config.js";`, `@tailwind base/components/utilities;`, and `@layer components { .ui-interactive { pointer-events: auto; } }`.
+  - `tailwind.config.js` scans `crates/ui-shell/src/**/*.rs`, `crates/editor-tools/src/**/*.rs`, `apps/econ-rts/{src/**/*.rs,index.html}`, and `apps/level-editor/{src/**/*.rs,index.html}`. Web hosts (`apps/econ-rts/index.html`, `apps/level-editor/index.html`) compile this local stylesheet at build time via `<link data-trunk rel="tailwind-css" href="../../crates/ui-shell/styles/tailwind.css" />` with zero external CDN runtime dependency.
+
 ## Verification
 - `cargo test -p ui-shell --features native-ui`
 - `cargo check -p ui-shell --target wasm32-unknown-unknown`

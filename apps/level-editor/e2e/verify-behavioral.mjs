@@ -126,6 +126,46 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
 }
 
+function createRuntimeErrorCollector(page) {
+  const errors = [];
+  const wasmPanics = [];
+  const webgpuValidationErrors = [];
+  page.on('pageerror', (err) => errors.push(`uncaught JS: ${err.message}`));
+  page.on('console', (msg) => {
+    const text = msg.text();
+    if (/panicked at|wasm trap/i.test(text)) {
+      wasmPanics.push(text);
+    }
+    if (/WebGPU.*validation|validation error.*GPU|GPU validation/i.test(text)) {
+      webgpuValidationErrors.push(text);
+    }
+    if (msg.type() === 'error' && !/\.well-known\/trunk\/ws|favicon\.ico/i.test(text)) {
+      errors.push(`console.error: ${text}`);
+    }
+  });
+  return { errors, wasmPanics, webgpuValidationErrors };
+}
+
+function formatRuntimeErrors(collector) {
+  return (
+    `JS errors=${collector.errors.join(' | ') || '(none)'}; ` +
+    `WASM panics=${collector.wasmPanics.join(' | ') || '(none)'}; ` +
+    `WebGPU validation=${collector.webgpuValidationErrors.join(' | ') || '(none)'}`
+  );
+}
+
+function assertZeroRuntimeErrors(contextLabel, collector) {
+  if (collector.errors.length > 0) {
+    throw new Error(`uncaught JS/console errors during ${contextLabel}:\n  ${collector.errors.join('\n  ')}`);
+  }
+  if (collector.wasmPanics.length > 0) {
+    throw new Error(`WASM panics during ${contextLabel}:\n  ${collector.wasmPanics.join('\n  ')}`);
+  }
+  if (collector.webgpuValidationErrors.length > 0) {
+    throw new Error(`WebGPU validation errors during ${contextLabel}:\n  ${collector.webgpuValidationErrors.join('\n  ')}`);
+  }
+}
+
 async function bootstrapApp(page, expectedFingerprint, hasLocalDist) {
   const canvas = page.locator('#bevy-canvas');
   await canvas.waitFor({ state: 'visible', timeout: 30_000 });
@@ -577,7 +617,7 @@ const TESTS = [
       await waitForEditorFrames(page, snap.frame, 8, 'render synced terrain edits');
 
       const screenshotDir = process.env.QA_SCREENSHOT_DIR
-        ?? '/home/linus/.copilot/session-state/9eaba99b-c4aa-4806-a292-654479698b5a/files';
+        || path.resolve(APP_DIR, '../../target/qa-screenshots');
       mkdirSync(screenshotDir, { recursive: true });
       const screenshotPath = path.join(screenshotDir, 'level-editor-preset-9-p0-sim-debugger.png');
       await page.screenshot({ path: screenshotPath, fullPage: false });
@@ -615,29 +655,22 @@ async function runTests(browser, targetUrl, selectedTests, expectedFingerprint, 
     const t0 = Date.now();
     try {
       await withWarmContext(browser, VIEWPORT, async (page) => {
-        const errors = [];
-        page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
-        page.on('console', (msg) => {
-          const text = msg.text();
-          if (msg.type() === 'error') {
-            if (!text.includes('.well-known/trunk/ws')) {
-              errors.push(`console.error: ${text}`);
-            }
-          } else if (/panicked at/i.test(text)) {
-            errors.push(`wasm-panic: ${text}`);
-          }
-        });
+        const runtimeErrors = createRuntimeErrorCollector(page);
 
-        await page.goto(targetUrl, { waitUntil: 'load', timeout: 30_000 });
-        await bootstrapApp(page, expectedFingerprint, hasLocalDist);
-        if (errors.length > 0) {
-          throw new Error(`Errors during app bootstrap:\n  ${errors.join('\n  ')}`);
+        try {
+          await page.goto(targetUrl, { waitUntil: 'load', timeout: 30_000 });
+          await bootstrapApp(page, expectedFingerprint, hasLocalDist);
+        } catch (err) {
+          throw new Error(`${err.message}; ${formatRuntimeErrors(runtimeErrors)}`);
         }
+        assertZeroRuntimeErrors('app bootstrap', runtimeErrors);
 
-        await t.fn(page);
-        if (errors.length > 0) {
-          throw new Error(`Console/page errors during ${label}:\n  ${errors.join('\n  ')}`);
+        try {
+          await t.fn(page);
+        } catch (err) {
+          throw new Error(`${err.message}; ${formatRuntimeErrors(runtimeErrors)}`);
         }
+        assertZeroRuntimeErrors(label, runtimeErrors);
       });
       const elapsed = Date.now() - t0;
       results.push({ name: label, ok: true });

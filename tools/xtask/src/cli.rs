@@ -14,6 +14,7 @@ use std::{
 };
 
 use clap::{
+    parser::ValueSource,
     Arg,
     ArgAction,
     Command,
@@ -23,6 +24,7 @@ use crate::{
     dag::{
         execute_dag,
         CacheFlag,
+        Capability,
         DagGraph,
         DagRunSummary,
         ExitCode,
@@ -40,8 +42,9 @@ use crate::{
         run_single_scenario,
     },
     report::{
-        print_terminal_summary,
-        write_reports,
+        load_comparison_baseline,
+        print_terminal_summary_with_deltas,
+        write_reports_with_comparison,
     },
     workspace_dag::{
         build_workspace_dag_nodes,
@@ -120,6 +123,12 @@ fn test_subcommand() -> Command {
                 .help("Directory for results.json and junit.xml"),
         )
         .arg(
+            Arg::new("compare-results")
+                .long("compare-results")
+                .value_name("PATH")
+                .help("Compare measured wall-clock timing against an explicit prior results.json or historical scope baseline JSON"),
+        )
+        .arg(
             Arg::new("no-rebuild")
                 .long("no-rebuild")
                 .visible_alias("require-fresh-fingerprint")
@@ -164,7 +173,8 @@ fn test_subcommand() -> Command {
             Arg::new("timeout-secs")
                 .long("timeout-secs")
                 .default_value("300")
-                .value_parser(clap::value_parser!(u64)),
+                .value_parser(clap::value_parser!(u64))
+                .help("Per-node watchdog timeout in seconds (default 300; W2 and W7 default to 600 unless explicitly set)"),
         )
         .arg(
             Arg::new("list")
@@ -299,6 +309,7 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         workspace_root.join(report_dir_raw)
     };
     let timeout = Duration::from_secs(*sub.get_one::<u64>("timeout-secs").unwrap());
+    let timeout_explicit = sub.value_source("timeout-secs") == Some(ValueSource::CommandLine);
     let profile = sub.get_one::<String>("profile").unwrap().clone();
     let target_triple = sub.get_one::<String>("target").unwrap().clone();
     let features: Vec<String> = sub
@@ -316,10 +327,31 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
     let headless_only = sub.get_flag("headless-only");
     let check_isolation = sub.get_flag("check-isolation");
     let scenario_opt = sub.get_one::<String>("scenario");
+    let compare_results_opt = sub.get_one::<String>("compare-results");
     let filters: Vec<String> = sub
         .get_many::<String>("filter")
         .map(|vals| vals.cloned().collect())
         .unwrap_or_default();
+
+    let prior_results = match compare_results_opt {
+        Some(raw) => {
+            let p = Path::new(raw);
+            let resolved = if p.is_absolute() || p.exists() {
+                p.to_path_buf()
+            } else {
+                workspace_root.join(p)
+            };
+            match load_comparison_baseline(&resolved) {
+                Ok(parsed) => Some((resolved, parsed)),
+                Err(e) => {
+                    eprintln!("compare-results error: {e}");
+                    return ExitCode::InvalidCliOrDag;
+                }
+            }
+        }
+        None => None,
+    };
+    let prior_ref = prior_results.as_ref().map(|(p, r)| (p.as_path(), r));
 
     let capabilities = CapabilitySet::probe(workspace_root);
 
@@ -336,17 +368,29 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         for target in ["econ-rts", "level-editor"] {
             let cfg = FingerprintConfig::for_target(target, &profile, &features, &target_triple);
             if let Ok(f) = compute_build_fingerprint(workspace_root, &cfg) {
-                fps.insert(target.to_string(), f.hex);
+                fps.insert(format!("{target}@{target_triple}"), f.hex);
             }
         }
         println!(
             "\nIsolation Proof: failures={}/{}, seeds={:?}",
             iso_summary.failures, iso_summary.total_runs, iso_summary.seeds
         );
-        if let Err(e) = write_reports(&report_dir, &summary, fps, 0, 0, Some(iso_summary)) {
-            eprintln!("failed to write reports: {e}");
-        }
-        print_terminal_summary(&summary, &report_dir, 0, 0);
+        let deltas = match write_reports_with_comparison(
+            &report_dir,
+            &summary,
+            fps,
+            0,
+            0,
+            Some(iso_summary),
+            prior_ref,
+        ) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("failed to write reports: {e}");
+                Vec::new()
+            }
+        };
+        print_terminal_summary_with_deltas(&summary, &report_dir, 0, 0, &deltas);
         return exit_code;
     }
 
@@ -364,21 +408,77 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             return ExitCode::InvalidCliOrDag;
         };
 
-        let mut fps = BTreeMap::new();
-        let fp = sc.app_target.and_then(|target| {
-            let cfg = FingerprintConfig::for_target(target, &profile, &features, &target_triple);
-            compute_build_fingerprint(workspace_root, &cfg).ok().map(|c| {
-                fps.insert(target.to_string(), c.hex.clone());
-                c
-            })
+        let is_browser_scenario = sc.required_capabilities.iter().any(|c| {
+            matches!(
+                c,
+                Capability::Wasm32Target | Capability::Playwright | Capability::WebGpu
+            )
         });
+        let sc_triple = if is_browser_scenario {
+            "wasm32-unknown-unknown"
+        } else {
+            target_triple.as_str()
+        };
 
-        // If --no-rebuild is requested alongside a target app, verify its dist fingerprint too.
-        if no_rebuild {
-            if let (Some(target), Some(ref computed)) = (sc.app_target, &fp) {
+        let mut fps = BTreeMap::new();
+        let fp = match sc.app_target {
+            Some(target) => {
+                let cfg = FingerprintConfig::for_target(target, &profile, &features, sc_triple);
+                match compute_build_fingerprint(workspace_root, &cfg) {
+                    Ok(c) => {
+                        fps.insert(format!("{target}@{sc_triple}"), c.hex.clone());
+                        Some(c)
+                    }
+                    Err(e) => {
+                        eprintln!("fingerprint error: {e}");
+                        return ExitCode::InvalidCliOrDag;
+                    }
+                }
+            }
+            None => None,
+        };
+
+        // Only browser/WASM scenarios consume apps/<target>/dist/.build-fingerprint.json.
+        // Headless host scenarios must not depend on browser dist artifacts under --no-rebuild.
+        if no_rebuild && is_browser_scenario {
+            if let (Some(target), Some(ref wasm_fp)) = (sc.app_target, &fp) {
                 let app_dir = workspace_root.join("apps").join(target);
-                if let Err(e) = verify_dist_fingerprint(&app_dir, computed) {
+                if let Err(e) = verify_dist_fingerprint(&app_dir, wasm_fp) {
                     eprintln!("STALE_FINGERPRINT: {e}");
+                    let report = NodeReport {
+                        id: sc.canonical_id.to_string(),
+                        aliases: sc.aliases.iter().map(|s| s.to_string()).collect(),
+                        description: sc.description.to_string(),
+                        deps: vec![],
+                        status: NodeStatus::Fail,
+                        duration_ms: 0,
+                        cache_hit: CacheFlag::None,
+                        build_fingerprint: Some(wasm_fp.hex.clone()),
+                        root_cause_node_id: None,
+                        failure_reason: Some(e.to_string()),
+                        stdout_tail: String::new(),
+                        stderr_tail: String::new(),
+                        diagnostic_bundle_path: None,
+                        started_ms: None,
+                        finished_ms: None,
+                        failure_kind: Some(crate::dag::NodeFailureKind::StaleFingerprint),
+                    };
+                    let summary = DagRunSummary {
+                        exit_code: ExitCode::StaleFingerprint,
+                        total_duration: Duration::ZERO,
+                        reports: vec![report],
+                    };
+                    let deltas = write_reports_with_comparison(
+                        &report_dir,
+                        &summary,
+                        fps,
+                        0,
+                        0,
+                        None,
+                        prior_ref,
+                    )
+                    .unwrap_or_default();
+                    print_terminal_summary_with_deltas(&summary, &report_dir, 0, 0, &deltas);
                     return ExitCode::StaleFingerprint;
                 }
             }
@@ -398,13 +498,14 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             Some(crate::dag::NodeFailureKind::Fail) => ExitCode::TestFailed,
             None => ExitCode::AllPassed,
         };
+        let dur_ms = dur.as_millis() as u64;
         let report = NodeReport {
             id: sc.canonical_id.to_string(),
             aliases: sc.aliases.iter().map(|s| s.to_string()).collect(),
             description: sc.description.to_string(),
             deps: vec![],
             status: res.status,
-            duration_ms: dur.as_millis() as u64,
+            duration_ms: dur_ms,
             cache_hit: CacheFlag::None,
             build_fingerprint: res.build_fingerprint,
             root_cause_node_id: None,
@@ -412,6 +513,8 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             stdout_tail: crate::process::tail_lines(&res.stdout, 40),
             stderr_tail: crate::process::tail_lines(&res.stderr, 40),
             diagnostic_bundle_path: None,
+            started_ms: Some(0),
+            finished_ms: Some(dur_ms),
             failure_kind: res.failure_kind,
         };
         let summary = DagRunSummary {
@@ -419,10 +522,22 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
             total_duration: dur,
             reports: vec![report],
         };
-        if let Err(e) = write_reports(&report_dir, &summary, fps, 0, 0, None) {
-            eprintln!("failed to write reports: {e}");
-        }
-        print_terminal_summary(&summary, &report_dir, 0, 0);
+        let deltas = match write_reports_with_comparison(
+            &report_dir,
+            &summary,
+            fps,
+            0,
+            0,
+            None,
+            prior_ref,
+        ) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("failed to write reports: {e}");
+                Vec::new()
+            }
+        };
+        print_terminal_summary_with_deltas(&summary, &report_dir, 0, 0, &deltas);
         return exit_code;
     }
 
@@ -448,6 +563,7 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
         no_rebuild,
         update_baselines: update,
         timeout,
+        timeout_explicit,
     };
     let executor = Arc::new(WorkspaceExecutor::new(opts, capabilities));
     let budget = match sub.get_one::<usize>("jobs") {
@@ -467,10 +583,22 @@ fn run_test_subcommand(workspace_root: &Path, sub: &clap::ArgMatches) -> ExitCod
     let trunk_count = executor.trunk_build_invocations.load(Ordering::SeqCst);
     let fps = executor.fingerprint_map();
 
-    if let Err(e) = write_reports(&report_dir, &summary, fps, p0_count, trunk_count, None) {
-        eprintln!("failed to write reports: {e}");
-    }
-    print_terminal_summary(&summary, &report_dir, p0_count, trunk_count);
+    let deltas = match write_reports_with_comparison(
+        &report_dir,
+        &summary,
+        fps,
+        p0_count,
+        trunk_count,
+        None,
+        prior_ref,
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("failed to write reports: {e}");
+            Vec::new()
+        }
+    };
+    print_terminal_summary_with_deltas(&summary, &report_dir, p0_count, trunk_count, &deltas);
     if summary.exit_code == ExitCode::AllPassed && summary.reports.iter().any(|r| r.status == NodeStatus::Fail) {
         return ExitCode::TestFailed;
     }

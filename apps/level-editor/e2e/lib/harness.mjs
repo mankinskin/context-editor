@@ -251,6 +251,54 @@ export async function launchBrowser() {
   });
 }
 
+const ALLOWED_NON_HTTP_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
+const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+/**
+ * Returns true only for local data/blob/about URLs or HTTP(S) loopback hosts
+ * (`127.0.0.1`, `localhost`, `[::1]`). Any external network request fails closed.
+ */
+export function isAllowedLoopbackOrLocalUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (ALLOWED_NON_HTTP_PROTOCOLS.has(parsed.protocol)) {
+    return true;
+  }
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    return ALLOWED_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  }
+  return false;
+}
+
+/**
+ * Enforce loopback-only browser requests on a BrowserContext, blocking and
+ * failing closed with `EXTERNAL_NETWORK_REQUEST_BLOCKED` on any non-loopback
+ * HTTP(S) request.
+ */
+export async function installLoopbackOnlyNetworkGuard(context, onFailure = null) {
+  await context.route('**/*', async (route) => {
+    const req = route.request();
+    const reqUrl = req.url();
+    if (isAllowedLoopbackOrLocalUrl(reqUrl)) {
+      await route.continue();
+      return;
+    }
+    const diagnosticErr = new Error(
+      `EXTERNAL_NETWORK_REQUEST_BLOCKED: ${req.method()} ${reqUrl}`,
+    );
+    await route.abort('blockedbyclient').catch(() => {});
+    if (typeof onFailure === 'function') {
+      onFailure(diagnosticErr);
+    } else {
+      throw diagnosticErr;
+    }
+  });
+}
+
 /**
  * Reuse an existing Chromium browser instance across multiple isolated scenarios,
  * creating a fresh BrowserContext + Page per scenario so zero cookies, storage,
@@ -258,9 +306,18 @@ export async function launchBrowser() {
  */
 export async function withWarmContext(browser, viewport, fn) {
   const context = await browser.newContext({ viewport });
+  let rejectRouteFailure;
+  const routeFailurePromise = new Promise((_, reject) => {
+    rejectRouteFailure = reject;
+  });
+  routeFailurePromise.catch(() => {});
+
   try {
+    await installLoopbackOnlyNetworkGuard(context, rejectRouteFailure);
     const page = await context.newPage();
-    return await fn(page, context);
+    const fnPromise = Promise.resolve().then(() => fn(page, context));
+    fnPromise.catch(() => {});
+    return await Promise.race([fnPromise, routeFailurePromise]);
   } finally {
     await context.close().catch(() => {});
   }

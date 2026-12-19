@@ -398,11 +398,20 @@ pub fn verify_dist_fingerprint(
         )));
     };
     if sidecar.build_fingerprint != expected.hex {
+        let triple_hint = if sidecar.target != expected.config.target_triple {
+            format!(
+                " (triple mismatch: dist sidecar={}, expected={})",
+                sidecar.target, expected.config.target_triple
+            )
+        } else {
+            String::new()
+        };
         return Err(FingerprintError::Stale(format!(
-            "stale dist/.build-fingerprint.json for {}: found {}, expected {}",
+            "stale dist/.build-fingerprint.json for {}: found {}, expected {}{}",
             app_dir.display(),
             sidecar.build_fingerprint,
-            expected.hex
+            expected.hex,
+            triple_hint
         )));
     }
     Ok(sidecar)
