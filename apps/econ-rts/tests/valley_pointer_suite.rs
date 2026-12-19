@@ -2076,24 +2076,10 @@ fn step6_blueprint_placement_and_possessed(fx: &mut ValleySuiteFixture) {
         px
     };
 
-    let hash_before = fx.harness.app.world().resource::<SimWorldRes>().0.state_hash();
-    let active_before = fx
-        .harness
-        .app
-        .world()
-        .resource::<SimWorldRes>()
-        .0
-        .entities
-        .active_count();
-    let sites_before = fx
-        .harness
-        .app
-        .world()
-        .resource::<SimWorldRes>()
-        .0
-        .economy
-        .construction_sites
-        .len();
+    let sim = &fx.harness.app.world().resource::<SimWorldRes>().0;
+    let hash_before = sim.state_hash();
+    let ids_before = sim.entities.iter_active_ids().collect::<Vec<_>>();
+    let sites_before = sim.economy.construction_sites.len();
 
     let water_step = InteractionStep::Click {
         level: InteractionLevel::PhysicalInput,
@@ -2119,7 +2105,11 @@ fn step6_blueprint_placement_and_possessed(fx: &mut ValleySuiteFixture) {
             "invalid placement reason must be surfaced"
         );
         assert_eq!(sim.state_hash(), hash_before);
-        assert_eq!(sim.entities.active_count(), active_before);
+        assert_eq!(
+            sim.entities.iter_active_ids().collect::<Vec<_>>(),
+            ids_before,
+            "invalid placement must preserve entity indices and generations"
+        );
         assert_eq!(sim.economy.construction_sites.len(), sites_before);
         assert_eq!(
             sim.pending_commands()
@@ -2212,6 +2202,11 @@ fn step6_blueprint_placement_and_possessed(fx: &mut ValleySuiteFixture) {
         let sim = &world.resource::<SimWorldRes>().0;
         let origin = world.resource::<FloatingOrigin>();
         let cfg = world.resource::<WorldGenConfig>();
+        assert_eq!(
+            fx.handles.state.snapshot().pending_blueprint_count,
+            0,
+            "resuming must clear the pending blueprint badge"
+        );
         let (&site_id, site) = sim
             .economy
             .construction_sites
@@ -2284,7 +2279,9 @@ fn step6_blueprint_placement_and_possessed(fx: &mut ValleySuiteFixture) {
         .0
         .economy
         .construction_sites
-        .len();
+        .keys()
+        .copied()
+        .collect::<Vec<_>>();
 
     let poss_step = InteractionStep::Click {
         level: InteractionLevel::PhysicalInput,
@@ -2311,7 +2308,7 @@ fn step6_blueprint_placement_and_possessed(fx: &mut ValleySuiteFixture) {
                     .economy
                     .construction_sites
                     .len()
-                    == sites_before_poss + 1
+                    == sites_before_poss.len() + 1
             },
         )
         .expect("Stockpile ConstructionSite must spawn in Possessed mode");
@@ -2321,18 +2318,18 @@ fn step6_blueprint_placement_and_possessed(fx: &mut ValleySuiteFixture) {
         let sim = &world.resource::<SimWorldRes>().0;
         let origin = world.resource::<FloatingOrigin>();
         let cfg = world.resource::<WorldGenConfig>();
-        let min_dist = sim
+        let (&new_id, site) = sim
             .economy
             .construction_sites
-            .keys()
-            .map(|&sid| {
-                let rp = world_pos_to_render_vec3(sim.entity_position(sid).unwrap(), origin, cfg);
-                (rp - expected_poss_render).length()
-            })
-            .fold(f32::INFINITY, f32::min);
+            .iter()
+            .find(|(id, _)| !sites_before_poss.contains(id))
+            .expect("new possessed construction site");
+        assert_eq!(site.target_archetype, ArchetypeId::STOCKPILE);
+        let actual = world_pos_to_render_vec3(sim.entity_position(new_id).unwrap(), origin, cfg);
+        let distance = (actual - expected_poss_render).length();
         assert!(
-            min_dist <= 0.05,
-            "Possessed ConstructionSite render distance {min_dist} > 0.05"
+            distance <= 0.05,
+            "Possessed ConstructionSite render distance {distance} > 0.05"
         );
     }
 }

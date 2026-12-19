@@ -1,6 +1,6 @@
 # 03 — Phased Implementation & Verification Slices
 
-> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4` & `IT-4b` `QA_VERIFIED`; `IT-0`, `IT-4c`, `IT-5`–`IT-7` `PENDING`**
+> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4` & `IT-4b` `QA_VERIFIED`; `IT-4c` `IN_PROGRESS`; `IT-0`, `IT-5`–`IT-7` `PENDING`**
 > Part of the [Interaction Testing Track](./README.md). Prioritizes a thin first proof on `econ-rts`, a second-app proof on `level-editor`, regression-free migration of existing suites, Windows-native WSL2 browser execution (`IT-4b`), minimal onboarding of the 3 uncovered apps, and explicit deferral of optional extensions.
 >
 > **Gate A (`G-A1`–`G-A5`) is approved for implementation scope (`2026-12-18`).** `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4`, and `IT-4b` are implemented, contract-reviewed, and `QA_VERIFIED` (see [Slice `IT-4`](#slice-it-4--regression-free-browser-suite-migration-econ-rts--level-editor-qa_verified) and [Slice `IT-4b`](#slice-it-4b--wsl2-windows-native-browser-testing-backend-qa_verified); `IT-4` is not reopened, and `IT-4b` unblocks WSL2 browser validation). **Next action: `IT-4c`** (Rust behavioral consolidation); optional parallel `IT-0` and follow-on slices `IT-4c`, `IT-5`–`IT-7` remain **`PENDING`** (see locked dispositions in [README.md](./README.md#gate-a-scope-decisions-approved-2026-12-18)). `G-A5` thresholds remain unhardened; `Gate B-BRP` (`IT-0` Go/No-Go), `Gate B` (`IT-7`), and `Plan 03 P1.7` remain open.
@@ -288,7 +288,9 @@
 <a id="it-4c"></a>
 ## Slice `IT-4c` — Rust behavioral consolidation and retirement of the RTS JavaScript suite
 
-**Approved 2026-12-19 · PENDING · Depends on IT-1b, IT-2, IT-3 and IT-4b.** The verified IT-4 migration provides the comparison baseline. This slice changes the ongoing coverage contract for `econ-rts`. Review the level editor separately.
+**Approved 2026-12-19 · IN_PROGRESS · Depends on IT-1b, IT-2, IT-3 and IT-4b.** The verified IT-4 migration provides the comparison baseline. This slice changes the ongoing coverage contract for `econ-rts`. Review the level editor separately.
+
+See the [assertion inventory and baseline](./04-rts-behavioral-inventory.md) for migration status.
 
 Keep reusable input, frame synchronization, targeting and independent geometry in `crates/kernel-test-support`. Keep RTS fixtures, probes and gameplay assertions in `apps/econ-rts/tests`. New gameplay scenarios should run headlessly without JavaScript changes. IT-6 can reuse the same Rust interfaces.
 
