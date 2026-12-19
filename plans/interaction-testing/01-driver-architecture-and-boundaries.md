@@ -1,6 +1,6 @@
 # 01 — Driver Architecture & Boundaries
 
-> **Status: Gate A Scope Approved (`2026-12-18`) — Unimplemented**
+> Rust driver verified through IT-4c. Native agent integration is planned for IT-6.
 > Part of the [Interaction Testing Track](./README.md). Defines the smallest stable contract so simulation, UI, editor, and QA teams can write and run E2E interaction tests independently without coupling kernel crates to transport or product policy.
 
 ---
@@ -11,45 +11,14 @@
 
 ### 1.1 End-to-End Topology
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  AI Agent                                                                   │
-│    │  MCP (evaluating official Rust MCP SDK: modelcontextprotocol/rust-sdk  │
-│    ▼  / rmcp rather than hand-rolling MCP framing)                          │
-│  tools/context-test-mcp  (thin Rust MCP adapter; consolidated intent tools) │
-└───────────────────────────────┬─────────────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Shared Rust Test API  (used identically by cargo test & context-test-mcp)  │
-│    • Scenarios & Fixtures   • 3-Level Interaction Drivers                   │
-│    • Introspection & Assertions   • Local Compound Runner & Trace Engine    │
-├─────────────────────────┬─────────────────────────┬─────────────────────────┤
-│ 1. Native BRP Adapter   │ 2. In-Process Driver    │ 3. Browser Adapter      │
-│ • Live Bevy app with    │ • Headless deterministic│ • Playwright + ?e2e=1   │
-│   opt-in e2e-brp +      │   Bevy app in Rust      │   read-only WASM JS     │
-│   allowlisted ctx_e2e/* │ • Triggers/replays      │   bridge                │
-│ • (Or Candidate C narrow│   cargo test regressions│ • Real DOM/CSS/DPR +    │
-│   loopback/stdio fallback│                        │   WebGPU parity         │
-│   if BRP fails IT-0)    │                         │                         │
-└─────────────────────────┴──────────┬──────────────┴─────────────────────────┘
-                                     │
-                 ┌───────────────────┴───────────────────┐
-                 ▼ (dev-dep / test-only)                 ▼ (read-only)
-┌─────────────────────────────────────────┐ ┌─────────────────────────────────┐
-│  App-Specific Test Adapters (apps/*)    │ │  Existing Shared Kernel         │
-│  • Domain fixtures & semantic aliases   │ │  (Strictly Transport-Free!)     │
-│  • Production plugin bundles            │ │  • world-geo / sim-core         │
-│  • Domain probes & independent oracles  │ │  • kernel-input / introspect    │
-│  • Pure-Rust cargo test regressions     │ │  • camera-rig / ui-shell        │
-└─────────────────────────────────────────┘ │  • voxel-svo / voxel-render     │
-                                            │  • diagram-render / editor-tools│
-┌─────────────────────────────────────────┐ └─────────────────────────────────┘
-│  tools/xtask  (workspace xtask binary)  │
-│  • DAG suite orchestration              │
-│  • Input-content build fingerprinting   │
-│  • Isolation proofs & Playwright leaves │
-└─────────────────────────────────────────┘
+Rust owns behavioral assertions and deterministic replay. The planned custom Rust MCP server exposes those contracts to agents. BRP carries typed operations into opt-in native apps. Playwright owns browser delivery and presentation. Share fixture identities and selected observable outcomes across channels. See [the ownership and kernel coverage matrix](./05-kernel-inspection-and-transport.md).
+
+```text
+cargo test ────────────────────────────► Rust scenario driver
+agent ─► MCP over stdio ─┬─────────────► registered Rust scenarios
+                         └─► BRP ─────► native app providers
+xtask ─┬─► Rust suites
+       └─► Playwright ─► DOM, WASM and WebGPU
 ```
 
 ### 1.2 Component & Workspace Boundaries
@@ -57,8 +26,7 @@
 | Component | Responsibility | Dependency & Security Boundary |
 |---|---|---|
 | `crates/kernel-test-support` | Shared transport-free scenario schema, 3-level interaction contract, semantic snapshot/probe types, diagnostic channels, and replayable trace contracts | Dev-dependency / test-only; zero MCP, HTTP, BRP listener, or Playwright dependencies |
-| `crates/kernel-test-driver` *(optional split)* | Headless in-process Bevy schedule/execution driver (`ManualDuration`, mock `PrimaryWindow`/DPR, raw message injection, condition waiters) if separating Bevy plugin/schedule dependencies from lightweight `kernel-test-support` contracts proves cleaner during `IT-1a`/`IT-3` (otherwise a module/feature in `kernel-test-support`) | Transport-free; mounts production app plugins; kernel crates never depend on it |
-| `tools/context-test-mcp` | Rust MCP server binary (evaluating official Rust MCP SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk)) exposing consolidated agent-facing tools over the Shared Rust Test API across Native BRP, In-Process, and Browser adapters | Strictly outside kernel crates; orchestrates experiments locally (`interaction_run`, `wait_until`) rather than polling per frame |
+| `tools/context-test-mcp` (planned) | Rust stdio server using `rmcp`, typed native BRP client and registered headless runs | No transport dependencies in kernel crates. Named browser runs delegate to xtask. |
 | `tools/xtask` | Workspace `xtask` binary for automated DAG suite orchestration, input-content build fingerprinting/caching, finite-sample isolation verification, and Playwright leaf execution | Build/test orchestrator only; invokes existing standalone scripts cleanly as leaf nodes |
 | App-specific test adapters (`apps/*`) | Domain-specific fixture construction, semantic alias binding, domain probes (`SimWorld` tables/ledgers, SVO instances), independent CPU oracle inputs, and pure-Rust `cargo test` regressions | App-owned; production kernel crates (`crates/*`) never depend on MCP, HTTP, BRP listeners, or Playwright |
 
@@ -67,8 +35,8 @@
 1. **Zero transport in kernel crates:** `world-geo`, `sim-core`, `kernel-input`, `kernel-introspect`, `camera-rig`, `ui-shell`, `voxel-svo`, `voxel-render`, `diagram-render`, and `editor-tools` **never** depend on HTTP, JSON-RPC, MCP, BRP listeners, WebSockets, or Playwright.
 2. **Minimal additions to `kernel-introspect`:** Reuse existing transport-free primitives (`InspectableRegistry`, `SelectedEntities`, `FrameMetrics`, `LogRingBuffer`). Any new diagnostic hook must remain pure ECS/data with zero UI/render/network dependencies.
 3. **No duplicate game logic & no heavy framework up front:** Drivers mount **production** app plugin/schedule groups (refactored into a headless-compatible `build_app_plugins(...)` entry point per app) rather than re-registering hand-picked systems in test code.
-4. **Determinism & `state_hash()` preservation:** Test hooks, probes, and visual ROI captures are strictly **read-only** with respect to `SimWorld`, `SimRng`, `CommandLog`, and `state_hash()`.
-5. **Native BRP security gate:** Any native BRP integration is strictly gated behind `cfg(all(not(target_arch = "wasm32"), feature = "e2e-brp"))` **plus** an explicit runtime opt-in flag/env var, binds loopback (`127.0.0.1`) on an ephemeral port, and enforces a **server-side method allowlist** that refuses all stock BRP ECS mutation methods (`5 / 5` verified over HTTP).
+4. **Determinism & `state_hash()` preservation:** Observational hooks, probes, and visual ROI captures are strictly **read-only** with respect to `SimWorld`, `SimRng`, `CommandLog`, and `state_hash()`.
+5. Enable `e2e-brp` only in native debug/test builds with explicit runtime opt-in. Require authenticated loopback sessions, an ephemeral port and an exact server-side method registry. HTTP refusal checks remain pending.
 
 ---
 
@@ -109,12 +77,12 @@ To ensure semantic helpers **never silently bypass the behavior under test**, ev
 
 ### 2.3 Driver Capability Matrix
 
-| Capability | In-Process Headless Rust | Native Blitz/Vello (`native-ui`) | Browser Playwright (`wasm32`) | `tools/context-test-mcp` Native Adapter (`IT-0` / `IT-6`: Candidate B BRP or Candidate C Fallback) |
+| Capability | In-Process Headless Rust | Native Blitz/Vello (`native-ui`) | Browser Playwright (`wasm32`) |  Planned native BRP |
 |---|---|---|---|---|
-| Real `InputSystems` → `KernelInputPlugin` → `SimSet` | **Yes** (Levels 1–3) | **Yes** (Levels 1–3) | **Yes** (Levels 1–2 real DOM; Level 3 via fixture only) | **Yes** (Levels 1–3 via allowlisted `ctx_e2e/*` or narrow loopback/stdio) |
-| Deterministic `ManualDuration` single-frame/tick stepping | **Yes** | **Yes** | No (real rAF + `SimControl` step) | No on live window (`RemoteLast` ack only; explicit `SimControl` pause/step); **Yes** via In-Process Driver |
-| Real UI hit-test, focus, DPR, `contextmenu`, DOM drags | Gate injection only (`UiInputGate`) | **Yes** (Blitz/Vello) | **Yes** (real DOM + CSS) | No on BRP (Bevy messages only, not OS/DOM); **Yes** when routing to Browser Adapter |
-| WebGPU / SVO shader / TLAS / LOD visual output | No | No (CPU/Vello UI only) | **Yes** (WebGPU Chromium) | Native GPU (targeted ROI) or WebGPU via Browser Adapter |
+| Real `InputSystems` → `KernelInputPlugin` → `SimSet` | **Yes** (Levels 1–3) | **Yes** (Levels 1–3) | **Yes** (Levels 1–2 real DOM; Level 3 via fixture only) | **Yes** (Levels 1–3 via allowlisted `ctx_e2e/*`) |
+| Deterministic `ManualDuration` single-frame/tick stepping | **Yes** | **Yes** | No (real rAF + `SimControl` step) | Bounded SimControl steps only |
+| Real UI hit-test, focus, DPR, `contextmenu`, DOM drags | Gate injection only (`UiInputGate`) | **Yes** (Blitz/Vello) | **Yes** (real DOM + CSS) | Bevy messages only |
+| WebGPU / SVO shader / TLAS / LOD visual output | No | No (CPU/Vello UI only) | **Yes** (WebGPU Chromium) | Diagnostics only, native GPU comparison deferred |
 | Expected relative runtime *(unmeasured hypothesis; benchmarked in `IT-1a`/`IT-2`)* | Fastest (in-process CPU; no browser or GPU boot) | Moderate (CPU + Blitz/Vello paint) | Slowest (Trunk WASM + Chromium/WebGPU boot) | Local loopback/stdio RPC + live native frame loop (no per-frame polling) |
 
 ---
@@ -164,7 +132,7 @@ Tests must **explicitly label** both their UI boundary tier and their [3-level i
 
 > **Governing Principle: The agent orchestrates experiments, not the simulation/frame loop.** Compound interaction sequences (`interaction_run`) and bounded predicates (`wait_until` with `max_ticks` / `max_frames` / `timeout_ms`) execute **locally inside the driver/app** rather than round-tripping per-frame RPCs, returning structured step-indexed boundary diagnostics (`pointer_capture`, `raycast_target`, `selected`, `command_enqueued`, `worker_task`) so failures isolate the exact broken subsystem boundary without screenshot scraping.
 
-Live agent debugging is a first-class deliverable in `IT-6` built around **`tools/context-test-mcp`** (evaluating the official Rust MCP SDK [`modelcontextprotocol/rust-sdk`](https://github.com/modelcontextprotocol/rust-sdk) / `rmcp`) as a **thin adapter over the Shared Rust Test API**. It routes identically to the Native BRP Adapter (Candidate B, preferred), narrow loopback/stdio fallback (Candidate C), headless In-Process Driver, and existing Web Playwright (`?e2e=1`) Browser Adapter—**never** polling per frame and **never** exposing arbitrary stock BRP writes.
+IT-6 uses the topology in §1.1. Only the native client speaks BRP. Keep each batch local to its executor.
 
 ### 6.1 Consolidated Agent-Facing MCP Capability Surface
 
@@ -177,7 +145,7 @@ Capabilities are organized around agent intent. To avoid tool-definition bloat i
 | **Interaction** | `input_click`, `input_drag`, `input_key`, `camera_set`, `camera_focus`, `ui_inspect`, `interaction_run` | Enforces the [3-level interaction fidelity contract](#22-explicit-3-level-interaction-fidelity-contract); `interaction_run` executes compound multi-step sequences locally in one RPC |
 | **Simulation & diagnostics** | `simulation_pause`, `simulation_step`, `wait_until`, `assert_state`, `diagnostics_read`, `trace_record`, `trace_replay`, `test_run` | Explicit `SimControl` / `ManualDuration` stepping, local bounded `wait_until`, structured boundary diagnostics, deterministic trace export/replay, and `cargo test` execution |
 
-When targeting a live native Bevy process, these consolidated MCP tools map onto the narrow server-allowlisted `ctx_e2e/*` transport endpoints (`ctx_e2e/discover`, `ctx_e2e/load_fixture`, `ctx_e2e/snapshot`, `ctx_e2e/project`, `ctx_e2e/act_batch`, `ctx_e2e/wait_condition`, `ctx_e2e/export_trace`, `ctx_e2e/reset`)—never stock BRP mutation methods.
+Map these intents to the versioned operations in [05](./05-kernel-inspection-and-transport.md). Advertise capabilities separately for each app and executor.
 
 ### 6.2 Bounded Agent Debugging Loop & Transport Backends
 
@@ -185,11 +153,4 @@ When targeting a live native Bevy process, these consolidated MCP tools map onto
 2. **Load Known Fixture:** Reset/load a deterministic fixture preset (`scenario_load` / `scenario_reset`) and wait for the ready barrier (`state_hash`, entity alias map, camera revision).
 3. **Local Compound Execution (No Per-Frame RPC):** Submit multi-step sequences (`interaction_run`) and bounded predicates (`wait_until` with `max_ticks`, `max_frames`, `timeout_ms`) with requested diagnostic channels (`input_capture`, `raycast`, `commands`, `worker_task`, `inventory`) to execute locally inside the driver/app—zero `sleep`.
 4. **Structured Boundary Diagnostics, Trace & Pure-Rust Regression:** On failure, inspect the step-indexed boundary report (`pointer_capture`, `raycast_target`, `selected`, `command_enqueued`, `worker_task`) + `LogRingBuffer` tail + `FrameMetrics`; export and minimize the replayable trace (`trace_record` / `trace_replay`), verify deterministic replay in the `IT-1a` Rust driver, and emit **one focused pure-Rust `cargo test` regression** (see worked walkthrough in [02-scenario-contract-and-runner-design.md §3](./02-scenario-contract-and-runner-design.md#3-worked-agent-repro-to-one-focused-rust-regression-loop)).
-5. **Clean Teardown:** Release input captures, expire session lease, and shut down ephemeral native/browser processes deterministically on detach or timeout (`app_stop`).
-
-| Comparison Axis | Path A (`IT-0` BRP GO — Candidate B, Preferred): `tools/context-test-mcp` over Allowlisted BRP + In-Process + Browser | Path B (`IT-0` BRP NO-GO — Candidate C, Fallback): `tools/context-test-mcp` over Narrow Loopback/Stdio (or Zero-Listener In-Process/CLI) + Browser |
-|---|---|---|
-| **Unified Agent Interface** | Same `tools/context-test-mcp` consolidated MCP tools & Shared Rust Test API | Identical `tools/context-test-mcp` consolidated MCP tools & Shared Rust Test API (zero change to agent workflows or scenarios) |
-| **Live Interaction Capability** | Live attach/inspect/local compound execution against an opt-in running native window (`e2e-brp` loopback ephemeral port + server-allowlisted `ctx_e2e/*`, **no arbitrary stock BRP**) + In-Process Rust + Web Playwright | Candidate C narrow loopback/stdio transport for opt-in native sessions **or**, when live native attach is disabled (zero-listener mode), **cannot attach live to an already-running interactive desktop GUI window** — live visual/DOM debugging runs via Web Playwright and native debugging runs via spawned In-Process/CLI sessions |
-| **Security & Determinism** | `cfg(all(not(target_arch = "wasm32"), feature = "e2e-brp"))` + explicit runtime opt-in; `5 / 5` stock BRP ECS write methods refused server-side; explicit `SimControl` stepping (`RemoteLast` is frame ack only) | Zero `bevy_remote` surface (and zero native network listener when running in In-Process/CLI + Web mode); exact `ManualDuration` determinism in headless Rust |
-| **Role** | Live native window debugging + headless Rust driver + Web Playwright DOM/WebGPU + pure-Rust `cargo test` regression export | Primary CI backbone + headless/narrow native repros + Web Playwright live browser debugging + pure-Rust `cargo test` regression export |
+5. **Clean Teardown:** Release input captures, expire session lease, and shut down owned native processes deterministically on detach or timeout (`app_stop`).

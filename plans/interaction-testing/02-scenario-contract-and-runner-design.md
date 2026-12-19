@@ -7,7 +7,7 @@
 
 ## 1. Cross-Driver Scenario Contract
 
-One typed/declarative Rust scenario contract drives **In-Process Rust (`cargo test`)**, **Browser Playwright (`?e2e=1`)**, and **`tools/context-test-mcp`** (Native BRP Adapter, narrow loopback/stdio fallback, and In-Process/CLI backends) with identical semantics:
+Rust scenarios and native MCP operations share typed actions and probes where supported. Record backend, fidelity and oracle for each step. Playwright shares fixture metadata and selected checkpoints such as W2 hashes. Browser-only failures retain a Playwright regression. See [channel responsibilities](./05-kernel-inspection-and-transport.md). The following contract describes Rust execution.
 
 | Field | Contract Specification |
 |---|---|
@@ -59,11 +59,11 @@ One typed/declarative Rust scenario contract drives **In-Process Rust (`cargo te
 
 ### 2.3 Minimal Per-App Onboarding Scenarios (Uncovered Apps)
 
-| App | Fixture / Preset | Minimal First Scenario (Thin Smoke) |
+| App and fixture | Rust behavior | Playwright smoke after ready, zero console or GPU errors |
 |---|---|---|
-| `apps/graph-editor` | Default sample context graph | Ready barrier → open `CommandPalette` / click node → assert `SelectedEntities` & `GraphSnapshot` selection delta + `MMB`/`RMB` camera orbit with zero UI leak & zero console errors |
-| `apps/turnbased-rpg` | Default tactical battlefield | Ready barrier → select friendly unit via pointer → hover/click valid tile → verify A* path & unit tile coordinate delta + turn state update with zero console errors |
-| `apps/svo-demo` | Default Block-DAG showcase | Ready barrier → toggle `DebugViewMode` (`Lit` → `Normals` → `Lit`), `LOD`, and `Orbit` via UI commands → assert `DemoSnapshot` state delta & zero WebGPU validation errors |
+| Graph editor, sample graph | Check palette gating, node selection in `SelectedEntities` and `GraphSnapshot`, MMB/RMB camera behavior | Focus and dismiss palette, click a node through the canvas |
+| Turn-based RPG, tactical battlefield | Verify friendly selection, A* path, tile delta and turn update | Click a unit and a valid tile, observe the UI response |
+| SVO demo, Block-DAG showcase | Assert Lit → Normals → Lit, LOD and orbit deltas in `DemoSnapshot` | Toggle one visible control and confirm WebGPU remains healthy |
 
 ---
 

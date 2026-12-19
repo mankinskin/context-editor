@@ -1,3 +1,5 @@
+> For current decisions see the [interaction testing plan](../plans/interaction-testing/README.md) and [kernel coverage and transport evaluation](../plans/interaction-testing/05-kernel-inspection-and-transport.md). The material below is background research.
+
 > how do agents end to end test unreal engine games
 
 AI agents end-to-end test Unreal Engine games by combining a control bridge (to compile, launch, drive inputs, and read state) with Unreal’s native testing and profiling stack (to verify logic, UI, and packaged builds). In practice, most teams split the loop into fast editor-side playtests and slower packaged/device runs. [1] (https://ai-game.dev/blog/automated-game-testing), [2] (https://www.strayspark.studio/blog/ai-game-qa-playtesting-agents-mcp), [3] (https://mcpmarket.com/tools/skills/unreal-engine-automation-1)
