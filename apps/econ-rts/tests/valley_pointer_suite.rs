@@ -2183,6 +2183,20 @@ fn step6_blueprint_placement_and_possessed(fx: &mut ValleySuiteFixture) {
         );
     }
 
+    // Independently project the expected snapped pad, including the pending pill's render offset.
+    let overlays = fx.handles.overlays.snapshot();
+    let badge = overlays
+        .badges
+        .iter()
+        .find(|b| b.id.starts_with("pending-bp-"))
+        .expect("pending blueprint badge");
+    let (vp, projection, camera) = live_camera_params(fx);
+    let anchor = expected_pad_render + Vec3::Y * 1.5;
+    let expected = cpu_oracle::project_render_point(anchor, vp, &projection, &camera).unwrap();
+    let actual = Vec2::new(badge.x_px as f32, badge.y_px as f32);
+    assert!(actual.distance(expected) <= 2.0, "pending badge {actual:?} vs {expected:?}");
+    assert_eq!(overlays.frame + 1, fx.harness.frame_count());
+
     // Unpause & step -> verify deterministic ConstructionSite spawn within <= 0.05 render units.
     fx.handles.cmds.send(RtsUiCmd::TogglePause);
     fx.harness
@@ -2288,6 +2302,12 @@ fn step6_blueprint_placement_and_possessed(fx: &mut ValleySuiteFixture) {
         .copied()
         .collect::<Vec<_>>();
 
+    fx.harness.move_cursor(poss_px).unwrap();
+    fx.harness.app.update();
+    assert!(matches!(
+        fx.harness.app.world().resource::<RtsSelectionState>().hover_pick,
+        PickTarget::Terrain { .. }
+    ));
     let poss_step = InteractionStep::Click {
         level: InteractionLevel::PhysicalInput,
         target: TargetRef::ViewportPx([poss_px.x, poss_px.y]),
@@ -2518,3 +2538,125 @@ fn valley_pointer_suite_five_ordering_shuffle() {
 
 #[path = "valley_pointer_suite/stress.rs"]
 mod stress;
+
+#[test]
+fn sandbox_hud_and_crater() {
+    let _guard = lock_global_state();
+    let mut fx = build_valley_pointer_suite("econ_rts/sandbox_hud", 1.0);
+    fx.handles.cmds.send(RtsUiCmd::ResetSandbox);
+    fx.harness.app.update();
+    fx.harness
+        .app
+        .world_mut()
+        .resource_mut::<SimControl>()
+        .paused = true;
+    fx.harness.app.update();
+
+    let initial = fx.handles.state.snapshot();
+    assert!(initial.mass_conserved);
+    let sim = &fx.harness.app.world().resource::<SimWorldRes>().0;
+    assert!(sim.verify_mass_conservation().is_ok());
+    let hash = sim.state_hash();
+    let ops = sim.terrain_edits.ops().len();
+    for changed in [true, false] {
+        fx.handles.cmds.send(RtsUiCmd::ToggleTheme);
+        fx.harness.app.update();
+        let hud = fx.handles.state.snapshot();
+        assert_eq!(hud.theme != initial.theme, changed);
+        assert_eq!(hud.local_stocks, initial.local_stocks);
+        assert_eq!(
+            fx.harness
+                .app
+                .world()
+                .resource::<SimWorldRes>()
+                .0
+                .state_hash(),
+            hash
+        );
+    }
+    fx.handles.cmds.send(RtsUiCmd::ApplyTestCrater);
+    fx.handles.cmds.send(RtsUiCmd::StepOnce);
+    fx.harness.app.update();
+    fx.harness.app.update();
+    let sim = &fx.harness.app.world().resource::<SimWorldRes>().0;
+    assert_eq!(sim.terrain_edits.ops().len(), ops + 1);
+    assert_ne!(sim.state_hash(), hash);
+}
+
+#[test]
+fn running_strategic_placement() {
+    let _guard = lock_global_state();
+    let mut fx = build_valley_pointer_suite("econ_rts/strategic", 1.0);
+    fx.handles
+        .cmds
+        .send(RtsUiCmd::StartPlacement(Some(ArchetypeId::STOCKPILE)));
+    fx.harness.app.update();
+    let (vp, projection, camera) = live_camera_params(&fx);
+    let world = fx.harness.app.world();
+    assert!(!world.resource::<SimControl>().paused);
+    let expected = world_pos_to_render_vec3(
+        fx.waypoints.dry_pad_wp,
+        world.resource::<FloatingOrigin>(),
+        world.resource::<WorldGenConfig>(),
+    );
+    let px =
+        cpu_oracle::project_render_point(expected, vp, &projection, &camera)
+            .unwrap();
+    let tick = fx.probe.sim_tick(world);
+    fx.harness
+        .click_viewport(px, MouseButtonKind::Left, tick)
+        .unwrap();
+    fx.harness
+        .wait_until(
+            WaitPolicy::new(10, 10, None),
+            "running site",
+            &fx.probe,
+            |world| {
+                world
+                    .resource::<SimWorldRes>()
+                    .0
+                    .economy
+                    .construction_sites
+                    .len()
+                    == 1
+            },
+        )
+        .unwrap();
+    let world = fx.harness.app.world();
+    let sim = &world.resource::<SimWorldRes>().0;
+    let (&id, site) = sim.economy.construction_sites.iter().next().unwrap();
+    assert_eq!(site.target_archetype, ArchetypeId::STOCKPILE);
+    let actual = world_pos_to_render_vec3(
+        sim.entity_position(id).unwrap(),
+        world.resource::<FloatingOrigin>(),
+        world.resource::<WorldGenConfig>(),
+    );
+    assert!(actual.distance(expected) <= 0.05);
+}
+
+#[test]
+fn zoom_out_releases_protagonist() {
+    let _guard = lock_global_state();
+    let mut fx = build_valley_pointer_suite("econ_rts/handoff", 1.0);
+    fx.handles.cmds.send(RtsUiCmd::PossessProtagonist);
+    fx.harness.app.update();
+    fx.harness.app.update();
+    assert_eq!(fx.handles.state.snapshot().protagonist_mode, "Possessed");
+    for _ in 0..16 {
+        let tick = fx.probe.sim_tick(fx.harness.app.world());
+        fx.harness
+            .wheel(Some(Vec2::new(480., 320.)), -1., tick)
+            .unwrap();
+        if fx.harness.app.world().resource::<CameraRigSettings>().mode
+            != CameraModeKind::ThirdPersonFollow
+        {
+            break;
+        }
+    }
+    fx.handles.cmds.send(RtsUiCmd::StepOnce);
+    fx.harness.app.update();
+    fx.harness.app.update();
+    let hud = fx.handles.state.snapshot();
+    assert_eq!(hud.protagonist_mode, "Autonomous");
+    assert!(hud.protagonist_stance.contains("SelfCare"));
+}
