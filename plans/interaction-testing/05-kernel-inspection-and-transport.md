@@ -1,6 +1,6 @@
 # Kernel inspection, interaction and transport decision
 
-Reviewed 2026-12-19 against `1099d0d`. **Build the custom Rust MCP server over BRP for opt-in native sessions.** The product decision is made. IT-0 still has to demonstrate live transport readiness. There is no deployed listener or MCP server in this revision.
+The [custom Rust MCP server](../../tools/context-test-mcp/README.md) uses restricted BRP for five opt-in native fixtures. Gate B-BRP passed for this scope on 2026-12-19. The evaluation below distinguishes the original experiments against `1099d0d` from integrated results.
 
 ## Which channel owns a check?
 
@@ -55,9 +55,9 @@ Use an explicit native debug/test feature plus runtime opt-in, authenticated loc
 
 | Candidate | Evidence and decision |
 |---|---|
-| A, [community MCP server 0.19.0](https://docs.rs/crate/bevy_brp_mcp/0.19.0) | Reference for existing clients and tooling. Its manifest targets compatible Bevy 0.18.1. Generic reflection alone cannot supply our domain probes and execution contract. Package download failed during this evaluation, so app compatibility and overhead are unverified. |
-| B, custom Rust MCP over BRP | Selected for implementation. The dispatch test below supports typed app methods with a small registry. Keep the wire and live-session gates open. |
-| C, dedicated loopback or stdio | Contingency if the pinned BRP implementation cannot meet the lifecycle or isolation checks. It adds protocol ownership and loses direct BRP compatibility. No comparative runtime measurement yet. |
+| A, [community MCP server 0.19.0](https://docs.rs/crate/bevy_brp_mcp/0.19.0) | Reference for existing clients and tooling. Its manifest targets compatible Bevy 0.18.1. Generic reflection alone cannot supply our domain probes and execution contract. Source review found a fixed HTTP path and no credential header. The stock client cannot attach to our restricted endpoint. Its macro dependency could not be fetched for a runtime comparison. |
+| B, custom Rust MCP over BRP | Selected and integrated. The live gate below covers typed app methods and serialized worker replay. |
+| C, dedicated loopback or stdio | Contingency if the pinned BRP implementation cannot meet the lifecycle or isolation checks. It adds protocol ownership and loses direct BRP compatibility. An isolated stdio implementation completed the same worker proof. See the follow-up below. |
 
 ### Isolated checks
 
@@ -73,6 +73,63 @@ Use an explicit native debug/test feature plus runtime opt-in, authenticated loc
 
 - The HTTP gate rejected an invalid bearer, all 19 stock methods including the five specified writes, wrong build, duplicate controller, conflicting retry and stale epoch. It verified query, queue, cancellation, release, lease expiry, teardown and restart. Default econ-rts and feature-enabled WASM dependency trees excluded the bridge. The feature-enabled release bridge had no listener symbols and the WASM bridge compiled empty.
 - A separate controller launched the native worker fixture, observed both projected targets, sent a semantic batch, fetched JSON and replayed it in a fresh process. One local sample took 7.33 ms from submit to completed status and 2.07 ms median per HTTP call. This is diagnostic evidence only. A later real stdio client verified the complete MCP path twice including a duplicate submit. Replay compared actions, per-step diagnostics, command observations, acknowledgements and hashes, ending at `0xbcb7a7a5f1526fd4`. A controlled wrong step hash identified step 1.
-- The process mounts the production ECS schedule with a manual clock and a mock window. Only RemoteLast runs while paused for inspection. This does not certify native GUI delivery, real-time scheduling, all app capabilities or parity with arbitrary stock BRP clients. A and C still lack comparable live measurements. The tooling gate is limited to this transport and fixture scope.
+- The process mounts the production ECS schedule with a manual clock and a mock window. Only RemoteLast runs while paused for inspection. This does not certify native GUI delivery, real-time scheduling, all app capabilities or parity with arbitrary stock BRP clients. The later comparison below includes a separate stdio run. The tooling gate is limited to this transport and fixture scope.
 
 Reproduce with the [server checks](../../tools/context-test-mcp/README.md). Preserve independent browser and native GUI gates.
+
+## Integrated verification on 2026-12-19
+
+The supported deployment is an opt-in native debug fixture for each of the five apps. See the [version 1 command reference](../../tools/context-test-mcp/README.md) for request examples and the per-fixture catalog. The [real stdio client tests](../../tools/context-test-mcp/tests/stdio.rs) and [host checks](../../tools/context-test-native/tests/gate.rs) are executable evidence. The SDK exposes three tools. The app registers eight BRP methods. No agent arguments specify executables, network destinations or asset output paths.
+
+| Capability | Checks and observed limits |
+|---|---|
+| Lifecycle and isolation | An external graph process survived two controller leases. Reset of attached state was rejected. Owned reset gave a new scope and rejected stale handles and revisions. The HTTP test exercised rejection, expiration and restart. A separate deterministic test expired the lease at button-down and observed release on the next update. Default native and feature-enabled WASM dependency trees excluded both bridge and Bevy Remote for every app. The optimized bridge contained no exported implementation symbols. |
+| ECS and input | Read paged entity details, hierarchy, components, resources, Update systems and retained input message counts. The graph layout toggle round-tripped through the inspector. An FPS write and malformed input failed. Exercised press, move, release, click, drag, scroll, chord, text and focus with no remaining pressed keys or buttons. Valley step 2 exercises the UI input gate. Native fixtures cannot prove DOM focus, OS text input or paint. |
+| Camera and world | The client unprojected a pixel, projected a point along the returned ray and checked agreement within 0.1 logical pixel. RTS picking reports sorted hit distances and occlusion for the initial two fixture bounds and sampled terrain. The valley Rust suite owns general terrain, overlap, zoom and DPR 1/2 checks. Tests use a mock window at DPR 1 for live BRP. |
+| Simulation and economy | The client checked a frozen pause, four idle frames, one exact tick and resume through the app channel. It exercised stockpile start and cancel, grid, ledger, selection, autonomy and a crater. The harvest proof checks recycled generations, task progression, inventory and ledger. Valley covers invalid placement and possession. |
+| Voxels and assets | The editor client filled a bounded region, checked a cell before and after undo and redo, extracted and stamped a blueprint, verified the material at its destination and dispatched spawn, bake, copy, paste and detach. Presets reload using an isolated in-memory copy of blueprint assets. SVO reads expose node records, cell materials and DAG compression totals. The client checked five view modes and LOD, orbit, shadow and reflection settings. GPU residency and culling counters require a renderer, absent here. WebGPU smoke is independent. |
+| App workflows | The level editor also ran the production gizmo undo flow, palette, tools and camera modes. Graph tests checked node creation, deletion and selection and dispatched edge and layout commands. The RPG checked active unit and cursor movement and dispatched move, wall, crater and reset. The RPG has continuous movement and no end-turn command. SVO has no registered inspector, keymap, UI gate or metrics/log resources. |
+| Diagnostics | One revision of snapshot diffs, latest-job traces, log and metrics probes where mounted, bounded predicates, cancel and failed-step diagnostics. The graph test deliberately exhausted a two-frame predicate. Generic traces record dispatch and snapshots. Only the worker proof compares a serialized recording in a fresh process. Browser G1 passed through MCP. Running without browser tools returned UNAVAILABLE and exit 3. |
+
+The tests distinguish successful command dispatch from verified effects. Individual gameplay invariants stay in the Rust suites. The bridge exposes registered fields, query-specific component values and app commands. Unrestricted writes, arbitrary serialization of private ECS state and arbitrary filesystem I/O are outside the contract. Cancellation is cooperative at driver boundaries. A single synchronous app system can run past a deadline.
+
+### Agent reproduction
+
+A separate stdio session initialized the server, read all five live manifests and ran the following sequence. The local transcript and manifests are under `target/interaction-runs/agent-*/`. Reproduce the recording, wrong checkpoint and recovery with the ignored `native_worker` stdio test. It writes fresh `native-<scope>` directories with `manifest.json`, `trace.json`, `divergence.json` and `recovery.json`. Generated files are outside source control.
+
+1. Launch the 1280 × 720 worker fixture. Inspect a checkpoint. Resolve worker and deposit at approximately (640.00, 335.83) and (712.66, 339.88). Both were first in their independent hit lists.
+2. Submit the advertised three-step action list guarded by the checkpoint revision. Read status, economy and trace. The ledger and worker inventory each reached three timber. The worker returned to Idle.
+3. Replay with an all-zero hash at zero-based step 1. The first divergence was step 1. Repeat without the override and recover the original hash. The focused Rust regression is `worker_harvest_end_to_end_trace_and_deterministic_replay`.
+
+| Step | Tick | State hash | Command evidence |
+|---|---:|---|---|
+| 0 select | 2 | `0xbb0e49987b3080a9` | Empty |
+| 1 order | 4 | `0x37e68541f728b087` | ContextualOrder issued for tick 2, faction 1, sequence 0, unit 0 generation 0, target 1 generation 2 |
+| 2 wait | 42 | `0xbcb7a7a5f1526fd4` | Same single command |
+
+The observer samples between CommandEnqueue and StepWorld because the queue can drain within one update. The regression compares the full stamped command and every recorded step. No replay expectation changes the source trace.
+
+### Provider ownership and acceptance tests
+
+| Runtime surface | Owner, policy and units | Executable checks |
+|---|---|---|
+| `kernel-input`, `ui-shell` | Read gate and capture state, send physical Bevy messages in logical pixels and domain commands through the app UI channels. Browser focus and CSS pixels belong to Playwright. | `native_apps`, `lost_lease_releases_drag_on_next_update`, `valley_pointer_suite_full_flow_a_dpr_2_0`, G1/R1/S1/W3 |
+| `kernel-introspect` and derive | The macro generates field metadata at compile time. The runtime registry owns validation and edits. Queries page records and exclude raw reflection writes. | `native_apps`, `native_rejections` |
+| `camera-rig`, `world-geo`, `sim-core` | Read camera matrices in render units and terrain relative to floating origin in meters. Sim commands use the original tick clock and stamped queue. | `native_clock`, `native_worker`, `headless_camera_projection_round_trip_at_dpr_1_and_2`, valley suites and the 39-stage bounds audit |
+| `voxel-svo`, `voxel-render`, `diagram-render` | Read integer cells, node records, compression sizes, render settings and CPU diagram vertex counts. Change views through demo commands. Only browser runs exercise the GPU. | `native_domains`, `native_rejections`, S1 and G1 |
+| `editor-tools`, app presets and assets | The fixture accepts bounded voxel selections, registered presets and existing blueprint IDs. Editor commands own change history. The in-memory asset store prevents extracted blueprints from writing into the checkout. | `native_domains`, `native_apps`, `native_rejections` |
+| `kernel-test-support`, native host and MCP | Manual frames, generation-safe handles, trace and job identity. The kernel crates have no dependency on either transport. | `real_client`, `http_gate`, `attached_controller_does_not_own_process`, `native_worker`, `browser_client`, `unavailable_browser` |
+
+The combined Windows WebGPU run passed 26 nodes with zero reused browser receipts. The first run rebuilt all five WASM apps. A subsequent run rebuilt two. The default headless path passed 11 nodes without Trunk. The runner passed 24 integration tests and two unit tests. These runs exclude optional L4 visual baselines and human approval.
+
+### Follow-up comparison using the worker fixture
+
+| Candidate | Steps 1–8 in the [IT-0 demonstration](./03-phased-implementation-and-verification-slices.md) | Cost and compatibility |
+|---|---|---|
+| A, community 0.19.0 | Launch of this ignored test target untested. The required session cannot be established, so steps 2–8 were not run through A. | Source declares 47 tool variants including two debug-only variants. Its `brp_execute` takes method, params and port. The client posts to `/jsonrpc` without a bearer header. A matching request returned HTTP 403 on the real fixture. The source became available on retry, but Cargo could not fetch `bevy_brp_mcp_macros`. No client runtime timing or project lockfile changes. |
+| B, custom MCP over BRP | All eight passed. Five direct HTTP runs also exported and replayed the worker trace in a separate process. | Median submit-through-completed-status time 7.85 ms over five fresh launches. The bridge adds opt-in Bevy Remote and HTTP dependencies. Three public tools include offline and browser dispatch. |
+| C, dedicated stdio | All eight passed in a temporary Rust test using the same worker fixture, actions and serialized replay. | Median synchronous run time 2.25 ms over five fresh launches. Four requests for discovery, query, run and trace, plus quit. No new dependencies. The parent owns both pipes. The prototype lacked external attachment, queued cancellation and MCP integration. |
+
+Times exclude build, startup and replay. Both paths ended at `0xbcb7a7a5f1526fd4`. B was measured directly over loopback including polling. C returned the completed action in one exchange and used the earlier isolated fixture revision. These samples do not isolate protocol overhead. The manual clock runs no gameplay frames while idle. The earlier dispatcher microbench measures update cost separately. No equivalent A or C frame-cost benchmark was obtained.
+
+The original scratch HTTP prototype once closed before flushing its release acknowledgement. The integrated listener gives the response a bounded opportunity to finish during shutdown. All five integrated repeats completed release and replay. Retain B for external attachment, lifecycle control and compatibility with the chosen BRP method contract. C remains a viable option for a future owned-process-only use case.

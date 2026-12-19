@@ -1,6 +1,6 @@
 # 01 — Driver Architecture & Boundaries
 
-> Rust driver verified through IT-4c. Native agent integration is planned for IT-6.
+> The [Rust MCP server](../../tools/context-test-mcp/README.md) and opt-in native fixtures are verified through IT-6. The intent names in section 6 map to discover, native_session and test_run.
 > Part of the [Interaction Testing Track](./README.md). Defines the smallest stable contract so simulation, UI, editor, and QA teams can write and run E2E interaction tests independently without coupling kernel crates to transport or product policy.
 
 ---
@@ -11,7 +11,7 @@
 
 ### 1.1 End-to-End Topology
 
-Rust owns behavioral assertions and deterministic replay. The planned custom Rust MCP server exposes those contracts to agents. BRP carries typed operations into opt-in native apps. Playwright owns browser delivery and presentation. Share fixture identities and selected observable outcomes across channels. See [the ownership and kernel coverage matrix](./05-kernel-inspection-and-transport.md).
+Rust owns behavioral assertions and deterministic replay. The custom Rust MCP server exposes those contracts to agents. BRP carries typed operations into opt-in native apps. Playwright owns browser delivery and presentation. Share fixture identities and selected observable outcomes across channels. See [the ownership and kernel coverage matrix](./05-kernel-inspection-and-transport.md).
 
 ```text
 cargo test ────────────────────────────► Rust scenario driver
@@ -26,7 +26,7 @@ xtask ─┬─► Rust suites
 | Component | Responsibility | Dependency & Security Boundary |
 |---|---|---|
 | `crates/kernel-test-support` | Shared transport-free scenario schema, 3-level interaction contract, semantic snapshot/probe types, diagnostic channels, and replayable trace contracts | Dev-dependency / test-only; zero MCP, HTTP, BRP listener, or Playwright dependencies |
-| `tools/context-test-mcp` (planned) | Rust stdio server using `rmcp`, typed native BRP client and registered headless runs | No transport dependencies in kernel crates. Named browser runs delegate to xtask. |
+| `tools/context-test-mcp` | Rust stdio server using `rmcp`, typed native BRP client and registered headless runs | No transport dependencies in kernel crates. Named browser runs delegate to xtask. |
 | `tools/xtask` | Workspace `xtask` binary for automated DAG suite orchestration, input-content build fingerprinting/caching, finite-sample isolation verification, and Playwright leaf execution | Build/test orchestrator only; invokes existing standalone scripts cleanly as leaf nodes |
 | App-specific test adapters (`apps/*`) | Domain-specific fixture construction, semantic alias binding, domain probes (`SimWorld` tables/ledgers, SVO instances), independent CPU oracle inputs, and pure-Rust `cargo test` regressions | App-owned; production kernel crates (`crates/*`) never depend on MCP, HTTP, BRP listeners, or Playwright |
 
@@ -36,7 +36,7 @@ xtask ─┬─► Rust suites
 2. **Minimal additions to `kernel-introspect`:** Reuse existing transport-free primitives (`InspectableRegistry`, `SelectedEntities`, `FrameMetrics`, `LogRingBuffer`). Any new diagnostic hook must remain pure ECS/data with zero UI/render/network dependencies.
 3. **No duplicate game logic & no heavy framework up front:** Drivers mount **production** app plugin/schedule groups (refactored into a headless-compatible `build_app_plugins(...)` entry point per app) rather than re-registering hand-picked systems in test code.
 4. **Determinism & `state_hash()` preservation:** Observational hooks, probes, and visual ROI captures are strictly **read-only** with respect to `SimWorld`, `SimRng`, `CommandLog`, and `state_hash()`.
-5. Enable `e2e-brp` only in native debug/test builds with explicit runtime opt-in. Require authenticated loopback sessions, an ephemeral port and an exact server-side method registry. HTTP refusal checks remain pending.
+5. Enable `e2e-brp` only in native debug/test builds with explicit runtime opt-in. Require authenticated loopback sessions, an ephemeral port and an exact server-side method registry. The [HTTP gate](../../tools/context-test-native/tests/gate.rs) rejects all 19 default methods.
 
 ---
 

@@ -1,9 +1,9 @@
 # 03 — Phased Implementation & Verification Slices
 
-> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4`, `IT-4b` & `IT-4c` `QA_VERIFIED`; `IT-5` and `IT-6a` verified, `IT-0` and `IT-6` in progress, `IT-7` deferred**
+> **Status: Gate A Scope Approved (`2026-12-18`) — `IT-1a`, `IT-1b`, `IT-2`, `IT-3`, `IT-4`, `IT-4b` & `IT-4c` `QA_VERIFIED`; `IT-5` and `IT-6` verified for five fixtures, `IT-0` selected B, `IT-7` deferred**
 > Part of the [Interaction Testing Track](./README.md). Prioritizes a thin first proof on `econ-rts`, a second-app proof on `level-editor`, regression-free migration of existing suites, Windows-native WSL2 browser execution (`IT-4b`), minimal onboarding of the 3 uncovered apps, and explicit deferral of optional extensions.
 >
-> Next up is live IT-0 verification. Gate B-BRP, Gate B, G-A5 budgets and Plan 03 P1.7 remain open.
+> Gate B-BRP passed for opt-in native fixtures. Gate B for optional extensions, G-A5 budgets and Plan 03 P1.7 remain open.
 
 ---
 
@@ -11,9 +11,9 @@
 
 IT-1a through IT-4c are verified. IT-5 extends app coverage. IT-0 gates live native attachment only. IT-6a uses the existing Rust driver. IT-6c needs the IT-5 providers and IT-6b transport. IT-6d closes the regression loop. IT-7 stays optional. Coordinate competing file writes and Cargo/Trunk builds. Track P1.7 separately.
 
-## Slice `IT-0` — Native transport evaluation (IN_PROGRESS)
+## Slice `IT-0` — Native transport evaluation (B selected for native fixtures)
 
-The tooling owner maintains the [comparison and isolated results](./05-kernel-inspection-and-transport.md). Develop B, custom MCP over BRP. Keep A, the community bridge, as a baseline and C, dedicated local transport, as a contingency. Keep prototypes outside default builds.
+The tooling owner maintains the [comparison and isolated results](./05-kernel-inspection-and-transport.md). The [live evaluation](./05-kernel-inspection-and-transport.md#native-gate-follow-up-2026-12-19) passed for B, custom MCP over BRP. C also completed steps 1–8. A lacks the authenticated HTTP transport required for this fixture. See the [follow-up comparison](./05-kernel-inspection-and-transport.md#follow-up-comparison-using-the-worker-fixture). Keep A, the community bridge, as a baseline and C, dedicated local transport, as a contingency. Keep prototypes outside default builds.
 
 - **Shared Minimal End-to-End Demonstration (Required Across All 3 Candidates):**
   1. Launch `econ-rts` (opt-in native debug/test build).
@@ -296,6 +296,8 @@ Keep reusable input, frame synchronization, targeting and independent geometry i
 ---
 
 ## Slice `IT-6` — Custom Rust MCP server and kernel controls
+
+**Verified 2026-12-19 for the five registered fixtures.** See the [implemented capability matrix, evidence and limitations](./05-kernel-inspection-and-transport.md#integrated-verification-on-2026-12-19). IT-6b covers lifecycle and isolation, IT-6c covers registered controls, and IT-6d covers worker replay plus independent browser reports.
 
 Tooling owns `tools/context-test-mcp` and integration tests. App owners supply opt-in providers. Keep reusable contracts in `kernel-test-support`. Follow [05](./05-kernel-inspection-and-transport.md) for the required coverage and [01 §6](./01-driver-architecture-and-boundaries.md) for tool groups.
 
