@@ -1,5 +1,6 @@
 //! Agent-facing stdio adapter. Only registered scenarios and named browser
 //! leaves can be executed. All child output stays outside the MCP stream.
+mod native;
 use kernel_test_support::TraceRecord;
 use rmcp::{
     handler::server::{
@@ -74,7 +75,7 @@ fn catalog() -> Value {
         .filter(|n| n.is_browser_execution() && !n.opt_in)
         .map(|n| json!({"id":n.id,"description":n.description}))
         .collect();
-    json!({"version":VERSION,"scenarios":scenarios,"browser":browser,"native_attach":false})
+    json!({"version":VERSION,"scenarios":scenarios,"browser":browser,"native_attach":true,"native_fixtures":["econ-rts/worker-harvest"]})
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -216,9 +217,23 @@ async fn execute(
 #[derive(Clone)]
 struct Server {
     tool_router: ToolRouter<Self>,
+    native: std::sync::Arc<tokio::sync::Mutex<Option<native::Session>>>,
 }
 #[tool_router]
 impl Server {
+    #[tool(
+        description = "Control the native worker-harvest fixture. Launch or attach, inspect snapshot, worker_1 or deposit_1, submit the fixture actions with a job ID, then status, trace, replay or stop."
+    )]
+    async fn native_session(
+        &self,
+        Parameters(req): Parameters<native::CommandArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut session = self.native.lock().await;
+        native::handle(&mut session, req)
+            .await
+            .map(CallToolResult::structured)
+    }
+
     #[tool(
         description = "Discover interaction checks, capability limits and contract version."
     )]
@@ -289,6 +304,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         [] => {
             let server = Server {
                 tool_router: Server::tool_router(),
+                native: Default::default(),
             };
             server
                 .serve(rmcp::transport::stdio())

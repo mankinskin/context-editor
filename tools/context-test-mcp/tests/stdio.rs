@@ -40,7 +40,7 @@ impl Client {
         loop {
             let line = self
                 .stdout
-                .recv_timeout(Duration::from_secs(120))
+                .recv_timeout(Duration::from_secs(660))
                 .expect("server response");
             let reply: Value = serde_json::from_str(&line)
                 .expect("only JSON-RPC is allowed on stdout");
@@ -51,8 +51,7 @@ impl Client {
     }
 }
 
-#[test]
-fn real_client() {
+fn connect() -> (std::process::Child, Client) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_context-test-mcp"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -84,6 +83,12 @@ fn real_client() {
         "{hello}"
     );
     client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    (child, client)
+}
+
+#[test]
+fn real_client() {
+    let (mut child, mut client) = connect();
     let tools = client.request(2, "tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
     for name in ["discover", "test_run"] {
@@ -96,7 +101,7 @@ fn real_client() {
     );
     let catalog = &discovery["result"]["structuredContent"];
     assert_eq!(catalog["version"], 1, "{discovery}");
-    assert_eq!(catalog["native_attach"], false);
+    assert_eq!(catalog["native_attach"], true);
     assert!(catalog["browser"]
         .as_array()
         .unwrap()
@@ -176,6 +181,61 @@ fn real_client() {
         client.request(10, "tools/list", json!({}))["result"]["tools"]
             .is_array()
     );
+    drop(client);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "launches the opt-in native BRP fixture"]
+fn native_worker() {
+    let (mut child, mut client) = connect();
+    let mut seq = 10;
+    let mut call = |action: &str, query: Option<&str>| {
+        seq += 1;
+        let reply=client.request(seq,"tools/call",json!({
+            "name":"native_session",
+            "arguments":{"version":1,"action":action,"job":"harvest","query":query}
+        }));
+        let result = reply["result"]["structuredContent"].clone();
+        assert!(!result.is_null(), "{action}: {reply}");
+        result
+    };
+    for _ in 0..2 {
+        let config = call("launch", None);
+        assert_eq!(
+            config["capabilities"]["fixture"],
+            "econ-rts/worker-harvest"
+        );
+        let before = call("inspect", None);
+        for alias in ["worker_1", "deposit_1"] {
+            let target = call("inspect", Some(alias));
+            assert_eq!(before[alias], target["id"]);
+            assert_eq!(target["viewport_px"].as_array().unwrap().len(), 2);
+        }
+        assert_eq!(before, call("inspect", None));
+        assert_eq!(call("submit", None)["status"], "queued");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let done = loop {
+            let result = call("status", None);
+            if result["status"] != "queued" {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline);
+        };
+        assert_eq!(done["status"], "done", "{done}");
+        assert_eq!(call("submit", None), done, "retry must not run twice");
+        let trace = call("trace", None);
+        assert_eq!(trace["initial_state_hash"], before["hash"]);
+        assert_eq!(
+            trace["steps"][1]["diagnostic"]["command_enqueued"],
+            "ContextualOrder"
+        );
+        let after = call("inspect", None);
+        assert_eq!(trace["final_state_hash"], after["hash"]);
+        assert_ne!(before["hash"], after["hash"]);
+        assert_eq!(call("replay", None)["hash"], after["hash"]);
+        assert_eq!(call("stop", None)["status"], "detached");
+    }
     drop(client);
     assert!(child.wait().unwrap().success());
 }

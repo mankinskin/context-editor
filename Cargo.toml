@@ -20,6 +20,7 @@ members = [
   "apps/econ-rts",
   "apps/level-editor",
   "tools/xtask",
+  "tools/context-test-native",
 ]
 
 [workspace.dependencies]

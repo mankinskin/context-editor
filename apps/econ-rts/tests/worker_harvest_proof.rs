@@ -6,86 +6,33 @@
 //! - Runs bounded `wait_until` (`max_ticks: 40`, `max_frames: 40`) for harvest completion + `TREE_STUMP`
 //! - Verifies `TraceRecord` JSON round-trip and bit-identical `state_hash()` across two independent runs.
 
-use std::{
-    collections::BTreeMap,
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 
 use bevy::prelude::*;
-use camera_rig::{
-    CameraModeKind,
-    CameraPose,
-    CameraRigSettings,
-};
+use camera_rig::{CameraModeKind, CameraPose, CameraRigSettings};
 use econ_rts::{
     configure_econ_rts_core,
-    interaction::{
-        find_walkable_spawn,
-        RtsSelectionState,
-    },
+    interaction::{find_walkable_spawn, RtsSelectionState},
     EconRtsChannels,
 };
-use kernel_input::{
-    CaptureTargetId,
-    PointerCaptureState,
-    UiInputGate,
-};
+use kernel_input::{CaptureTargetId, PointerCaptureState, UiInputGate};
 use kernel_test_support::{
     lock_global_state,
     oracle::{
-        pick_nearest_candidate,
-        project_point_to_viewport,
-        viewport_ray_from_matrices,
-        OracleBounds,
-        OracleCandidate,
+        pick_nearest_candidate, project_point_to_viewport, viewport_ray_from_matrices,
+        OracleBounds, OracleCandidate,
     },
-    serde_json,
-    DiagnosticChannel,
-    FailureDiagnosticBundle,
-    GenerationSafeId,
-    HeadlessAppHarness,
-    HeadlessCorePlugins,
-    InteractionLevel,
-    InteractionStep,
-    MouseButtonKind,
-    ScenarioDescriptor,
-    StepDiagnostic,
-    TargetRef,
-    TraceRecord,
-    ViewportSpec,
-    WaitPolicy,
-    WorldProbeProvider,
+    serde_json, DiagnosticChannel, FailureDiagnosticBundle, GenerationSafeId, HeadlessAppHarness,
+    HeadlessCorePlugins, InteractionLevel, InteractionStep, MouseButtonKind, ScenarioDescriptor,
+    StepDiagnostic, TargetRef, TraceRecord, ViewportSpec, WaitPolicy, WorldProbeProvider,
 };
 use sim_core::{
-    fixed_math::FIXED_SCALE,
-    world_pos_to_render_vec3,
-    ArchetypeId,
-    AvatarStance,
-    Bam16,
-    ControlMode,
-    EntityFlags,
-    EntitySpawnSpec,
-    FactionId,
-    FloatingOrigin,
-    GeologyTerrainQuery,
-    ItemKind,
-    OwnerId,
-    PickTarget,
-    SimConfig,
-    SimEntityId,
-    SimWorld,
-    SimWorldRes,
-    TerrainQuery,
-    WorkerTask,
-    WorldPos,
-    DEFAULT_SURFACE_VOXEL_SCALE_M,
+    fixed_math::FIXED_SCALE, world_pos_to_render_vec3, ArchetypeId, AvatarStance, Bam16,
+    ControlMode, EntityFlags, EntitySpawnSpec, FactionId, FloatingOrigin, GeologyTerrainQuery,
+    ItemKind, OwnerId, PickTarget, SimConfig, SimEntityId, SimWorld, SimWorldRes, TerrainQuery,
+    WorkerTask, WorldPos, DEFAULT_SURFACE_VOXEL_SCALE_M,
 };
-use voxel_svo::{
-    RegionPager,
-    VoxelWorld,
-    WorldGenConfig,
-    WorldMapMode,
-};
+use voxel_svo::{RegionPager, VoxelWorld, WorldGenConfig, WorldMapMode};
 
 const SCENARIO_SEED: u64 = 0x17C0_FFEE;
 const VIEWPORT_W: u32 = 1280;
@@ -118,24 +65,15 @@ impl WorldProbeProvider for EconRtsProbe {
             .or_else(|| Some("WORLD_3D".to_string()));
 
         let raycast_target = match sel.hover_pick {
-            PickTarget::Entity(id) => {
-                Some(format!("Entity({}:{})", id.index, id.generation))
-            },
+            PickTarget::Entity(id) => Some(format!("Entity({}:{})", id.index, id.generation)),
             PickTarget::Terrain { pos, .. } => {
                 Some(format!("Terrain({},{},{})", pos.x, pos.y, pos.z))
-            },
-            PickTarget::Water { pos, .. } => {
-                Some(format!("Water({},{},{})", pos.x, pos.y, pos.z))
-            },
+            }
+            PickTarget::Water { pos, .. } => Some(format!("Water({},{},{})", pos.x, pos.y, pos.z)),
             PickTarget::None => Some("None".to_string()),
         };
 
-        let selected = sel
-            .selected_units
-            .iter()
-            .copied()
-            .map(to_gen_id)
-            .collect();
+        let selected = sel.selected_units.iter().copied().map(to_gen_id).collect();
 
         let worker_task = sim
             .worker_jobs
@@ -179,25 +117,16 @@ impl WorldProbeProvider for EconRtsProbe {
         }
     }
 
-    fn sim_tick(
-        &self,
-        world: &World,
-    ) -> u64 {
+    fn sim_tick(&self, world: &World) -> u64 {
         world.resource::<SimWorldRes>().0.clock.tick
     }
 
-    fn state_hash(
-        &self,
-        world: &World,
-    ) -> u64 {
+    fn state_hash(&self, world: &World) -> u64 {
         world.resource::<SimWorldRes>().0.state_hash()
     }
 }
 
-fn spawn_recycled_timber_tree(
-    sim: &mut SimWorld,
-    pos: WorldPos,
-) -> SimEntityId {
+fn spawn_recycled_timber_tree(sim: &mut SimWorld, pos: WorldPos) -> SimEntityId {
     let sector_id = sim
         .config
         .topology
@@ -256,16 +185,20 @@ fn spawn_recycled_timber_tree(
     tree
 }
 
-fn fail_with_bundle(
-    harness: &HeadlessAppHarness,
-    probe: &EconRtsProbe,
-    reason: String,
-) -> ! {
+fn fail_with_bundle(harness: &HeadlessAppHarness, probe: &EconRtsProbe, reason: String) -> ! {
     let bundle: FailureDiagnosticBundle = harness.failure_bundle(reason, probe);
     panic!("{bundle}");
 }
 
-fn run_worker_harvest_once() -> TraceRecord {
+struct WorkerFixture {
+    harness: HeadlessAppHarness,
+    probe: EconRtsProbe,
+    deposit: SimEntityId,
+    worker_aim: Vec3,
+    deposit_aim: Vec3,
+}
+
+fn worker_fixture(configure: impl FnOnce(&mut App)) -> WorkerFixture {
     let viewport = ViewportSpec::new(VIEWPORT_W, VIEWPORT_H, 1.0);
     let scenario = ScenarioDescriptor {
         id: "econ-rts/worker-harvest".to_string(),
@@ -316,11 +249,7 @@ fn run_worker_harvest_once() -> TraceRecord {
     let worker_pos = dry_center;
 
     // Place deposit_1 within 2.0m of worker_1 on walkable terrain.
-    let deposit_probe = WorldPos::new(
-        dry_center.x + 2 * FIXED_SCALE,
-        0,
-        dry_center.z,
-    );
+    let deposit_probe = WorldPos::new(dry_center.x + 2 * FIXED_SCALE, 0, dry_center.z);
     let deposit_y = terrain
         .sample_surface(deposit_probe)
         .map_or(dry_center.y, |s| s.ground_y);
@@ -372,13 +301,7 @@ fn run_worker_harvest_once() -> TraceRecord {
     }
 
     let focus_render = world_pos_to_render_vec3(dry_center, &origin, &cfg);
-    let (cam_pos, cam_rot) = camera_rig::orbit_pose_clamped(
-        focus_render,
-        32.0,
-        512.0,
-        0.65,
-        -0.85,
-    );
+    let (cam_pos, cam_rot) = camera_rig::orbit_pose_clamped(focus_render, 32.0, 512.0, 0.65, -0.85);
 
     app.insert_resource(cfg);
     app.insert_resource(origin);
@@ -405,6 +328,7 @@ fn run_worker_harvest_once() -> TraceRecord {
         ))
         .id();
 
+    configure(&mut app);
     // 1 boot update so CameraUpdateSystems, TransformSystems, and project_rts_overlays settle.
     app.update();
 
@@ -425,9 +349,8 @@ fn run_worker_harvest_once() -> TraceRecord {
     // Verify independent CPU oracle projection & unambiguous ray-bounds winners (never reading hover_pick).
     let worker_aim_render = world_pos_to_render_vec3(worker_pos, &origin, &cfg)
         + Vec3::new(0.0, 0.90 / cfg.voxel_scale, 0.0);
-    let deposit_aim_render =
-        world_pos_to_render_vec3(deposit_pos, &origin, &cfg)
-            + Vec3::new(0.0, 2.00 / cfg.voxel_scale, 0.0);
+    let deposit_aim_render = world_pos_to_render_vec3(deposit_pos, &origin, &cfg)
+        + Vec3::new(0.0, 2.00 / cfg.voxel_scale, 0.0);
 
     {
         let world = harness.app.world();
@@ -440,20 +363,12 @@ fn run_worker_harvest_once() -> TraceRecord {
         let view_from_world = world_from_view.inverse();
         let vp_size = Vec2::new(VIEWPORT_W as f32, VIEWPORT_H as f32);
 
-        let worker_px = project_point_to_viewport(
-            worker_aim_render,
-            vp_size,
-            clip_from_view,
-            view_from_world,
-        )
-        .expect("worker_1 projected");
-        let deposit_px = project_point_to_viewport(
-            deposit_aim_render,
-            vp_size,
-            clip_from_view,
-            view_from_world,
-        )
-        .expect("deposit_1 projected");
+        let worker_px =
+            project_point_to_viewport(worker_aim_render, vp_size, clip_from_view, view_from_world)
+                .expect("worker_1 projected");
+        let deposit_px =
+            project_point_to_viewport(deposit_aim_render, vp_size, clip_from_view, view_from_world)
+                .expect("deposit_1 projected");
 
         assert!(
             worker_px.x >= 0.0
@@ -500,13 +415,8 @@ fn run_worker_harvest_once() -> TraceRecord {
         ];
 
         let svo_origin = cfg.svo_origin.as_vec3();
-        let w_ray = viewport_ray_from_matrices(
-            worker_px,
-            vp_size,
-            clip_from_view,
-            world_from_view,
-        )
-        .expect("worker ray");
+        let w_ray = viewport_ray_from_matrices(worker_px, vp_size, clip_from_view, world_from_view)
+            .expect("worker ray");
         let w_win = pick_nearest_candidate(
             (w_ray.origin - svo_origin) * cfg.voxel_scale,
             w_ray.dir,
@@ -519,13 +429,9 @@ fn run_worker_harvest_once() -> TraceRecord {
             "oracle ray must unambiguously pick worker_1"
         );
 
-        let d_ray = viewport_ray_from_matrices(
-            deposit_px,
-            vp_size,
-            clip_from_view,
-            world_from_view,
-        )
-        .expect("deposit ray");
+        let d_ray =
+            viewport_ray_from_matrices(deposit_px, vp_size, clip_from_view, world_from_view)
+                .expect("deposit ray");
         let d_win = pick_nearest_candidate(
             (d_ray.origin - svo_origin) * cfg.voxel_scale,
             d_ray.dir,
@@ -539,147 +445,191 @@ fn run_worker_harvest_once() -> TraceRecord {
         );
     }
 
-    // Step 0: SemanticInput LMB click on worker_1.
-    let step0 = InteractionStep::Click {
-        level: InteractionLevel::SemanticInput,
-        target: TargetRef::Alias("worker_1".to_string()),
-        button: MouseButtonKind::Left,
-        shift: false,
-    };
-    step0.validate().expect("step0 valid");
-    let worker_vp =
-        HeadlessAppHarness::project_world_to_viewport(harness.app.world(), worker_aim_render)
-            .expect("project worker_1 via real Camera");
-    let tick0 = probe.sim_tick(harness.app.world());
-    let ack0 = harness
-        .click_viewport(worker_vp, MouseButtonKind::Left, tick0)
-        .expect("click worker_1");
-    harness.record_step(step0, Some(ack0), &probe);
-
-    {
-        let world = harness.app.world();
-        let gate = world.resource::<UiInputGate>();
-        let capture = world.resource::<PointerCaptureState>();
-        let sel = world.resource::<RtsSelectionState>();
-        if gate.pointer_over_ui
-            || gate.pointer_dragging_ui
-            || capture.is_owned_by(CaptureTargetId::UI_WIDGET)
-        {
-            fail_with_bundle(
-                &harness,
-                &probe,
-                "Step 0 blocked by UI capture gate".to_string(),
-            );
-        }
-        if sel.selected_units != vec![worker_1] {
-            fail_with_bundle(
-                &harness,
-                &probe,
-                format!(
-                    "Step 0 expected selected_units=[{worker_1:?}], got {:?}",
-                    sel.selected_units
-                ),
-            );
-        }
+    WorkerFixture {
+        harness,
+        probe,
+        deposit: deposit_1,
+        worker_aim: worker_aim_render,
+        deposit_aim: deposit_aim_render,
     }
+}
 
-    // Step 1: SemanticInput RMB click on deposit_1 (generation >= 2).
-    let step1 = InteractionStep::Click {
+fn harvest_actions() -> Vec<InteractionStep> {
+    let click = |name: &str, button| InteractionStep::Click {
         level: InteractionLevel::SemanticInput,
-        target: TargetRef::Alias("deposit_1".to_string()),
-        button: MouseButtonKind::Right,
+        target: TargetRef::Alias(name.to_owned()),
+        button,
         shift: false,
     };
-    step1.validate().expect("step1 valid");
-    let deposit_vp = HeadlessAppHarness::project_world_to_viewport(
-        harness.app.world(),
-        deposit_aim_render,
-    )
-    .expect("project deposit_1 via real Camera");
-    let tick1 = probe.sim_tick(harness.app.world());
-    let ack1 = harness
-        .click_viewport(deposit_vp, MouseButtonKind::Right, tick1)
-        .expect("right-click deposit_1");
-    harness.record_step(step1, Some(ack1), &probe);
+    vec![
+        click("worker_1", MouseButtonKind::Left),
+        click("deposit_1", MouseButtonKind::Right),
+        InteractionStep::WaitUntil {
+            policy: WaitPolicy::new(40, 40, None),
+            predicate: "worker_harvest_complete".into(),
+        },
+    ]
+}
 
-    {
-        let world = harness.app.world();
-        let sel = world.resource::<RtsSelectionState>();
-        let sim = &world.resource::<SimWorldRes>().0;
-        if sel.last_enqueued_cmd.as_deref() != Some("ContextualOrder") {
-            fail_with_bundle(
-                &harness,
-                &probe,
-                format!(
-                    "Step 1 expected ContextualOrder, got {:?}",
-                    sel.last_enqueued_cmd
-                ),
-            );
+impl WorkerFixture {
+    // Validate the entire fixture contract before injecting any messages.
+    fn apply(&mut self, actions: &[InteractionStep]) -> Result<(), String> {
+        if actions != harvest_actions() || !self.harness.trace.steps.is_empty() {
+            return Err("expected a fresh worker-harvest scenario and its ordered actions".into());
         }
-        let task = sim.worker_jobs.get(&worker_1).map(|j| j.task);
-        match task {
-            Some(WorkerTask::HarvestingNode { node_id, .. })
-                if node_id == deposit_1 && node_id.generation >= 2 => {},
-            other => {
-                fail_with_bundle(
-                    &harness,
-                    &probe,
+        let worker_1 = self.probe.worker_alias_id;
+        let deposit_1 = self.deposit;
+        let probe = &self.probe;
+        let harness = &mut self.harness;
+        for (index, step) in actions.iter().enumerate() {
+            step.validate()
+                .map_err(|e| format!("step {index}: {e:?}"))?;
+            match step {
+                InteractionStep::Click {
+                    target: TargetRef::Alias(alias),
+                    button,
+                    ..
+                } => {
+                    let aim = match alias.as_str() {
+                        "worker_1" => self.worker_aim,
+                        "deposit_1" => self.deposit_aim,
+                        _ => return Err(format!("unknown alias {alias}")),
+                    };
+                    let at =
+                        HeadlessAppHarness::project_world_to_viewport(harness.app.world(), aim)
+                            .map_err(|e| format!("project {alias}: {e:?}"))?;
+                    let tick = probe.sim_tick(harness.app.world());
+                    let ack = harness
+                        .click_viewport(at, *button, tick)
+                        .map_err(|e| format!("click {alias}: {e:?}"))?;
+                    harness.record_step(step.clone(), Some(ack), probe);
+                    if index == 0 {
+                        let world = harness.app.world();
+                        let gate = world.resource::<UiInputGate>();
+                        let capture = world.resource::<PointerCaptureState>();
+                        let sel = world.resource::<RtsSelectionState>();
+                        if gate.pointer_over_ui
+                            || gate.pointer_dragging_ui
+                            || capture.is_owned_by(CaptureTargetId::UI_WIDGET)
+                        {
+                            fail_with_bundle(
+                                harness,
+                                probe,
+                                "Step 0 blocked by UI capture gate".to_string(),
+                            );
+                        }
+                        if sel.selected_units != vec![worker_1] {
+                            fail_with_bundle(
+                                harness,
+                                probe,
+                                format!(
+                                    "Step 0 expected selected_units=[{worker_1:?}], got {:?}",
+                                    sel.selected_units
+                                ),
+                            );
+                        }
+                    } else {
+                        let world = harness.app.world();
+                        let sel = world.resource::<RtsSelectionState>();
+                        let sim = &world.resource::<SimWorldRes>().0;
+                        if sel.last_enqueued_cmd.as_deref() != Some("ContextualOrder") {
+                            fail_with_bundle(
+                                harness,
+                                probe,
+                                format!(
+                                    "Step 1 expected ContextualOrder, got {:?}",
+                                    sel.last_enqueued_cmd
+                                ),
+                            );
+                        }
+                        let task = sim.worker_jobs.get(&worker_1).map(|j| j.task);
+                        match task {
+                            Some(WorkerTask::HarvestingNode { node_id, .. })
+                                if node_id == deposit_1 && node_id.generation >= 2 => {}
+                            other => {
+                                fail_with_bundle(
+                    harness,
+                    probe,
                     format!(
                         "Step 1 expected WorkerTask::HarvestingNode targeting {deposit_1:?}, got {other:?}"
                     ),
                 );
-            },
+                            }
+                        }
+                    }
+                }
+                InteractionStep::WaitUntil { policy, predicate } => {
+                    let wait_outcome = harness
+                        .wait_until(*policy, predicate, probe, |world| {
+                            let sim = &world.resource::<SimWorldRes>().0;
+                            let has_timber = sim
+                                .economy
+                                .storage
+                                .get(&worker_1)
+                                .is_some_and(|inv| inv.count_of(ItemKind::Timber) > 0);
+                            let ledger_ok = sim
+                                .economy
+                                .ledger
+                                .get(&ItemKind::Timber)
+                                .is_some_and(|l| l.harvested_from_world > 0);
+                            let is_stump = sim.entities.slot_of(deposit_1).is_some_and(|s| {
+                                sim.entities.archetype_ids[s] == ArchetypeId::TREE_STUMP
+                            });
+                            has_timber && ledger_ok && is_stump
+                        })
+                        .map_err(|bundle| bundle.to_string())?;
+
+                    assert!(wait_outcome.ticks_elapsed <= 40);
+                    assert!(wait_outcome.frames_elapsed <= 40);
+                }
+                _ => return Err(format!("unsupported step {index}")),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn replay_harvest(trace: &TraceRecord) -> Result<TraceRecord, String> {
+    let mut fixture = worker_fixture(|_| {});
+    let fresh = &fixture.harness.trace;
+    if trace.schema_version != TraceRecord::SCHEMA_VERSION
+        || trace.scenario != fresh.scenario
+        || trace.initial_state_hash != fresh.initial_state_hash
+    {
+        return Err("fixture mismatch".into());
+    }
+    let actions: Vec<_> = trace.steps.iter().map(|s| s.step.clone()).collect();
+    fixture.apply(&actions)?;
+    let actual = fixture.harness.trace;
+    for (i, (expected, observed)) in trace.steps.iter().zip(&actual.steps).enumerate() {
+        if expected != observed {
+            return Err(format!(
+                "first divergence at step {i}: expected {expected:?}, observed {observed:?}"
+            ));
         }
     }
-
-    // Step 2: bounded wait_until (max_ticks: 40, max_frames: 40) until worker_1 harvests Timber
-    // and deposit_1 depletes / transitions to TREE_STUMP.
-    let wait_outcome = harness
-        .wait_until(
-            WaitPolicy::new(40, 40, None),
-            "worker_harvest_complete",
-            &probe,
-            |world| {
-                let sim = &world.resource::<SimWorldRes>().0;
-                let has_timber = sim
-                    .economy
-                    .storage
-                    .get(&worker_1)
-                    .is_some_and(|inv| inv.count_of(ItemKind::Timber) > 0);
-                let ledger_ok = sim
-                    .economy
-                    .ledger
-                    .get(&ItemKind::Timber)
-                    .is_some_and(|l| l.harvested_from_world > 0);
-                let is_stump = sim
-                    .entities
-                    .slot_of(deposit_1)
-                    .is_some_and(|s| sim.entities.archetype_ids[s] == ArchetypeId::TREE_STUMP);
-                has_timber && ledger_ok && is_stump
-            },
-        )
-        .unwrap_or_else(|bundle| panic!("{bundle}"));
-
-    assert!(wait_outcome.ticks_elapsed <= 40);
-    assert!(wait_outcome.frames_elapsed <= 40);
-
-    harness.trace
+    if actual.final_state_hash != trace.final_state_hash {
+        return Err("final state mismatch".into());
+    }
+    Ok(actual)
 }
 
 #[test]
 fn worker_harvest_end_to_end_trace_and_deterministic_replay() {
     let _guard = lock_global_state();
 
-    let trace_1 = run_worker_harvest_once();
+    let mut fixture = worker_fixture(|_| {});
+    fixture.apply(&harvest_actions()).unwrap();
+    let trace_1 = fixture.harness.trace;
     assert_ne!(
         trace_1.final_state_hash, trace_1.initial_state_hash,
         "harvest progression must mutate state_hash"
     );
 
+    drop(fixture.harness.app);
     // Verify JSON round-trip serialization of TraceRecord.
     let json = trace_1.to_json_pretty().expect("serialize TraceRecord");
-    let round_tripped =
-        TraceRecord::from_json_str(&json).expect("deserialize TraceRecord");
+    let round_tripped = TraceRecord::from_json_str(&json).expect("deserialize TraceRecord");
     assert_eq!(round_tripped, trace_1);
     if let Some(path) = std::env::var_os("CTX_WORKER_TRACE") {
         use std::io::Write;
@@ -689,22 +639,15 @@ fn worker_harvest_end_to_end_trace_and_deterministic_replay() {
             .expect("export worker trace");
     }
 
-    // Second independent fresh App run with identical seed & steps must produce bit-identical state_hash.
-    let trace_2 = run_worker_harvest_once();
-    assert_eq!(
-        trace_1.initial_state_hash, trace_2.initial_state_hash,
-        "initial state hash must match across independent runs"
-    );
-    assert_eq!(
-        trace_1.final_state_hash, trace_2.final_state_hash,
-        "final state_hash must be bit-identical across independent runs"
-    );
-    assert_eq!(trace_1.steps.len(), trace_2.steps.len());
-    for (s1, s2) in trace_1.steps.iter().zip(trace_2.steps.iter()) {
-        assert_eq!(
-            s1.state_hash_after, s2.state_hash_after,
-            "step {} state_hash_after diverged",
-            s1.index
-        );
-    }
+    let trace_2 = replay_harvest(&round_tripped).unwrap();
+    assert_eq!(trace_1, trace_2);
+    let mut mismatch = round_tripped;
+    mismatch.steps[1].state_hash_after = "controlled mismatch".into();
+    assert!(replay_harvest(&mismatch)
+        .unwrap_err()
+        .starts_with("first divergence at step 1"));
 }
+
+#[cfg(all(debug_assertions,feature="e2e-brp", not(target_arch="wasm32")))]
+#[path = "support/native_worker.rs"]
+mod native_worker;

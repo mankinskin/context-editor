@@ -185,6 +185,9 @@ fn is_relevant_input_path(rel_slash: &str, target: &str) -> bool {
     ) {
         return true;
     }
+    if rel_slash.starts_with("tools/context-test-native/") && target == "native-interaction" {
+        return true;
+    }
     if rel_slash.starts_with("crates/") || rel_slash.starts_with("assets/") {
         return true;
     }
@@ -194,7 +197,7 @@ fn is_relevant_input_path(rel_slash: &str, target: &str) -> bool {
     if is_app_e2e_runner_path(rel_slash) {
         return false;
     }
-    if target == "workspace" || target == "all" {
+    if target == "workspace" || target == "all" || target == "native-interaction" {
         return rel_slash.starts_with("apps/");
     }
     let app_prefix = format!("apps/{target}/");
