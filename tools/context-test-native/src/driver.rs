@@ -209,14 +209,38 @@ pub fn run_batch<T>(
     job: String,
     raw: Value,
 ) {
+    let baseline = harness(state)
+        .app
+        .world()
+        .resource::<Session>()
+        .baseline
+        .clone();
     let mut observations = Vec::new();
+    let mut step = 0;
     let mut held = None;
     let start = Instant::now();
     let outcome = (|| -> Result<(), String> {
-        let actions = serde_json::from_value::<Vec<Action>>(raw.clone())
-            .map_err(|e| e.to_string())?;
+        let actions = raw
+            .as_array()
+            .ok_or("expected action array")?
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                step = index;
+                serde_json::from_value::<Action>(value.clone())
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let first = harness(state).frame_count();
-        for action in actions {
+        for (index, action) in actions.into_iter().enumerate() {
+            step = index;
+            let fidelity = match &action {
+                Action::Domain { .. } | Action::Edit { .. } => "domain_command",
+                Action::Frame { .. }
+                | Action::WaitUntil { .. }
+                | Action::Assert { .. } => "synchronization",
+                _ => "physical_input",
+            };
             let h = harness(state);
             let mut session = h.app.world_mut().resource_mut::<Session>();
             session.expire();
@@ -279,8 +303,12 @@ pub fn run_batch<T>(
             }
             let world = h.app.world();
             let query = world.resource::<Session>().query;
-            observations.push(json!({"step":observations.len(),"elapsed_us":start.elapsed().as_micros(),"frame":h.frame_count(),"capture":h.capture_owner(),
-                    "snapshot":query(world,&json!("snapshot")).map_err(|e|e.message)?}));
+            let snapshot =
+                query(world, &json!("snapshot")).map_err(|e| e.message)?;
+            observations.push(json!({
+                "step":step,"fidelity":fidelity,"elapsed_us":start.elapsed().as_micros(),
+                "frame":h.frame_count(),"capture":h.capture_owner(),"snapshot":snapshot
+            }));
         }
         Ok(())
     })();
@@ -296,12 +324,17 @@ pub fn run_batch<T>(
     let status = match outcome {
         Ok(()) => json!({"job":job,"status":"done","steps":observations.len()}),
         Err(reason) if reason == "cancelled" =>
-            json!({"job":job,"status":"cancelled","step":observations.len()}),
+            json!({"job":job,"status":"cancelled","step":step,"completed":observations.len()}),
         Err(reason) =>
-            json!({"job":job,"status":"failed","step":observations.len(),"reason":reason}),
+            json!({"job":job,"status":"failed","step":step,"completed":observations.len(),"reason":reason}),
     };
     let h = harness(state);
-    let trace = json!({"version":1,"fixture":h.scenario.id,"actions":raw,"steps":observations,"outcome":status});
+    let session = h.app.world().resource::<Session>();
+    let trace = json!({
+        "version":1,"fixture":session.capabilities["fixture"],"build":session.build,
+        "before":baseline.map(|(_,snapshot)|snapshot),
+        "actions":raw,"steps":observations,"outcome":status
+    });
     h.app
         .world_mut()
         .resource_mut::<Session>()

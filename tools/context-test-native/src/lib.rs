@@ -233,7 +233,9 @@ fn dispatch(
     if let Some((key, request, result)) = &s.last {
         if key == id {
             match method {
-                "ctx_e2e/submit" if request != &params["actions"] =>
+                "ctx_e2e/submit"
+                    if request["actions"] != params["actions"]
+                        || request["revision"] != params["revision"] =>
                     return Err(error(-32602, "conflicting retry")),
                 "ctx_e2e/status" | "ctx_e2e/submit" =>
                     return Ok(result.clone()),
@@ -284,7 +286,11 @@ fn dispatch(
     s.baseline = Some((revision, snapshot));
     let ack = json!({"status":"queued","job":id});
     s.pending = Some((id.into(), actions.clone()));
-    s.last = Some((id.into(), actions.clone(), ack.clone()));
+    s.last = Some((
+        id.into(),
+        json!({"actions":actions,"revision":params["revision"]}),
+        ack.clone(),
+    ));
     s.trace = None;
     Ok(ack)
 }

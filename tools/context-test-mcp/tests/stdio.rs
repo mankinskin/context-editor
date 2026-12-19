@@ -408,6 +408,9 @@ fn native_apps() {
         }
         let trace = call(json!({"action":"trace","job":"primary"}));
         assert_eq!(trace["steps"][0]["snapshot"], after);
+        assert_eq!(trace["before"], before);
+        assert_eq!(trace["fixture"], fixture);
+        assert_eq!(trace["steps"][0]["fidelity"], "domain_command");
         let invalid = call(
             json!({"action":"submit","job":"invalid","actions":[{"op":"frame","count":999999}]}),
         );
@@ -469,6 +472,12 @@ fn native_apps() {
                 fail["reason"].as_str().unwrap().contains("read-only"),
                 "{fail}"
             );
+            call(json!({"action":"submit","job":"malformed","actions":[
+                {"op":"domain","command":"add_node"},{"op":"move","invalid":true}
+            ]}));
+            let fail = wait_job(&mut call, "malformed");
+            assert_eq!(fail["step"], 1, "{fail}");
+            assert_eq!(fail["completed"], 0);
             let reset = call(json!({"action":"reset"}));
             assert_ne!(reset["scope"], info["scope"]);
             assert_eq!(before, call(json!({"action":"inspect"})));
