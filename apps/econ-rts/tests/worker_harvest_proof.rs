@@ -93,6 +93,7 @@ impl WorldProbeProvider for EconRtsProbe {
             .map_or(0, |l| l.harvested_from_world);
 
         let mut extra = BTreeMap::new();
+        extra.insert("ordered_commands".into(), serde_json::json!(world.resource::<RecordedOrders>().0));
         extra.insert(
             "worker_timber".to_string(),
             serde_json::json!(worker_timber),
@@ -196,6 +197,20 @@ struct WorkerFixture {
     deposit: SimEntityId,
     worker_aim: Vec3,
     deposit_aim: Vec3,
+}
+
+#[derive(Resource, Default)]
+struct RecordedOrders(Vec<sim_core::StampedCommand>);
+
+// Commands can drain in the same update. Observe the queue at the production
+// schedule boundary and avoid counting paused commands more than once.
+fn record_orders(sim: Res<SimWorldRes>, mut orders: ResMut<RecordedOrders>) {
+    for cmd in sim.0.commands.pending_commands() {
+        if !orders.0.iter().any(|old| old.sequence == cmd.sequence) {
+            orders.0.push(cmd.clone());
+        }
+    }
+    orders.0.sort_by_key(|cmd| (cmd.exec_tick, cmd.faction, cmd.sequence));
 }
 
 fn worker_fixture(configure: impl FnOnce(&mut App)) -> WorkerFixture {
@@ -328,6 +343,11 @@ fn worker_fixture(configure: impl FnOnce(&mut App)) -> WorkerFixture {
         ))
         .id();
 
+    use sim_core::bevy_bridge::SimSet;
+    app.init_resource::<RecordedOrders>().add_systems(
+        Update,
+        record_orders.after(SimSet::CommandEnqueue).before(SimSet::StepWorld),
+    );
     configure(&mut app);
     // 1 boot update so CameraUpdateSystems, TransformSystems, and project_rts_overlays settle.
     app.update();
@@ -626,6 +646,9 @@ fn worker_harvest_end_to_end_trace_and_deterministic_replay() {
         "harvest progression must mutate state_hash"
     );
 
+    let orders = &trace_1.steps[1].diagnostic.extra["ordered_commands"];
+    assert_eq!(orders.as_array().unwrap().len(), 1, "{orders}");
+    assert!(orders[0]["command"]["ContextualOrder"].is_object(), "{orders}");
     drop(fixture.harness.app);
     // Verify JSON round-trip serialization of TraceRecord.
     let json = trace_1.to_json_pretty().expect("serialize TraceRecord");

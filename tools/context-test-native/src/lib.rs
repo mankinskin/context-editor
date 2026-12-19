@@ -68,6 +68,7 @@ pub struct Session {
     pub app: &'static str,
     pub build: String,
     pub epoch: u64,
+    revision: u64,
     pub lease_duration: Duration,
     lease: Option<(String, Instant)>,
     pub capabilities: Value,
@@ -91,6 +92,7 @@ impl Session {
             app,
             build,
             epoch: 0,
+            revision: 0,
             lease_duration: Duration::from_secs(30),
             lease: None,
             capabilities,
@@ -136,6 +138,7 @@ impl Session {
             *out = result;
             self.trace = trace;
         }
+        self.revision += 1;
         self.active = false;
         self.cancel = false;
     }
@@ -162,6 +165,15 @@ fn dispatch(
     }
     if method == "ctx_e2e/query" {
         let query = s.query;
+        if params["query"] == "checkpoint" {
+            if s.active || s.pending.is_some() {
+                return Err(error(-32001, "job busy"));
+            }
+            let token = format!("{}:{}:{}", s.scope, s.epoch, s.revision);
+            return Ok(
+                json!({"revision":token,"snapshot":query(world,&json!("snapshot"))?}),
+            );
+        }
         return inspect::query(world, &params["query"])
             .unwrap_or_else(|| query(world, &params["query"]));
     }
@@ -218,6 +230,12 @@ fn dispatch(
     }
     if s.pending.is_some() || s.active {
         return Err(error(-32001, "job busy"));
+    }
+    if !params["revision"].is_null()
+        && params["revision"]
+            != format!("{}:{}:{}", s.scope, s.epoch, s.revision)
+    {
+        return Err(error(-32602, "stale revision"));
     }
     let actions = &params["actions"];
     if !actions

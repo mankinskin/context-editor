@@ -91,6 +91,18 @@ fn edit(
     if matches!(f.kind, InspectorFieldKind::ReadOnlyBadge) {
         return Err(invalid.into());
     }
+    match &f.kind {
+        InspectorFieldKind::FloatScrubber { min, max, .. }
+        | InspectorFieldKind::Slider { min, max, .. }
+            if !(*min..=*max)
+                .contains(&(v.as_f64().ok_or(invalid)? as f32)) =>
+            return Err("outside inspector range".into()),
+        InspectorFieldKind::IntStepper { min, max, .. }
+            if !(i64::from(*min)..=i64::from(*max))
+                .contains(&v.as_i64().ok_or(invalid)?) =>
+            return Err("outside inspector range".into()),
+        _ => {},
+    }
     let value = match (&f.value, &f.kind) {
         (InspectorValue::Bool(_), _) =>
             InspectorValue::Bool(v.as_bool().ok_or(invalid)?),
@@ -163,55 +175,81 @@ pub fn serve<T>(
             std::thread::park_timeout(Duration::from_millis(2));
             continue;
         };
-        let mut observations = Vec::new();
-        let start = Instant::now();
-        let outcome = (|| -> Result<(), String> {
-            let actions = serde_json::from_value::<Vec<Action>>(raw.clone())
-                .map_err(|e| e.to_string())?;
-            let first = harness(&mut state).frame_count();
-            for action in actions {
-                let h = harness(&mut state);
-                let mut session = h.app.world_mut().resource_mut::<Session>();
-                session.expire();
-                if session.cancel {
-                    return Err("cancelled".into());
-                }
-                if start.elapsed() > Duration::from_secs(10)
-                    || h.frame_count() - first >= 512
-                {
-                    return Err("batch budget exceeded".into());
-                }
-                match action {
-                    Action::Domain { command } => domain(&mut state, &command)?,
-                    other => physical(h, other)?,
-                }
-                let h = harness(&mut state);
-                let world = h.app.world();
-                let query = world.resource::<Session>().query;
-                observations.push(json!({"frame":h.frame_count(),"capture":h.capture_owner(),
-                    "snapshot":query(world,&json!("snapshot")).map_err(|e|e.message)?}));
-            }
-            Ok(())
-        })();
-        let status = match outcome {
-            Ok(()) =>
-                json!({"job":job,"status":"done","steps":observations.len()}),
-            Err(reason) =>
-                json!({"job":job,"status":"failed","step":observations.len(),"reason":reason}),
-        };
-        let h = harness(&mut state);
-        let trace = json!({"version":1,"fixture":h.scenario.id,"actions":raw,"steps":observations,"outcome":status});
-        h.app
-            .world_mut()
-            .resource_mut::<Session>()
-            .finish(status, Some(trace));
+        run_batch(&mut state, harness, domain, job, raw);
     }
     panic!("native controller timed out")
+}
+
+pub fn run_batch<T>(
+    state: &mut T,
+    harness: fn(&mut T) -> &mut Harness,
+    domain: fn(&mut T, &Value) -> Result<(), String>,
+    job: String,
+    raw: Value,
+) {
+    let mut observations = Vec::new();
+    let start = Instant::now();
+    let outcome = (|| -> Result<(), String> {
+        let actions = serde_json::from_value::<Vec<Action>>(raw.clone())
+            .map_err(|e| e.to_string())?;
+        let first = harness(state).frame_count();
+        for action in actions {
+            let h = harness(state);
+            let mut session = h.app.world_mut().resource_mut::<Session>();
+            session.expire();
+            if session.cancel {
+                return Err("cancelled".into());
+            }
+            let frames = match &action {
+                Action::Frame { count } => u64::from(*count),
+                Action::Drag { steps, .. } => u64::from(*steps) + 2,
+                Action::Click { .. } | Action::Key { .. } => 2,
+                _ => 1,
+            };
+            if start.elapsed() > Duration::from_secs(10)
+                || h.frame_count() - first + frames > 512
+            {
+                return Err("batch budget exceeded".into());
+            }
+            match action {
+                Action::Domain { command } => domain(state, &command)?,
+                other => physical(h, other, start)?,
+            }
+            let h = harness(state);
+            if h.app.world().resource::<Session>().cancel {
+                return Err("cancelled".into());
+            }
+            if start.elapsed() > Duration::from_secs(10)
+                || h.frame_count() - first > 512
+            {
+                return Err("batch budget exceeded".into());
+            }
+            let world = h.app.world();
+            let query = world.resource::<Session>().query;
+            observations.push(json!({"frame":h.frame_count(),"capture":h.capture_owner(),
+                    "snapshot":query(world,&json!("snapshot")).map_err(|e|e.message)?}));
+        }
+        Ok(())
+    })();
+    let status = match outcome {
+        Ok(()) => json!({"job":job,"status":"done","steps":observations.len()}),
+        Err(reason) if reason == "cancelled" =>
+            json!({"job":job,"status":"cancelled","step":observations.len()}),
+        Err(reason) =>
+            json!({"job":job,"status":"failed","step":observations.len(),"reason":reason}),
+    };
+    let h = harness(state);
+    let trace = json!({"version":1,"fixture":h.scenario.id,"actions":raw,"steps":observations,"outcome":status});
+    h.app
+        .world_mut()
+        .resource_mut::<Session>()
+        .finish(status, Some(trace));
 }
 
 fn physical(
     h: &mut Harness,
     action: Action,
+    start: Instant,
 ) -> Result<(), String> {
     let (width, height) = h.scenario.viewport.logical_size_f32();
     let at = |[x, y]: [f32; 2]| {
@@ -225,7 +263,10 @@ fn physical(
     match action {
         Action::Frame { count } if (1..=64).contains(&count) =>
             for _ in 0..count {
-                h.app.update()
+                h.app.update();
+                if h.app.world().resource::<Session>().cancel {
+                    break;
+                }
             },
         Action::Move { at: p } => {
             h.move_cursor(at(p)?).map_err(failure)?;
@@ -240,8 +281,12 @@ fn physical(
             button,
             steps,
         } if (1..=64).contains(&steps) => {
-            h.drag_viewport(at(from)?, at(to)?, button, steps, 0)
-                .map_err(failure)?;
+            h.drag_while(at(from)?, at(to)?, button, steps, 0, |w| {
+                let mut session = w.resource_mut::<Session>();
+                session.expire();
+                !session.cancel && start.elapsed() < Duration::from_secs(10)
+            })
+            .map_err(failure)?;
         },
         Action::Wheel { at: p, delta } if delta.abs() <= 100.0 => {
             h.wheel(Some(at(p)?), delta, 0).map_err(failure)?;
@@ -340,4 +385,73 @@ pub fn configure(
             query,
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernel_test_support::{
+        HeadlessCorePlugins,
+        ScenarioDescriptor,
+    };
+
+    #[test]
+    fn lost_lease_releases_drag_on_next_update() {
+        let mut app = App::new();
+        app.add_plugins(HeadlessCorePlugins::default());
+        let mut session =
+            Session::new("probe", "test".into(), json!({}), |_, _| {
+                Ok(json!({}))
+            });
+        session.active = true;
+        session.lease = Some((
+            "controller".into(),
+            Instant::now() + Duration::from_secs(30),
+        ));
+        app.insert_resource(session);
+        // Model a disconnected client by expiring its lease on button down.
+        app.add_systems(
+            Update,
+            |buttons: Res<ButtonInput<MouseButton>>,
+             mut session: ResMut<Session>| {
+                if buttons.just_pressed(MouseButton::Left) {
+                    session.lease.as_mut().unwrap().1 = Instant::now();
+                }
+            },
+        );
+        app.update();
+        let mut h = Harness::new(
+            app,
+            ScenarioDescriptor {
+                id: "test".into(),
+                app: "probe".into(),
+                fixture: "drag".into(),
+                seed: 0,
+                viewport: Default::default(),
+                required_capabilities: vec![],
+                diagnostic_channels: vec![],
+            },
+            0,
+        );
+        let frame = h.frame_count();
+        physical(
+            &mut h,
+            Action::Drag {
+                from: [15., 15.],
+                to: [250., 200.],
+                steps: 64,
+                button: MouseButtonKind::Left,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        let w = h.app.world();
+        assert_eq!(h.frame_count() - frame, 2);
+        assert!(w.resource::<Session>().cancel);
+        assert_eq!(w.resource::<Session>().epoch, 1);
+        assert!(!w
+            .resource::<ButtonInput<MouseButton>>()
+            .pressed(MouseButton::Left));
+        assert!(h.capture_owner().is_none());
+    }
 }

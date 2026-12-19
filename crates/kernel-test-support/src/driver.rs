@@ -466,6 +466,20 @@ impl HeadlessAppHarness {
         steps: u32,
         sim_tick: u64,
     ) -> Result<ActionAck, DriverError> {
+        self.drag_while(from, to, button, steps, sim_tick, |_| true)
+    }
+
+    /// Check the controller after each update. An interrupted drag still
+    /// releases the button and reports the last point actually reached.
+    pub fn drag_while(
+        &mut self,
+        from: Vec2,
+        to: Vec2,
+        button: MouseButtonKind,
+        steps: u32,
+        sim_tick: u64,
+        mut keep_going: impl FnMut(&mut World) -> bool,
+    ) -> Result<ActionAck, DriverError> {
         let steps = steps.max(1);
         self.move_cursor(from)?;
         self.mouse_button(button, ButtonState::Pressed)?;
@@ -475,6 +489,9 @@ impl HeadlessAppHarness {
         // raw relative motion, which Bevy accumulates separately.
         let mut previous = from;
         for i in 1..=steps {
+            if !keep_going(self.app.world_mut()) {
+                break;
+            }
             let t = (i as f32) / (steps as f32);
             let current = from.lerp(to, t);
             self.move_cursor(current)?;
@@ -492,7 +509,7 @@ impl HeadlessAppHarness {
             frame: self.frame_count(),
             tick: sim_tick,
             capture_owner: self.capture_owner(),
-            projected_px: Some([to.x, to.y]),
+            projected_px: Some([previous.x, previous.y]),
         })
     }
 

@@ -60,9 +60,21 @@ pub struct CommandArgs {
     pub version: u32,
     pub action: Action,
     pub job: Option<String>,
+    /// A named query or an object with kind and query-specific arguments.
     pub query: Option<Value>,
+    /// Compare this step against an independent expectation on replay.
+    pub checkpoint: Option<Checkpoint>,
+    /// Optional submit precondition from inspect query checkpoint.
+    pub revision: Option<String>,
     pub fixture: Option<String>,
     pub actions: Option<Vec<Value>>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    step: usize,
+    hash: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema, PartialEq, Eq)]
@@ -314,9 +326,23 @@ impl Session {
     async fn replay(
         &self,
         trace: Value,
+        checkpoint: Option<Checkpoint>,
     ) -> Result<Value> {
-        let record: TraceRecord =
-            serde_json::from_value(trace).map_err(internal)?;
+        let mut record: TraceRecord = serde_json::from_value(trace)
+            .map_err(|_| invalid("expected scripted harvest trace"))?;
+        if let Some(check) = checkpoint {
+            if check.hash.len() != 18
+                || !check.hash.starts_with("0x")
+                || !check.hash[2..].bytes().all(|c| c.is_ascii_hexdigit())
+            {
+                return Err(invalid("expected 0x and 16 hexadecimal digits"));
+            }
+            record
+                .steps
+                .get_mut(check.step)
+                .ok_or_else(|| invalid("invalid checkpoint index"))?
+                .state_hash_after = check.hash.to_ascii_lowercase();
+        }
         let mut child = Command::new(&self.executable)
             .current_dir(root())
             .args([
@@ -343,6 +369,14 @@ impl Session {
             .await
             .map_err(internal)?
             .map_err(internal)?;
+        if output.status.success() {
+            if let Some(reason) = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .find_map(|s| s.strip_prefix("CTX_DIVERGENCE "))
+            {
+                return serde_json::from_str(reason).map_err(internal);
+            }
+        }
         if !output.status.success()
             || !String::from_utf8_lossy(&output.stdout)
                 .contains(&format!("CTX_REPLAY_OK {}", record.final_state_hash))
@@ -362,6 +396,9 @@ pub async fn handle(
     use Action::*;
     if req.version != VERSION {
         return Err(invalid("unsupported protocol"));
+    }
+    if req.checkpoint.is_some() && req.action != Replay {
+        return Err(invalid("checkpoint requires replay"));
     }
     if matches!(req.action, Launch | Attach) {
         if slot.is_some() {
@@ -434,16 +471,21 @@ pub async fn handle(
         .map(Value::Array)
         .unwrap_or_else(|| session.info["capabilities"]["actions"].clone());
     match req.action {
-        Submit =>
-            session
-                .call("submit", json!({"job":job,"actions":actions}))
-                .await,
+        Submit => session
+            .call(
+                "submit",
+                json!({"job":job,"actions":actions,"revision":req.revision}),
+            )
+            .await,
         Status => session.call("status", params).await,
         Cancel => session.call("cancel", params).await,
         Trace => session.call("trace", params).await,
         Replay if session.target.app != "econ-rts" =>
             Err(invalid("serialized replay unavailable for this fixture")),
-        Replay => session.replay(session.call("trace", params).await?).await,
+        Replay =>
+            session
+                .replay(session.call("trace", params).await?, req.checkpoint)
+                .await,
         _ => unreachable!(),
     }
 }
